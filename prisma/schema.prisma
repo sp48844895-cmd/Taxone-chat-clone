@@ -1,0 +1,146 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum Role {
+  ADMIN
+  STAFF
+}
+
+enum MessageDirection {
+  INBOUND
+  OUTBOUND
+}
+
+enum MessageType {
+  TEXT
+  TEMPLATE
+  IMAGE
+  DOCUMENT
+  AUDIO
+  VIDEO
+  STICKER
+}
+
+enum MessageStatus {
+  RECEIVED
+  QUEUED
+  SENT
+  DELIVERED
+  READ
+  FAILED
+  MOCK
+}
+
+model Workspace {
+  id        String       @id @default(cuid())
+  name      String
+  slug      String       @unique
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+  members   Membership[]
+  clients   Client[]
+  messages  Message[]
+  templates Template[]
+}
+
+model User {
+  id           String       @id @default(cuid())
+  email        String       @unique
+  name         String
+  passwordHash String
+  createdAt    DateTime     @default(now())
+  memberships  Membership[]
+  sessions     Session[]
+  messages     Message[]    @relation("MessageAuthor")
+}
+
+model Membership {
+  id          String    @id @default(cuid())
+  role        Role
+  userId      String
+  workspaceId String
+  createdAt   DateTime  @default(now())
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, workspaceId])
+  @@index([workspaceId])
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique
+  userId    String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Client {
+  id            String    @id @default(cuid())
+  workspaceId   String
+  name          String
+  phone         String
+  gstin         String?
+  notes         String    @default("")
+  unreadCount   Int       @default(0)
+  lastMessageAt DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  workspace     Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  messages      Message[]
+
+  @@unique([workspaceId, phone])
+  @@index([workspaceId, lastMessageAt])
+}
+
+model Message {
+  id           String           @id @default(cuid())
+  workspaceId  String
+  clientId     String
+  direction    MessageDirection
+  type         MessageType
+  body         String           @default("")
+  templateName String?
+  waMessageId  String?
+  mediaId      String?
+  mediaMime    String?
+  mediaFilename String?
+  mediaSha256  String?
+  status       MessageStatus
+  error        String?
+  authorId     String?
+  createdAt    DateTime         @default(now())
+  workspace    Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  client       Client           @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  author       User?            @relation("MessageAuthor", fields: [authorId], references: [id], onDelete: SetNull)
+
+  @@unique([workspaceId, waMessageId])
+  @@index([clientId, createdAt])
+}
+
+/// Approved WhatsApp template catalog for this workspace.
+/// Names and languages must match the templates approved in WhatsApp Manager.
+model Template {
+  id          String    @id @default(cuid())
+  workspaceId String
+  name        String
+  language    String    @default("en")
+  category    String
+  body        String
+  params      Json
+  status      String    @default("APPROVED")
+  createdAt   DateTime  @default(now())
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, name, language])
+}

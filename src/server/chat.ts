@@ -1,0 +1,587 @@
+import "server-only";
+
+import { randomUUID } from "crypto";
+
+import {
+  MessageDirection,
+  MessageStatus,
+  MessageType,
+  Prisma,
+  type Message,
+} from "@prisma/client";
+
+import { prisma } from "@/lib/db";
+import { isValidGstin, normalizeGstin } from "@/lib/gstin";
+import { formatPhone, isPlaceholderName, normalizePhone } from "@/lib/phone";
+import { missingTemplateKeys, orderedTemplateValues, renderTemplate } from "@/lib/templates";
+import { parseTemplateParams } from "@/lib/validators";
+import { shouldApplyStatus, type InboundMessage, type StatusUpdate } from "@/lib/whatsapp/parse";
+import { deliverTemplate, deliverText, WhatsAppApiError, whatsappMode } from "@/lib/whatsapp/send";
+import type { ClientView, MessageView, Role, TemplateView } from "@/lib/types";
+import { ChatError, isUniqueViolation } from "@/server/errors";
+
+const SERVICE_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+const messageInclude = {
+  author: {
+    select: {
+      id: true,
+      name: true,
+      memberships: { select: { role: true, workspaceId: true } },
+    },
+  },
+} satisfies Prisma.MessageInclude;
+
+type MessageWithAuthor = Prisma.MessageGetPayload<{ include: typeof messageInclude }>;
+
+function contentType(kind: InboundMessage["content"]["kind"]): MessageType {
+  switch (kind) {
+    case "text":
+      return MessageType.TEXT;
+    case "image":
+      return MessageType.IMAGE;
+    case "document":
+      return MessageType.DOCUMENT;
+    case "audio":
+      return MessageType.AUDIO;
+    case "video":
+      return MessageType.VIDEO;
+    case "sticker":
+      return MessageType.STICKER;
+    default: {
+      const exhaustive: never = kind;
+      return exhaustive;
+    }
+  }
+}
+
+function authorRole(message: MessageWithAuthor, workspaceId: string): Role {
+  const membership = message.author?.memberships.find((item) => item.workspaceId === workspaceId);
+  if (!membership) {
+    return "STAFF";
+  }
+  switch (membership.role) {
+    case "ADMIN":
+      return "ADMIN";
+    case "STAFF":
+      return "STAFF";
+    default: {
+      const exhaustive: never = membership.role;
+      return exhaustive;
+    }
+  }
+}
+
+export function serializeMessage(message: MessageWithAuthor, workspaceId: string): MessageView {
+  const media = message.mediaId
+    ? {
+        id: message.mediaId,
+        mime: message.mediaMime,
+        filename: message.mediaFilename,
+        sha256: message.mediaSha256,
+      }
+    : null;
+  return {
+    id: message.id,
+    clientId: message.clientId,
+    direction: message.direction,
+    type: message.type,
+    body: message.body,
+    templateName: message.templateName,
+    status: message.status,
+    error: message.error,
+    media,
+    author: message.author
+      ? { id: message.author.id, name: message.author.name, role: authorRole(message, workspaceId) }
+      : null,
+    createdAt: message.createdAt.toISOString(),
+  };
+}
+
+function previewBody(message: Pick<Message, "body" | "type" | "mediaFilename">): string {
+  if (message.body.trim()) {
+    return message.body.trim();
+  }
+  return message.mediaFilename || message.type.toLowerCase();
+}
+
+export async function listClients(workspaceId: string): Promise<ClientView[]> {
+  const clients = await prisma.client.findMany({
+    where: { workspaceId },
+    orderBy: [{ lastMessageAt: { sort: "desc", nulls: "last" } }, { name: "asc" }],
+    include: {
+      messages: {
+        orderBy: { createdAt: "desc" },
+        take: 1,
+        include: { author: { select: { name: true } } },
+      },
+    },
+  });
+  return clients.map((client) => {
+    const last = client.messages[0];
+    return {
+      id: client.id,
+      name: client.name,
+      phone: client.phone,
+      phoneDisplay: formatPhone(client.phone),
+      gstin: client.gstin,
+      notes: client.notes,
+      unreadCount: client.unreadCount,
+      lastMessageAt: client.lastMessageAt?.toISOString() ?? null,
+      preview: last
+        ? {
+            body: previewBody(last),
+            direction: last.direction,
+            type: last.type,
+            authorName: last.author?.name ?? null,
+            createdAt: last.createdAt.toISOString(),
+          }
+        : null,
+    };
+  });
+}
+
+export async function getThread(workspaceId: string, clientId: string): Promise<MessageView[]> {
+  const client = await prisma.client.findFirst({ where: { id: clientId, workspaceId } });
+  if (!client) {
+    throw new ChatError("Client not found.", 404);
+  }
+  const messages = await prisma.message.findMany({
+    where: { clientId, workspaceId },
+    orderBy: { createdAt: "asc" },
+    include: messageInclude,
+  });
+  if (client.unreadCount > 0) {
+    await prisma.client.update({ where: { id: client.id }, data: { unreadCount: 0 } });
+  }
+  return messages.map((message) => serializeMessage(message, workspaceId));
+}
+
+function cleanGstin(input: string | undefined): string | null {
+  const gstin = normalizeGstin(input);
+  if (gstin && !isValidGstin(gstin)) {
+    throw new ChatError("GSTIN should be 15 characters, like 27AABCM1234R1ZV.", 400);
+  }
+  return gstin;
+}
+
+function cleanPhone(input: string): string {
+  const phone = normalizePhone(input);
+  if (!phone) {
+    throw new ChatError("Enter a mobile number with country code, or a 10-digit Indian number.", 400);
+  }
+  return phone;
+}
+
+export async function createClient(
+  workspaceId: string,
+  input: { name: string; phone: string; gstin?: string; notes?: string },
+): Promise<ClientView> {
+  const phone = cleanPhone(input.phone);
+  try {
+    const client = await prisma.client.create({
+      data: {
+        workspaceId,
+        name: input.name.trim(),
+        phone,
+        gstin: cleanGstin(input.gstin),
+        notes: input.notes?.trim() ?? "",
+      },
+    });
+    const [view] = await listClients(workspaceId).then((rows) => rows.filter((row) => row.id === client.id));
+    if (!view) {
+      throw new ChatError("Client was created but could not be loaded.", 500);
+    }
+    return view;
+  } catch (error) {
+    if (isUniqueViolation(error)) {
+      throw new ChatError("A client with that phone number is already on this desk.", 409);
+    }
+    throw error;
+  }
+}
+
+export async function updateClient(
+  workspaceId: string,
+  clientId: string,
+  input: { name?: string; phone?: string; gstin?: string; notes?: string },
+): Promise<ClientView> {
+  const existing = await prisma.client.findFirst({ where: { id: clientId, workspaceId } });
+  if (!existing) {
+    throw new ChatError("Client not found.", 404);
+  }
+  const data: Prisma.ClientUpdateInput = {};
+  if (input.name !== undefined) {
+    data.name = input.name.trim();
+  }
+  if (input.phone !== undefined) {
+    data.phone = cleanPhone(input.phone);
+  }
+  if (input.gstin !== undefined) {
+    data.gstin = cleanGstin(input.gstin);
+  }
+  if (input.notes !== undefined) {
+    data.notes = input.notes.trim();
+  }
+  try {
+    await prisma.client.update({ where: { id: existing.id }, data });
+  } catch (error) {
+    if (isUniqueViolation(error)) {
+      throw new ChatError("A client with that phone number is already on this desk.", 409);
+    }
+    throw error;
+  }
+  const view = (await listClients(workspaceId)).find((row) => row.id === clientId);
+  if (!view) {
+    throw new ChatError("Client was updated but could not be loaded.", 500);
+  }
+  return view;
+}
+
+export async function deleteClient(workspaceId: string, clientId: string): Promise<void> {
+  const existing = await prisma.client.findFirst({ where: { id: clientId, workspaceId } });
+  if (!existing) {
+    throw new ChatError("Client not found.", 404);
+  }
+  await prisma.client.delete({ where: { id: existing.id } });
+}
+
+async function assertServiceWindow(clientId: string): Promise<void> {
+  if (whatsappMode() !== "live") {
+    return;
+  }
+  const lastInbound = await prisma.message.findFirst({
+    where: { clientId, direction: MessageDirection.INBOUND },
+    orderBy: { createdAt: "desc" },
+  });
+  if (!lastInbound || Date.now() - lastInbound.createdAt.getTime() > SERVICE_WINDOW_MS) {
+    throw new ChatError(
+      "WhatsApp only accepts a free-form reply within 24 hours of the client's last message. Send an approved template instead.",
+      409,
+    );
+  }
+}
+
+async function loadClient(workspaceId: string, clientId: string) {
+  const client = await prisma.client.findFirst({ where: { id: clientId, workspaceId } });
+  if (!client) {
+    throw new ChatError("Client not found.", 404);
+  }
+  return client;
+}
+
+async function finishDelivery(
+  messageId: string,
+  workspaceId: string,
+  result: Promise<{ waMessageId: string; status: "MOCK" | "SENT" }>,
+): Promise<MessageView> {
+  try {
+    const delivered = await result;
+    const updated = await prisma.message.update({
+      where: { id: messageId },
+      data: { waMessageId: delivered.waMessageId, status: delivered.status, error: null },
+      include: messageInclude,
+    });
+    return serializeMessage(updated, workspaceId);
+  } catch (error) {
+    const message = error instanceof WhatsAppApiError ? error.message : "The message could not be sent.";
+    await prisma.message.update({
+      where: { id: messageId },
+      data: { status: MessageStatus.FAILED, error: message },
+    });
+    throw new ChatError(message, 502);
+  }
+}
+
+export async function sendText(
+  workspaceId: string,
+  authorId: string,
+  clientId: string,
+  body: string,
+): Promise<MessageView> {
+  const client = await loadClient(workspaceId, clientId);
+  await assertServiceWindow(client.id);
+  const queued = await prisma.message.create({
+    data: {
+      workspaceId,
+      clientId: client.id,
+      direction: MessageDirection.OUTBOUND,
+      type: MessageType.TEXT,
+      body,
+      status: MessageStatus.QUEUED,
+      authorId,
+    },
+  });
+  await prisma.client.update({
+    where: { id: client.id },
+    data: { lastMessageAt: queued.createdAt },
+  });
+  return finishDelivery(queued.id, workspaceId, deliverText(client.phone, body));
+}
+
+export async function sendTemplateMessage(
+  workspaceId: string,
+  authorId: string,
+  authorName: string,
+  workspaceName: string,
+  clientId: string,
+  templateId: string,
+  params: Record<string, string>,
+): Promise<MessageView> {
+  const client = await loadClient(workspaceId, clientId);
+  const template = await prisma.template.findFirst({ where: { id: templateId, workspaceId } });
+  if (!template || template.status !== "APPROVED") {
+    throw new ChatError("That template is not approved for this workspace.", 400);
+  }
+  const defined = parseTemplateParams(template.params);
+  const values: Record<string, string> = { ...params };
+  for (const param of defined) {
+    if (param.fill === "client" && !values[param.key]?.trim()) {
+      values[param.key] = client.name;
+    }
+    if (param.fill === "staff" && !values[param.key]?.trim()) {
+      values[param.key] = authorName;
+    }
+    if (param.fill === "workspace" && !values[param.key]?.trim()) {
+      values[param.key] = workspaceName;
+    }
+  }
+  const missing = missingTemplateKeys(template.body, values);
+  if (missing.length > 0) {
+    throw new ChatError("Fill in every template field before sending.", 400);
+  }
+  const rendered = renderTemplate(template.body, values);
+  const parameters = orderedTemplateValues(defined, values);
+  const queued = await prisma.message.create({
+    data: {
+      workspaceId,
+      clientId: client.id,
+      direction: MessageDirection.OUTBOUND,
+      type: MessageType.TEMPLATE,
+      body: rendered,
+      templateName: template.name,
+      status: MessageStatus.QUEUED,
+      authorId,
+    },
+  });
+  await prisma.client.update({
+    where: { id: client.id },
+    data: { lastMessageAt: queued.createdAt },
+  });
+  return finishDelivery(
+    queued.id,
+    workspaceId,
+    deliverTemplate(client.phone, template.name, template.language, parameters),
+  );
+}
+
+export async function listTemplates(workspaceId: string): Promise<TemplateView[]> {
+  const templates = await prisma.template.findMany({
+    where: { workspaceId },
+    orderBy: { name: "asc" },
+  });
+  return templates.map((template) => ({
+    id: template.id,
+    name: template.name,
+    language: template.language,
+    category: template.category,
+    body: template.body,
+    params: parseTemplateParams(template.params),
+    status: template.status,
+  }));
+}
+
+export async function listTeam(workspaceId: string) {
+  const members = await prisma.membership.findMany({
+    where: { workspaceId },
+    include: { user: { select: { id: true, name: true, email: true } } },
+    orderBy: { createdAt: "asc" },
+  });
+  return members.map((member) => ({
+    id: member.user.id,
+    name: member.user.name,
+    email: member.user.email,
+    role: member.role,
+  }));
+}
+
+export async function addStaff(
+  workspaceId: string,
+  input: { name: string; email: string; passwordHash: string },
+): Promise<void> {
+  const email = input.email.toLowerCase();
+  const existing = await prisma.user.findUnique({ where: { email } });
+  if (existing) {
+    throw new ChatError("That email is already in use.", 409);
+  }
+  await prisma.user.create({
+    data: {
+      email,
+      name: input.name.trim(),
+      passwordHash: input.passwordHash,
+      memberships: { create: { workspaceId, role: "STAFF" } },
+    },
+  });
+}
+
+async function touchClient(clientId: string, at: Date, unreadDelta: number, name?: string): Promise<void> {
+  const client = await prisma.client.findUnique({ where: { id: clientId } });
+  if (!client) {
+    return;
+  }
+  const lastMessageAt = !client.lastMessageAt || at > client.lastMessageAt ? at : client.lastMessageAt;
+  await prisma.client.update({
+    where: { id: clientId },
+    data: {
+      lastMessageAt,
+      unreadCount: { increment: unreadDelta },
+      ...(name ? { name } : {}),
+    },
+  });
+}
+
+export async function storeInbound(workspaceId: string, inbound: InboundMessage): Promise<void> {
+  const phone = normalizePhone(inbound.from);
+  if (!phone) {
+    return;
+  }
+  let client = await prisma.client.findUnique({
+    where: { workspaceId_phone: { workspaceId, phone } },
+  });
+  const profileName = inbound.profileName?.trim() || null;
+  if (!client) {
+    client = await prisma.client.create({
+      data: {
+        workspaceId,
+        phone,
+        name: profileName || formatPhone(phone),
+      },
+    });
+  }
+  const rename =
+    profileName && isPlaceholderName(client.name, client.phone) ? profileName : undefined;
+  const media = "media" in inbound.content ? inbound.content.media : null;
+  try {
+    await prisma.message.create({
+      data: {
+        workspaceId,
+        clientId: client.id,
+        direction: MessageDirection.INBOUND,
+        type: contentType(inbound.content.kind),
+        body: inbound.content.body,
+        waMessageId: inbound.waMessageId,
+        mediaId: media?.id,
+        mediaMime: media?.mime,
+        mediaFilename: media?.filename,
+        mediaSha256: media?.sha256,
+        status: MessageStatus.RECEIVED,
+        createdAt: inbound.timestamp,
+      },
+    });
+  } catch (error) {
+    if (isUniqueViolation(error)) {
+      return;
+    }
+    throw error;
+  }
+  await touchClient(client.id, inbound.timestamp, 1, rename);
+}
+
+export async function applyStatus(workspaceId: string, update: StatusUpdate): Promise<void> {
+  const current = await prisma.message.findUnique({
+    where: { workspaceId_waMessageId: { workspaceId, waMessageId: update.waMessageId } },
+  });
+  if (!current || !shouldApplyStatus(current.status, update.status)) {
+    return;
+  }
+  await prisma.message.update({
+    where: { id: current.id },
+    data: {
+      status: update.status,
+      error: update.status === "FAILED" ? update.error ?? "Delivery failed" : null,
+    },
+  });
+}
+
+export async function simulateInbound(
+  workspaceId: string,
+  clientId: string,
+  kind: "text" | "document",
+  body: string,
+): Promise<void> {
+  if (whatsappMode() !== "mock") {
+    throw new ChatError("Inbound simulation is only available when WHATSAPP_MODE=mock.", 403);
+  }
+  const client = await loadClient(workspaceId, clientId);
+  if (kind === "text") {
+    if (!body) {
+      throw new ChatError("Write a message to simulate.", 400);
+    }
+    await storeInbound(workspaceId, {
+      waMessageId: `wamid.mock.in.${randomUUID()}`,
+      from: client.phone,
+      profileName: null,
+      timestamp: new Date(),
+      content: { kind: "text", body },
+    });
+    return;
+  }
+  const caption = body || "Sales register for October 2026";
+  await storeInbound(workspaceId, {
+    waMessageId: `wamid.mock.in.${randomUUID()}`,
+    from: client.phone,
+    profileName: null,
+    timestamp: new Date(),
+    content: {
+      kind: "document",
+      body: caption,
+      media: {
+        id: `media.mock.${randomUUID()}`,
+        mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        filename: "sales-register-oct-2026.xlsx",
+        sha256: null,
+      },
+    },
+  });
+}
+
+export async function slugifyFirm(name: string): Promise<string> {
+  const base =
+    name
+      .toLowerCase()
+      .normalize("NFKD")
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 42) || "firm";
+  let slug = base;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const existing = await prisma.workspace.findUnique({ where: { slug } });
+    if (!existing) {
+      return slug;
+    }
+    slug = `${base}-${Math.random().toString(36).slice(2, 6)}`;
+  }
+  throw new ChatError("Could not reserve a workspace address. Try a different firm name.", 409);
+}
+
+export async function resolveWhatsappWorkspace() {
+  const slug = process.env.WHATSAPP_WORKSPACE_SLUG?.trim();
+  if (slug) {
+    const workspace = await prisma.workspace.findUnique({ where: { slug } });
+    if (!workspace) {
+      throw new ChatError(`No workspace matches WHATSAPP_WORKSPACE_SLUG=${slug}.`, 500);
+    }
+    return workspace;
+  }
+  const workspaces = await prisma.workspace.findMany({
+    take: 2,
+    orderBy: { createdAt: "asc" },
+  });
+  if (workspaces.length === 1) {
+    return workspaces[0];
+  }
+  throw new ChatError(
+    "Set WHATSAPP_WORKSPACE_SLUG so inbound WhatsApp messages land in one firm.",
+    500,
+  );
+}

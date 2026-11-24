@@ -1,3 +1,120 @@
-# New repo
+# Practiq
 
-This repo was created by a Cursor cloud agent.
+Shared WhatsApp desk for a CA firm. One inbox for every client, a record of which staff member replied, and the official WhatsApp Business Cloud API when you are ready to leave mock mode.
+
+Phase 1 is the desk itself: workspaces with admin and staff roles, client records, message history, text replies, and approved templates. Scheduled reminders, file bytes, tasks, Excel mapping, and Tally are stubs in `src/lib/phase2/` and listed under Settings.
+
+This is an independent practice tool. It is not Vyapar TaxOne and it does not use unofficial WhatsApp libraries.
+
+## Run it locally
+
+You need Node.js 22 and PostgreSQL 16 (Supabase works the same way once you have a connection string).
+
+```bash
+cp .env.example .env
+# edit DATABASE_URL if your local Postgres user is not practiq/practiq
+npm install
+npx prisma migrate dev
+npm run db:seed
+npm run dev
+```
+
+Open [http://127.0.0.1:4317](http://127.0.0.1:4317).
+
+Seeded firm **Sharma & Associates**. These passwords are in the repo on purpose so the demo starts without a signup email. Do not use them on a public server.
+
+| Person | Role | Email | Password |
+| --- | --- | --- | --- |
+| Ananya Shah | Admin | ananya@sharma-associates.example | desk-admin |
+| Rohan Iyer | Staff | rohan@sharma-associates.example | desk-staff |
+
+Create another firm from the register page if you want an empty workspace. New firms start with no clients and no templates.
+
+`WHATSAPP_MODE=mock` is the default. Sending a reply, a template, or “Simulate reply” / “Simulate Excel” only writes Postgres. The inbox polls every few seconds, so a second browser signed in as Rohan sees Ananya’s reply without a refresh.
+
+Check the project:
+
+```bash
+npm test
+npm run lint
+npm run typecheck
+npm run build
+```
+
+## What the desk does
+
+- Sign in to a workspace as admin or staff. Admins can add staff from Settings.
+- Shared inbox: client list, search, unread and waiting filters, full thread, reply box.
+- Every outbound message stores the staff member who sent it.
+- Clients: name, WhatsApp number, optional GSTIN, notes. Create, edit, delete.
+- Approved template catalog. Mock mode stores the rendered body. Live mode calls the Cloud API with that template name, language, and body parameters.
+- Incoming webhook stores text and media metadata (id, mime type, filename, sha256). The file bytes are not downloaded.
+- Free-form replies in live mode are refused when the client has not written in the last 24 hours. Templates are still allowed. That matches WhatsApp’s customer-care window.
+
+## WhatsApp Cloud API
+
+Use the official Cloud API only. Practiq posts to `https://graph.facebook.com/{version}/{phone-number-id}/messages` and accepts Meta’s webhook. It does not speak the WhatsApp Web protocol.
+
+1. Create an app at [developers.facebook.com](https://developers.facebook.com/) and add the WhatsApp product.
+2. In WhatsApp → API setup, copy the **Phone number ID** into `WHATSAPP_PHONE_NUMBER_ID` and the temporary token into `WHATSAPP_TOKEN`. A temporary token dies in about 24 hours. For anything you leave running, create a System User token in Business Manager with `whatsapp_business_messaging` and `whatsapp_business_management`.
+3. Copy the **WhatsApp Business Account ID** into `WHATSAPP_BUSINESS_ACCOUNT_ID`.
+4. In App settings → Basic, copy the **App secret** into `WHATSAPP_APP_SECRET`.
+5. Choose a long random `WHATSAPP_VERIFY_TOKEN`. You type the same value into Meta and into `.env`.
+6. Deploy the app somewhere Meta can reach over HTTPS (see below). Set the callback URL to `https://YOUR_DOMAIN/api/webhooks/whatsapp` and subscribe to the **messages** field.
+7. Create templates in WhatsApp Manager whose names and languages match the rows in Settings. The seed uses `document_request`, `gst_filing_reminder`, and `docs_received`, language `en`. Until those exist and are approved, live template sends will fail. The text you see in Practiq is the local preview; Meta sends the approved translation.
+8. Set `WHATSAPP_MODE=live` and `WHATSAPP_WORKSPACE_SLUG` to the firm that owns the number (`sharma-associates` for the seed).
+9. Put the public origin in `APP_URL`.
+
+Meta must hit a public HTTPS URL. On a laptop, `cloudflared tunnel --url http://127.0.0.1:4317` gives you one without opening a port. Point the webhook at that host.
+
+A local unsigned POST works only while `WHATSAPP_APP_SECRET` is empty and mode is mock:
+
+```bash
+curl -s -X POST http://127.0.0.1:4317/api/webhooks/whatsapp \
+  -H 'content-type: application/json' \
+  -d '{"object":"whatsapp_business_account","entry":[{"changes":[{"value":{"contacts":[{"wa_id":"919820011223","profile":{"name":"Nikhil Mehta"}}],"messages":[{"from":"919820011223","id":"wamid.local.1","timestamp":"1764000000","type":"text","text":{"body":"Register is on the way."}}]}}]}]}'
+```
+
+Verify the handshake:
+
+```bash
+curl -s "http://127.0.0.1:4317/api/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=practiq-verify-token&hub.challenge=12345"
+```
+
+That prints `12345`. In live mode a webhook POST without a valid `X-Hub-Signature-256` is rejected.
+
+WhatsApp bills conversations separately from hosting. Check Meta’s current pricing before you message real clients. Mock mode never calls Meta.
+
+## Deploy on a student budget
+
+Keep the UI and the API in this one Next.js app. Splitting them means the session cookie has to cross origins. Two setups stay inside free tiers:
+
+**Vercel + Supabase (least to operate).**
+
+- Create a free Supabase project. In Project Settings → Database, copy the URI.
+- `DATABASE_URL`: the pooler URI (port 6543) with `?pgbouncer=true&connection_limit=1`.
+- `DIRECT_URL`: the direct URI (port 5432). Prisma uses it for migrations. Locally, set both to the same URL.
+- Push this repo to GitHub and import it on Vercel’s hobby plan. Set every variable from `.env.example`. `SESSION_SECRET` should be a long random string. `WHATSAPP_MODE=mock` until the webhook is verified.
+- Run `npx prisma migrate deploy` once against `DIRECT_URL` (Vercel does not run migrations for you). Skip `db:seed` on a public URL, or change the seed passwords first.
+- Callback URL: `https://<your-app>.vercel.app/api/webhooks/whatsapp`.
+
+**One small VPS, if you would rather not use Vercel.**
+
+- Oracle Cloud’s always-free ARM shape, or the cheapest Hetzner box, is enough.
+- Install Node 22, PostgreSQL, and Caddy. Caddy gets you HTTPS, which Meta requires.
+- `npm ci && npx prisma migrate deploy && npm run build && npm start`.
+- Point the domain at the box and use that origin as `APP_URL` and the webhook.
+
+Do not put the Postgres password or the WhatsApp token in the repo. `.env` is gitignored. `.env.example` is the list of names.
+
+## Later phases
+
+| Piece | Where it will go |
+| --- | --- |
+| Scheduled reminders with BullMQ and Redis | `src/lib/phase2/reminders.ts` |
+| Download media into S3 or R2 | `src/lib/phase2/documents.ts` |
+| Tasks created from a message | `src/lib/phase2/tasks.ts` |
+| AI column mapping for sale and purchase Excel | `src/lib/phase2/excel-mapping.ts` |
+| Tally voucher push | `src/lib/phase2/tally.ts` |
+
+Settings shows the same list. Calling those functions throws until the phase is built.

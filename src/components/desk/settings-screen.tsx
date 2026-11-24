@@ -1,0 +1,202 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { toast } from "sonner";
+
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { roleLabel } from "@/lib/format";
+import { ROADMAP } from "@/lib/phase2/roadmap";
+import type { TeamMember, TemplateView } from "@/lib/types";
+
+import { api } from "./api";
+import { useSession } from "./shell";
+
+export function SettingsScreen() {
+  const session = useSession();
+  const [members, setMembers] = useState<TeamMember[]>([]);
+  const [templates, setTemplates] = useState<TemplateView[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [pending, setPending] = useState(false);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      Promise.all([
+      api<{ members: TeamMember[] }>("/api/team"),
+      api<{ templates: TemplateView[] }>("/api/templates"),
+    ])
+      .then(([team, templatePayload]) => {
+        setMembers(team.members);
+        setTemplates(templatePayload.templates);
+      })
+      .catch((caught: unknown) => {
+        setError(caught instanceof Error ? caught.message : "Could not load settings.");
+      });
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  async function addStaff(event: React.FormEvent) {
+    event.preventDefault();
+    setPending(true);
+    try {
+      const payload = await api<{ members: TeamMember[] }>("/api/team", {
+        method: "POST",
+        body: JSON.stringify({ name, email, password }),
+      });
+      setMembers(payload.members);
+      setName("");
+      setEmail("");
+      setPassword("");
+      toast.success("Staff member added. Share the password with them directly.");
+    } catch (caught) {
+      toast.error(caught instanceof Error ? caught.message : "Could not add staff.");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  const whatsapp = session.whatsapp;
+  const checks = [
+    ["Token", whatsapp.tokenConfigured],
+    ["Phone number ID", Boolean(whatsapp.phoneNumberId)],
+    ["Verify token", whatsapp.verifyTokenConfigured],
+    ["App secret", whatsapp.appSecretConfigured],
+  ] as const;
+
+  return (
+    <div className="h-full overflow-y-auto">
+      <div className="mx-auto flex max-w-3xl flex-col gap-4 px-4 py-6 md:px-8">
+        <div>
+          <h1 className="font-display text-3xl">Settings</h1>
+          <p className="text-sm text-muted-foreground">
+            {session.workspace.name} · you are {roleLabel(session.user.role).toLowerCase()}
+          </p>
+        </div>
+        {error ? <p className="text-sm text-destructive">{error}</p> : null}
+        <Card>
+          <CardHeader>
+            <CardTitle>WhatsApp Cloud API</CardTitle>
+            <CardDescription>
+              Official Meta API only. Mock mode never calls Graph and never spends message credit.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="grid gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge>{whatsapp.mode === "mock" ? "Mock" : "Live"}</Badge>
+              <span className="text-sm text-muted-foreground">Graph {whatsapp.apiVersion}</span>
+              {whatsapp.phoneNumberId ? (
+                <span className="text-sm text-muted-foreground">Phone number ID {whatsapp.phoneNumberId}</span>
+              ) : null}
+            </div>
+            <ul className="grid gap-1 text-sm">
+              {checks.map(([label, ok]) => (
+                <li key={label}>
+                  {ok ? "Ready" : "Missing"} · {label}
+                </li>
+              ))}
+            </ul>
+            <div className="grid gap-1.5">
+              <Label htmlFor="webhook">Webhook path</Label>
+              <div className="flex gap-2">
+                <Input id="webhook" readOnly value="/api/webhooks/whatsapp" />
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    const url = `${window.location.origin}/api/webhooks/whatsapp`;
+                    void navigator.clipboard.writeText(url).then(
+                      () => toast.success("Full webhook URL copied."),
+                      () => toast.error("Could not copy."),
+                    );
+                  }}
+                >
+                  Copy URL
+                </Button>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Meta calls this path on your public HTTPS origin. Copy URL includes the origin. Subscribe the app to the messages field.
+                {whatsapp.workspaceSlug ? ` Inbound traffic is filed under ${whatsapp.workspaceSlug}.` : " Set WHATSAPP_WORKSPACE_SLUG when more than one firm exists."}
+              </p>
+            </div>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader>
+            <CardTitle>Team</CardTitle>
+            <CardDescription>Admins and staff share the inbox. Each outbound message records who sent it.</CardDescription>
+          </CardHeader>
+          <CardContent className="grid gap-4">
+            <ul className="divide-y rounded-lg border">
+              {members.map((member) => (
+                <li key={member.id} className="flex items-center justify-between gap-3 px-3 py-2">
+                  <div>
+                    <p className="text-sm font-medium">{member.name}</p>
+                    <p className="text-xs text-muted-foreground">{member.email}</p>
+                  </div>
+                  <Badge variant="secondary">{roleLabel(member.role)}</Badge>
+                </li>
+              ))}
+            </ul>
+            {session.user.role === "ADMIN" ? (
+              <form onSubmit={(event) => void addStaff(event)} className="grid gap-3 sm:grid-cols-2">
+                <div className="grid gap-1.5 sm:col-span-2">
+                  <Label htmlFor="staff-name">New staff member</Label>
+                  <Input id="staff-name" value={name} onChange={(event) => setName(event.target.value)} placeholder="Name" required />
+                </div>
+                <Input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="Email" aria-label="Staff email" required />
+                <Input type="password" minLength={8} value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Password" aria-label="Staff password" required />
+                <Button type="submit" className="sm:col-span-2" disabled={pending}>
+                  {pending ? "Adding…" : "Add staff"}
+                </Button>
+              </form>
+            ) : (
+              <p className="text-sm text-muted-foreground">Only an admin can add staff.</p>
+            )}
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader>
+            <CardTitle>Approved templates</CardTitle>
+            <CardDescription>These names are what Practiq sends. Create the same names in WhatsApp Manager before live mode.</CardDescription>
+          </CardHeader>
+          <CardContent className="grid gap-3">
+            {templates.length === 0 ? <p className="text-sm text-muted-foreground">No templates yet.</p> : null}
+            {templates.map((template) => (
+              <div key={template.id} className="rounded-lg border px-3 py-2">
+                <p className="text-sm font-medium">
+                  {template.name} <span className="text-muted-foreground">· {template.language} · {template.status}</span>
+                </p>
+                <p className="mt-1 text-sm whitespace-pre-wrap text-muted-foreground">{template.body}</p>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader>
+            <CardTitle>Not in this build</CardTitle>
+            <CardDescription>The hooks exist so later phases have a place to land. Nothing here runs.</CardDescription>
+          </CardHeader>
+          <CardContent className="grid gap-3">
+            {ROADMAP.map((item) => (
+              <div key={item.id} className="rounded-lg border px-3 py-3">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-sm font-medium">{item.title}</p>
+                  <Badge variant="outline">{item.phase}</Badge>
+                </div>
+                <p className="mt-1 text-sm text-muted-foreground">{item.summary}</p>
+                <p className="mt-2 font-mono text-[11px] text-muted-foreground">{item.module}</p>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      </div>
+    </div>
+  );
+}

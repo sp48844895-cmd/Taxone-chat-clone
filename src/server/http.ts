@@ -1,0 +1,51 @@
+import { unstable_rethrow } from "next/navigation";
+import { NextResponse } from "next/server";
+
+import { getAuthContext, type AuthContext } from "@/server/auth";
+import { ChatError } from "@/server/errors";
+
+export function jsonError(message: string, status: number): NextResponse {
+  return NextResponse.json({ error: message }, { status });
+}
+
+export async function requireAuth(): Promise<
+  { ok: true; ctx: AuthContext } | { ok: false; response: NextResponse }
+> {
+  try {
+    const ctx = await getAuthContext();
+    if (!ctx) {
+      return { ok: false, response: jsonError("Sign in required.", 401) };
+    }
+    return { ok: true, ctx };
+  } catch (error) {
+    unstable_rethrow(error);
+    console.error(error);
+    return { ok: false, response: jsonError("Could not read the session.", 500) };
+  }
+}
+
+export async function requireAdmin(): Promise<
+  { ok: true; ctx: AuthContext } | { ok: false; response: NextResponse }
+> {
+  const auth = await requireAuth();
+  if (!auth.ok) {
+    return auth;
+  }
+  if (auth.ctx.role !== "ADMIN") {
+    return { ok: false, response: jsonError("Only an admin can do that.", 403) };
+  }
+  return auth;
+}
+
+export async function handle(action: () => Promise<NextResponse>): Promise<NextResponse> {
+  try {
+    return await action();
+  } catch (error) {
+    unstable_rethrow(error);
+    if (error instanceof ChatError) {
+      return jsonError(error.message, error.status);
+    }
+    console.error(error);
+    return jsonError("Something went wrong.", 500);
+  }
+}
