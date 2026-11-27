@@ -47,6 +47,7 @@ export type ClientView = {
   unreadCount: number;
   lastMessageAt: string | null;
   preview: MessagePreview | null;
+  assignees: { id: string; name: string }[];
 };
 
 export type MessageAuthor = {

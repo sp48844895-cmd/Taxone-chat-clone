@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { fieldError, templateMessageSchema } from "@/lib/validators";
+import { viewerFrom } from "@/server/access";
 import { sendTemplateMessage } from "@/server/chat";
 import { handle, jsonError, requireAuth } from "@/server/http";
 
@@ -22,6 +23,7 @@ export async function POST(request: Request) {
       parsed.data.clientId,
       parsed.data.templateId,
       parsed.data.params,
+      viewerFrom(auth.ctx),
     );
     return NextResponse.json({ message }, { status: 201 });
   });

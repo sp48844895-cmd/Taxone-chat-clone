@@ -38,7 +38,7 @@ export const ROADMAP: RoadmapItem[] = [
     title: "Tally connector",
     phase: "Phase 3",
     summary:
-      "Push reviewed vouchers to Tally. The connector is a stub so the inbox does not pretend a desktop sync already exists.",
+      "The desktop connector and voucher review screen are in place. Real Tally still has to be opened on the firm's Windows PC with XML-over-HTTP on port 9000.",
     module: "src/lib/phase2/tally.ts",
   },
 ];

@@ -1,14 +1,15 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { formatListTime, roleLabel } from "@/lib/format";
-import type { ClientView, MessageView } from "@/lib/types";
+import type { ClientView, MessageView, TeamMember } from "@/lib/types";
 
 import { api } from "./api";
+import { useSession } from "./shell";
 
 export function ClientPanel({
   client,
@@ -19,8 +20,23 @@ export function ClientPanel({
   messages: MessageView[];
   onSaved: (client: ClientView) => void;
 }) {
+  const session = useSession();
   const [notes, setNotes] = useState(client.notes);
   const [pending, setPending] = useState(false);
+  const [staff, setStaff] = useState<TeamMember[]>([]);
+  const [assigned, setAssigned] = useState(client.assignees.map((person) => person.id));
+
+  useEffect(() => {
+    if (session.user.role !== "ADMIN") {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      api<{ members: TeamMember[] }>("/api/team")
+        .then((payload) => setStaff(payload.members.filter((member) => member.role === "STAFF")))
+        .catch(() => undefined);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [session.user.role]);
 
   const replies = messages.filter((message) => message.direction === "OUTBOUND" && message.author).slice(-4).reverse();
 
@@ -73,6 +89,43 @@ export function ClientPanel({
         <Button size="sm" variant="outline" disabled={pending || notes === client.notes} onClick={() => void saveNotes()}>
           {pending ? "Saving…" : "Save notes"}
         </Button>
+      </div>
+      <div>
+        <p className="text-xs tracking-wide text-muted-foreground uppercase">Assigned staff</p>
+        {session.user.role === "ADMIN" ? (
+          <form
+            className="mt-2 grid gap-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void api(`/api/clients/${client.id}/assignments`, {
+                method: "PUT",
+                body: JSON.stringify({ userIds: assigned }),
+              }).then(
+                () => toast.success("Assignments saved."),
+                (caught: unknown) => toast.error(caught instanceof Error ? caught.message : "Could not save assignments."),
+              );
+            }}
+          >
+            {staff.length === 0 ? <p className="text-sm text-muted-foreground">No staff members yet.</p> : null}
+            {staff.map((member) => (
+              <label key={member.id} className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={assigned.includes(member.id)}
+                  onChange={(event) => {
+                    setAssigned((current) => event.target.checked
+                      ? [...current, member.id]
+                      : current.filter((id) => id !== member.id));
+                  }}
+                />
+                {member.name}
+              </label>
+            ))}
+            <Button type="submit" size="sm" variant="outline">Save assignments</Button>
+          </form>
+        ) : (
+          <p className="mt-2 text-sm">{client.assignees.map((person) => person.name).join(", ") || "Assigned to you"}</p>
+        )}
       </div>
     </aside>
   );

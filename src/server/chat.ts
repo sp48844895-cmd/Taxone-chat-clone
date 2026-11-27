@@ -18,7 +18,10 @@ import { parseTemplateParams } from "@/lib/validators";
 import { shouldApplyStatus, type InboundMessage, type StatusUpdate } from "@/lib/whatsapp/parse";
 import { deliverTemplate, deliverText, WhatsAppApiError, whatsappMode } from "@/lib/whatsapp/send";
 import type { ClientView, MessageView, Role, TemplateView } from "@/lib/types";
+import { clientScope, type Viewer } from "@/server/access";
 import { ChatError, isUniqueViolation } from "@/server/errors";
+import { UNREGISTERED_REPLY } from "@/lib/isolation";
+import { findForeignIdentifiers } from "@/lib/tally/mapping";
 
 const SERVICE_WINDOW_MS = 24 * 60 * 60 * 1000;
 
@@ -105,9 +108,9 @@ function previewBody(message: Pick<Message, "body" | "type" | "mediaFilename">):
   return message.mediaFilename || message.type.toLowerCase();
 }
 
-export async function listClients(workspaceId: string): Promise<ClientView[]> {
+export async function listClients(workspaceId: string, viewer: Viewer): Promise<ClientView[]> {
   const clients = await prisma.client.findMany({
-    where: { workspaceId },
+    where: clientScope(workspaceId, viewer),
     orderBy: [{ lastMessageAt: { sort: "desc", nulls: "last" } }, { name: "asc" }],
     include: {
       messages: {
@@ -115,6 +118,7 @@ export async function listClients(workspaceId: string): Promise<ClientView[]> {
         take: 1,
         include: { author: { select: { name: true } } },
       },
+      assignments: { include: { user: { select: { id: true, name: true } } } },
     },
   });
   return clients.map((client) => {
@@ -128,6 +132,10 @@ export async function listClients(workspaceId: string): Promise<ClientView[]> {
       notes: client.notes,
       unreadCount: client.unreadCount,
       lastMessageAt: client.lastMessageAt?.toISOString() ?? null,
+      assignees: client.assignments.map((assignment) => ({
+        id: assignment.user.id,
+        name: assignment.user.name,
+      })),
       preview: last
         ? {
             body: previewBody(last),
@@ -141,8 +149,8 @@ export async function listClients(workspaceId: string): Promise<ClientView[]> {
   });
 }
 
-export async function getThread(workspaceId: string, clientId: string): Promise<MessageView[]> {
-  const client = await prisma.client.findFirst({ where: { id: clientId, workspaceId } });
+export async function getThread(workspaceId: string, clientId: string, viewer: Viewer): Promise<MessageView[]> {
+  const client = await prisma.client.findFirst({ where: { id: clientId, ...clientScope(workspaceId, viewer) } });
   if (!client) {
     throw new ChatError("Client not found.", 404);
   }
@@ -176,6 +184,7 @@ function cleanPhone(input: string): string {
 export async function createClient(
   workspaceId: string,
   input: { name: string; phone: string; gstin?: string; notes?: string },
+  viewer: Viewer,
 ): Promise<ClientView> {
   const phone = cleanPhone(input.phone);
   try {
@@ -186,9 +195,10 @@ export async function createClient(
         phone,
         gstin: cleanGstin(input.gstin),
         notes: input.notes?.trim() ?? "",
+        assignments: viewer.role === "STAFF" ? { create: { workspaceId, userId: viewer.userId } } : undefined,
       },
     });
-    const [view] = await listClients(workspaceId).then((rows) => rows.filter((row) => row.id === client.id));
+    const [view] = await listClients(workspaceId, viewer).then((rows) => rows.filter((row) => row.id === client.id));
     if (!view) {
       throw new ChatError("Client was created but could not be loaded.", 500);
     }
@@ -205,8 +215,9 @@ export async function updateClient(
   workspaceId: string,
   clientId: string,
   input: { name?: string; phone?: string; gstin?: string; notes?: string },
+  viewer: Viewer,
 ): Promise<ClientView> {
-  const existing = await prisma.client.findFirst({ where: { id: clientId, workspaceId } });
+  const existing = await prisma.client.findFirst({ where: { id: clientId, ...clientScope(workspaceId, viewer) } });
   if (!existing) {
     throw new ChatError("Client not found.", 404);
   }
@@ -231,14 +242,17 @@ export async function updateClient(
     }
     throw error;
   }
-  const view = (await listClients(workspaceId)).find((row) => row.id === clientId);
+  const view = (await listClients(workspaceId, viewer)).find((row) => row.id === clientId);
   if (!view) {
     throw new ChatError("Client was updated but could not be loaded.", 500);
   }
   return view;
 }
 
-export async function deleteClient(workspaceId: string, clientId: string): Promise<void> {
+export async function deleteClient(workspaceId: string, clientId: string, viewer: Viewer): Promise<void> {
+  if (viewer.role !== "ADMIN") {
+    throw new ChatError("Only an admin can remove a client.", 403);
+  }
   const existing = await prisma.client.findFirst({ where: { id: clientId, workspaceId } });
   if (!existing) {
     throw new ChatError("Client not found.", 404);
@@ -262,8 +276,8 @@ async function assertServiceWindow(clientId: string): Promise<void> {
   }
 }
 
-async function loadClient(workspaceId: string, clientId: string) {
-  const client = await prisma.client.findFirst({ where: { id: clientId, workspaceId } });
+async function loadClient(workspaceId: string, clientId: string, viewer: Viewer) {
+  const client = await prisma.client.findFirst({ where: { id: clientId, ...clientScope(workspaceId, viewer) } });
   if (!client) {
     throw new ChatError("Client not found.", 404);
   }
@@ -293,13 +307,29 @@ async function finishDelivery(
   }
 }
 
+async function assertNoForeignClientData(workspaceId: string, clientId: string, body: string): Promise<void> {
+  const others = await prisma.client.findMany({
+    where: { workspaceId, NOT: { id: clientId } },
+    select: { phone: true, gstin: true },
+  });
+  const leak = findForeignIdentifiers(body, others);
+  if (leak === "gstin") {
+    throw new ChatError("That message includes another client's GSTIN. It was not sent.", 400);
+  }
+  if (leak === "phone") {
+    throw new ChatError("That message includes another client's phone number. It was not sent.", 400);
+  }
+}
+
 export async function sendText(
   workspaceId: string,
   authorId: string,
   clientId: string,
   body: string,
+  viewer: Viewer,
 ): Promise<MessageView> {
-  const client = await loadClient(workspaceId, clientId);
+  const client = await loadClient(workspaceId, clientId, viewer);
+  await assertNoForeignClientData(workspaceId, client.id, body);
   await assertServiceWindow(client.id);
   const queued = await prisma.message.create({
     data: {
@@ -327,8 +357,9 @@ export async function sendTemplateMessage(
   clientId: string,
   templateId: string,
   params: Record<string, string>,
+  viewer: Viewer,
 ): Promise<MessageView> {
-  const client = await loadClient(workspaceId, clientId);
+  const client = await loadClient(workspaceId, clientId, viewer);
   const template = await prisma.template.findFirst({ where: { id: templateId, workspaceId } });
   if (!template || template.status !== "APPROVED") {
     throw new ChatError("That template is not approved for this workspace.", 400);
@@ -351,6 +382,7 @@ export async function sendTemplateMessage(
     throw new ChatError("Fill in every template field before sending.", 400);
   }
   const rendered = renderTemplate(template.body, values);
+  await assertNoForeignClientData(workspaceId, client.id, rendered);
   const parameters = orderedTemplateValues(defined, values);
   const queued = await prisma.message.create({
     data: {
@@ -440,23 +472,67 @@ async function touchClient(clientId: string, at: Date, unreadDelta: number, name
   });
 }
 
+async function replyUnregistered(workspaceId: string, phone: string, waMessageId: string): Promise<void> {
+  const existing = await prisma.unregisteredAttempt.findUnique({ where: { waMessageId } });
+  if (existing) {
+    return;
+  }
+  let replyStatus = "SENT";
+  let replyError: string | null = null;
+  try {
+    await deliverText(phone, UNREGISTERED_REPLY);
+  } catch (error) {
+    replyStatus = "FAILED";
+    replyError = error instanceof WhatsAppApiError ? error.message : "The reply could not be sent.";
+  }
+  await prisma.unregisteredAttempt.create({
+    data: { workspaceId, phone, waMessageId, replyStatus, replyError },
+  });
+}
+
+export async function listUnregistered(workspaceId: string) {
+  const rows = await prisma.unregisteredAttempt.findMany({
+    where: { workspaceId },
+    orderBy: { createdAt: "desc" },
+    take: 50,
+  });
+  return rows.map((row) => ({
+    id: row.id,
+    phone: formatPhone(row.phone),
+    replyStatus: row.replyStatus,
+    createdAt: row.createdAt.toISOString(),
+  }));
+}
+
+export async function setAssignments(workspaceId: string, clientId: string, userIds: string[]): Promise<void> {
+  const client = await prisma.client.findFirst({ where: { id: clientId, workspaceId } });
+  if (!client) {
+    throw new ChatError("Client not found.", 404);
+  }
+  const staff = await prisma.membership.findMany({
+    where: { workspaceId, role: "STAFF", userId: { in: userIds } },
+    select: { userId: true },
+  });
+  await prisma.$transaction([
+    prisma.clientAssignment.deleteMany({ where: { clientId } }),
+    prisma.clientAssignment.createMany({
+      data: staff.map((member) => ({ workspaceId, clientId, userId: member.userId })),
+    }),
+  ]);
+}
+
 export async function storeInbound(workspaceId: string, inbound: InboundMessage): Promise<void> {
   const phone = normalizePhone(inbound.from);
   if (!phone) {
     return;
   }
-  let client = await prisma.client.findUnique({
+  const client = await prisma.client.findUnique({
     where: { workspaceId_phone: { workspaceId, phone } },
   });
   const profileName = inbound.profileName?.trim() || null;
   if (!client) {
-    client = await prisma.client.create({
-      data: {
-        workspaceId,
-        phone,
-        name: profileName || formatPhone(phone),
-      },
-    });
+    await replyUnregistered(workspaceId, phone, inbound.waMessageId);
+    return;
   }
   const rename =
     profileName && isPlaceholderName(client.name, client.phone) ? profileName : undefined;
@@ -508,11 +584,12 @@ export async function simulateInbound(
   clientId: string,
   kind: "text" | "document",
   body: string,
+  viewer: Viewer,
 ): Promise<void> {
   if (whatsappMode() !== "mock") {
     throw new ChatError("Inbound simulation is only available when WHATSAPP_MODE=mock.", 403);
   }
-  const client = await loadClient(workspaceId, clientId);
+  const client = await loadClient(workspaceId, clientId, viewer);
   if (kind === "text") {
     if (!body) {
       throw new ChatError("Write a message to simulate.", 400);

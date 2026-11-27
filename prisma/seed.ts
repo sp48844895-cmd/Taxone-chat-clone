@@ -58,10 +58,54 @@ const templates = [
   },
 ];
 
+async function ensureDemoAccess(workspaceId: string) {
+  const staff = await prisma.user.findUnique({ where: { email: "rohan@sharma-associates.example" } });
+  if (!staff) {
+    return;
+  }
+  const clients = await prisma.client.findMany({
+    where: { workspaceId, name: { in: ["Mehta Traders", "Oasis Foods Pvt Ltd", "Kapoor Textiles"] } },
+  });
+  for (const client of clients) {
+    await prisma.clientAssignment.upsert({
+      where: { clientId_userId: { clientId: client.id, userId: staff.id } },
+      create: { workspaceId, clientId: client.id, userId: staff.id },
+      update: {},
+    });
+  }
+  const mehta = clients.find((client) => client.name === "Mehta Traders");
+  if (!mehta) {
+    return;
+  }
+  await prisma.tallyLink.upsert({
+    where: { clientId: mehta.id },
+    create: { workspaceId, clientId: mehta.id, companyName: "Sharma & Associates Books" },
+    update: {},
+  });
+  const draft = await prisma.voucherDraft.findFirst({ where: { clientId: mehta.id, voucherNumber: "INV-104" } });
+  if (!draft) {
+    await prisma.voucherDraft.create({
+      data: {
+        workspaceId,
+        clientId: mehta.id,
+        kind: "SALES",
+        voucherDate: "2026-10-04",
+        voucherNumber: "INV-104",
+        partyLedger: "Mehta Traders",
+        accountLedger: "Sales Accounts",
+        amount: "11800.00",
+        narration: "Row from the October sales register",
+        status: "DRAFT",
+      },
+    });
+  }
+}
+
 async function main() {
   const existing = await prisma.workspace.findUnique({ where: { slug: WORKSPACE_SLUG } });
   if (existing) {
-    console.log("Seed skipped: Sharma & Associates already exists. Run `npx prisma migrate reset` to reseed.");
+    await ensureDemoAccess(existing.id);
+    console.log("Existing firm updated: Rohan's assignments and the sample Tally voucher are in place.");
     return;
   }
 
@@ -331,6 +375,34 @@ async function main() {
         unreadCount: latest.direction === "INBOUND" ? trailingInbound : 0,
       },
     });
+    if (["Mehta Traders", "Oasis Foods Pvt Ltd", "Kapoor Textiles"].includes(entry.name)) {
+      await prisma.clientAssignment.create({
+        data: { workspaceId: workspace.id, clientId: client.id, userId: staff.id },
+      });
+    }
+    if (entry.name === "Mehta Traders") {
+      await prisma.tallyLink.create({
+        data: {
+          workspaceId: workspace.id,
+          clientId: client.id,
+          companyName: "Sharma & Associates Books",
+        },
+      });
+      await prisma.voucherDraft.create({
+        data: {
+          workspaceId: workspace.id,
+          clientId: client.id,
+          kind: "SALES",
+          voucherDate: "2026-10-04",
+          voucherNumber: "INV-104",
+          partyLedger: "Mehta Traders",
+          accountLedger: "Sales Accounts",
+          amount: "11800.00",
+          narration: "Row from the October sales register",
+          status: "DRAFT",
+        },
+      });
+    }
   }
 
   console.log("Seeded Sharma & Associates.");

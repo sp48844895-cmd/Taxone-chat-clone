@@ -3,7 +3,7 @@ import type { NextRequest } from "next/server";
 
 import { SESSION_COOKIE } from "@/lib/session";
 
-const PROTECTED = ["/inbox", "/clients", "/settings"];
+const PROTECTED = ["/inbox", "/clients", "/settings", "/tally"];
 
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
@@ -31,5 +31,5 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/", "/inbox/:path*", "/clients/:path*", "/settings/:path*", "/login", "/register"],
+  matcher: ["/", "/inbox/:path*", "/clients/:path*", "/settings/:path*", "/tally/:path*", "/login", "/register"],
 };

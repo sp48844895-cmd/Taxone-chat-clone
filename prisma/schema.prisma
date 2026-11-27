@@ -39,15 +39,23 @@ enum MessageStatus {
 }
 
 model Workspace {
-  id        String       @id @default(cuid())
-  name      String
-  slug      String       @unique
-  createdAt DateTime     @default(now())
-  updatedAt DateTime     @updatedAt
-  members   Membership[]
-  clients   Client[]
-  messages  Message[]
-  templates Template[]
+  id            String                @id @default(cuid())
+  name          String
+  slug          String                @unique
+  createdAt     DateTime              @default(now())
+  updatedAt     DateTime              @updatedAt
+  members       Membership[]
+  clients       Client[]
+  messages      Message[]
+  templates     Template[]
+  assignments   ClientAssignment[]
+  connectorKeys ConnectorToken[]
+  tallyJobs     TallyJob[]
+  tallyCompanies TallyCompany[]
+  tallyLedgers  TallyLedger[]
+  tallyLinks    TallyLink[]
+  vouchers      VoucherDraft[]
+  unknownNumbers UnregisteredAttempt[]
 }
 
 model User {
@@ -58,7 +66,8 @@ model User {
   createdAt    DateTime     @default(now())
   memberships  Membership[]
   sessions     Session[]
-  messages     Message[]    @relation("MessageAuthor")
+  messages     Message[]          @relation("MessageAuthor")
+  assignments  ClientAssignment[]
 }
 
 model Membership {
@@ -96,8 +105,11 @@ model Client {
   lastMessageAt DateTime?
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
-  workspace     Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  workspace     Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   messages      Message[]
+  assignments   ClientAssignment[]
+  tallyLink     TallyLink?
+  vouchers      VoucherDraft[]
 
   @@unique([workspaceId, phone])
   @@index([workspaceId, lastMessageAt])
@@ -143,4 +155,142 @@ model Template {
   workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
   @@unique([workspaceId, name, language])
+}
+
+/// Staff may only open clients listed here. Admins are not restricted by this table.
+model ClientAssignment {
+  id          String    @id @default(cuid())
+  workspaceId String
+  clientId    String
+  userId      String
+  createdAt   DateTime  @default(now())
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  client      Client    @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([clientId, userId])
+  @@index([userId, workspaceId])
+}
+
+/// Inbound WhatsApp from a number that is not on a client record.
+/// The message body is not stored. The reply contains no client data.
+model UnregisteredAttempt {
+  id           String    @id @default(cuid())
+  workspaceId  String
+  phone        String
+  waMessageId  String    @unique
+  replyStatus  String
+  replyError   String?
+  createdAt    DateTime  @default(now())
+  workspace    Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, createdAt])
+}
+
+model ConnectorToken {
+  id          String    @id @default(cuid())
+  workspaceId String
+  label       String
+  tokenHash   String    @unique
+  lastSeenAt  DateTime?
+  revokedAt   DateTime?
+  createdAt   DateTime  @default(now())
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+}
+
+enum TallyJobType {
+  LIST_COMPANIES
+  FETCH_LEDGERS
+  PUSH_VOUCHERS
+}
+
+enum TallyJobStatus {
+  QUEUED
+  CLAIMED
+  SUCCEEDED
+  FAILED
+}
+
+enum VoucherKind {
+  SALES
+  PURCHASE
+}
+
+enum VoucherStatus {
+  DRAFT
+  QUEUED
+  PUSHED
+  FAILED
+}
+
+model TallyJob {
+  id          String         @id @default(cuid())
+  workspaceId String
+  clientId    String?
+  type        TallyJobType
+  status      TallyJobStatus @default(QUEUED)
+  payload     Json
+  result      Json?
+  error       String?
+  claimedAt   DateTime?
+  finishedAt  DateTime?
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+  workspace   Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, status, createdAt])
+}
+
+model TallyCompany {
+  id          String    @id @default(cuid())
+  workspaceId String
+  name        String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, name])
+}
+
+model TallyLedger {
+  id          String    @id @default(cuid())
+  workspaceId String
+  companyName String
+  name        String
+  parent      String    @default("")
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, companyName, name])
+}
+
+model TallyLink {
+  id          String    @id @default(cuid())
+  workspaceId String
+  clientId    String    @unique
+  companyName String
+  updatedAt   DateTime  @updatedAt
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  client      Client    @relation(fields: [clientId], references: [id], onDelete: Cascade)
+}
+
+model VoucherDraft {
+  id             String        @id @default(cuid())
+  workspaceId    String
+  clientId       String
+  kind           VoucherKind
+  voucherDate    String
+  voucherNumber  String
+  partyLedger    String
+  accountLedger  String
+  amount         String
+  narration      String        @default("")
+  status         VoucherStatus @default(DRAFT)
+  tallyVoucherId String?
+  error          String?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+  workspace      Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  client         Client        @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@index([clientId, createdAt])
 }

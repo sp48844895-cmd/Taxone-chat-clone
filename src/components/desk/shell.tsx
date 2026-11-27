@@ -1,6 +1,6 @@
 "use client";
 
-import { Inbox, LogOut, Settings, Users } from "lucide-react";
+import { Inbox, Landmark, LogOut, Settings, Users } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { createContext, useContext, useEffect, useState } from "react";
@@ -25,6 +25,7 @@ export function useSession(): SessionView {
 const NAV = [
   { href: "/inbox", label: "Inbox", icon: Inbox },
   { href: "/clients", label: "Clients", icon: Users },
+  { href: "/tally", label: "Tally", icon: Landmark },
   { href: "/settings", label: "Settings", icon: Settings },
 ];
 
@@ -134,7 +135,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           </div>
           <div className="min-h-0 flex-1 pb-16 md:pb-0">{children}</div>
         </div>
-        <nav className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-3 border-t bg-card md:hidden">
+        <nav className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-4 border-t bg-card md:hidden">
           {NAV.map((item) => {
             const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
             const Icon = item.icon;

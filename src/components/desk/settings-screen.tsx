@@ -24,6 +24,10 @@ export function SettingsScreen() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [pending, setPending] = useState(false);
+  const [connectorLabel, setConnectorLabel] = useState("Office Tally PC");
+  const [freshToken, setFreshToken] = useState<string | null>(null);
+  const [tokens, setTokens] = useState<{ id: string; label: string; lastSeenAt: string | null }[]>([]);
+  const [unknownNumbers, setUnknownNumbers] = useState<{ id: string; phone: string; replyStatus: string; createdAt: string }[]>([]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -41,6 +45,24 @@ export function SettingsScreen() {
     }, 0);
     return () => window.clearTimeout(timer);
   }, []);
+
+  useEffect(() => {
+    if (session.user.role !== "ADMIN") {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      api<{
+        tokens: { id: string; label: string; lastSeenAt: string | null }[];
+        unregistered: { id: string; phone: string; replyStatus: string; createdAt: string }[];
+      }>("/api/connector/token")
+        .then((payload) => {
+          setTokens(payload.tokens);
+          setUnknownNumbers(payload.unregistered);
+        })
+        .catch(() => undefined);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [session.user.role]);
 
   async function addStaff(event: React.FormEvent) {
     event.preventDefault();
@@ -161,6 +183,66 @@ export function SettingsScreen() {
             )}
           </CardContent>
         </Card>
+        {session.user.role === "ADMIN" ? (
+          <Card>
+            <CardHeader>
+              <CardTitle>Tally connector</CardTitle>
+              <CardDescription>
+                Generate a token on this desk, then paste it into connector.env on the Windows PC that runs Tally. The token is shown once.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="grid gap-3">
+              <form
+                className="flex flex-wrap gap-2"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void api<{ token: { token: string } }>("/api/connector/token", {
+                    method: "POST",
+                    body: JSON.stringify({ label: connectorLabel }),
+                  }).then(
+                    (payload) => {
+                      setFreshToken(payload.token.token);
+                      toast.success("Connector token created.");
+                    },
+                    (caught: unknown) => toast.error(caught instanceof Error ? caught.message : "Could not create a token."),
+                  );
+                }}
+              >
+                <Input value={connectorLabel} onChange={(event) => setConnectorLabel(event.target.value)} aria-label="Connector label" />
+                <Button type="submit">Create token</Button>
+              </form>
+              {freshToken ? <p className="break-all rounded-lg bg-muted px-3 py-2 font-mono text-xs">{freshToken}</p> : null}
+              <ul className="text-sm">
+                {tokens.map((token) => (
+                  <li key={token.id} className="flex items-center justify-between gap-2 py-1">
+                    <span>{token.label} · {token.lastSeenAt ? `seen ${new Date(token.lastSeenAt).toLocaleString()}` : "not seen yet"}</span>
+                    <button
+                      type="button"
+                      className="text-xs text-destructive"
+                      onClick={() => {
+                        void api<{ tokens: { id: string; label: string; lastSeenAt: string | null }[] }>(`/api/connector/token?id=${token.id}`, { method: "DELETE" })
+                          .then((payload) => setTokens(payload.tokens))
+                          .catch((caught: unknown) => toast.error(caught instanceof Error ? caught.message : "Could not revoke."));
+                      }}
+                    >
+                      Revoke
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              <div>
+                <p className="text-sm font-medium">Unknown WhatsApp numbers</p>
+                <p className="text-xs text-muted-foreground">They receive a not-registered reply. Their message text is not stored, and no client data is sent.</p>
+                {unknownNumbers.length === 0 ? <p className="mt-2 text-sm text-muted-foreground">None yet.</p> : null}
+                <ul className="mt-2 text-sm">
+                  {unknownNumbers.map((row) => (
+                    <li key={row.id}>{row.phone} · {row.replyStatus}</li>
+                  ))}
+                </ul>
+              </div>
+            </CardContent>
+          </Card>
+        ) : null}
         <Card>
           <CardHeader>
             <CardTitle>Approved templates</CardTitle>

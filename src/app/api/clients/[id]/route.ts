@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { clientPatchSchema, fieldError } from "@/lib/validators";
+import { viewerFrom } from "@/server/access";
 import { deleteClient, updateClient } from "@/server/chat";
 import { handle, jsonError, requireAuth } from "@/server/http";
 
@@ -17,7 +18,7 @@ export async function PATCH(request: Request, context: Context) {
     if (!parsed.success) {
       return jsonError(fieldError(parsed.error), 400);
     }
-    const client = await updateClient(auth.ctx.workspace.id, id, parsed.data);
+    const client = await updateClient(auth.ctx.workspace.id, id, parsed.data, viewerFrom(auth.ctx));
     return NextResponse.json({ client });
   });
 }
@@ -29,7 +30,7 @@ export async function DELETE(_request: Request, context: Context) {
       return auth.response;
     }
     const { id } = await context.params;
-    await deleteClient(auth.ctx.workspace.id, id);
+    await deleteClient(auth.ctx.workspace.id, id, viewerFrom(auth.ctx));
     return NextResponse.json({ ok: true });
   });
 }

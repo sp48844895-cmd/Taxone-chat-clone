@@ -107,6 +107,39 @@ Keep the UI and the API in this one Next.js app. Splitting them means the sessio
 
 Do not put the Postgres password or the WhatsApp token in the repo. `.env` is gitignored. `.env.example` is the list of names.
 
+## Tally connector
+
+Tally Prime and ERP 9 stay on the firm's Windows PC. Practiq never opens port 9000 to the internet. A small Node program on that PC logs into Practiq with a workspace token, polls for jobs, and posts Tally's XML API on `http://127.0.0.1:9000`.
+
+Install on the Tally PC:
+
+1. Install Node.js 22.
+2. In Tally, turn on the HTTP/XML server (TallyPrime: Exchange → Data Synchronization, or the classic "Tally is acting as" HTTP server on port 9000). Leave the company you want to post into open, or allow Tally to load companies on request.
+3. Copy the `connector/` folder onto that PC.
+4. In Practiq, as an admin, open Settings → Tally connector → Create token. Copy the `prq_…` value once.
+5. Copy `connector/connector.env.example` to `connector/connector.env` and set `PRACTIQ_URL`, `PRACTIQ_TOKEN`, and `TALLY_URL`.
+6. Double-click `practiq-connector.cmd`, or run `node index.mjs` inside `connector/`.
+
+In the Tally screen, refresh companies, link the client, fetch ledgers, paste workbook rows, review the suggested ledgers, and push. The connector creates missing ledgers under Sundry Debtors, Sundry Creditors, Sales Accounts, or Purchase Accounts, then creates the sales or purchase voucher. Each voucher row shows queued, pushed, or the Tally error.
+
+Try it without Tally by running the mock server:
+
+```bash
+node connector/mock-tally.mjs
+```
+
+Point `TALLY_URL` at `http://127.0.0.1:9000`. The mock already contains "Sharma & Associates Books" and "Oasis Foods Books".
+
+Staff only see clients an admin assigns to them. Rohan is assigned to Mehta Traders, Oasis Foods, and Kapoor Textiles. A WhatsApp number that is not on a client gets a fixed "not registered" reply. That reply contains no names, GSTINs, or voucher data, and the incoming text is not stored.
+
+What real Tally still needs before you trust a posting:
+
+- A licensed Tally Prime or ERP 9 company, with the HTTP server actually answering on port 9000. The mock matches the XML shape we send; a live company can add extra tags or refuse a voucher for GST, inventory, or cost-centre reasons this slice does not model.
+- The company open in Tally, and voucher types named Sales and Purchase.
+- No inventory lines, GST ledgers, or bill-wise allocations yet. Amounts are a single party ledger and a single sales or purchase ledger.
+- Workbook bytes are still not downloaded from WhatsApp. Paste the rows. Automatic Excel parsing is still the later mapping step.
+- The connector is a Node script with a `.cmd` launcher, not a signed Windows installer.
+
 ## Later phases
 
 | Piece | Where it will go |
@@ -114,7 +147,6 @@ Do not put the Postgres password or the WhatsApp token in the repo. `.env` is gi
 | Scheduled reminders with BullMQ and Redis | `src/lib/phase2/reminders.ts` |
 | Download media into S3 or R2 | `src/lib/phase2/documents.ts` |
 | Tasks created from a message | `src/lib/phase2/tasks.ts` |
-| AI column mapping for sale and purchase Excel | `src/lib/phase2/excel-mapping.ts` |
-| Tally voucher push | `src/lib/phase2/tally.ts` |
+| AI column mapping for sale and purchase Excel files | `src/lib/phase2/excel-mapping.ts` |
 
-Settings shows the same list. Calling those functions throws until the phase is built.
+Settings still lists those. Tally posting itself is the connector described above.

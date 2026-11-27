@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { fieldError, mockInboundSchema } from "@/lib/validators";
+import { viewerFrom } from "@/server/access";
 import { simulateInbound } from "@/server/chat";
 import { handle, jsonError, requireAuth } from "@/server/http";
 
@@ -19,6 +20,7 @@ export async function POST(request: Request) {
       parsed.data.clientId,
       parsed.data.kind,
       parsed.data.body,
+      viewerFrom(auth.ctx),
     );
     return NextResponse.json({ ok: true }, { status: 201 });
   });
