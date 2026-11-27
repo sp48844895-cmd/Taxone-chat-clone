@@ -140,6 +140,12 @@ What real Tally still needs before you trust a posting:
 - Workbook bytes are still not downloaded from WhatsApp. Paste the rows. Automatic Excel parsing is still the later mapping step.
 - The connector is a Node script with a `.cmd` launcher, not a signed Windows installer.
 
+## Bank statements
+
+Upload a PDF, Excel, or CSV on the Statements screen, or let a client send one on WhatsApp. Practiq detects HDFC, SBI, ICICI, Axis, and Kotak layouts and pulls the date, narration, debit, credit, and balance. Mock AI (no API key) suggests a ledger and whether the line is a payment, receipt, or contra. If you correct a ledger, the next statement for that client reuses it when the narration repeats. Posting queues payment, receipt, and contra vouchers for the same Tally connector.
+
+`AI_MODE=mock` is the default. A scanned PDF has no text layer; mock OCR reads it when the file name names the bank (`hdfc-scanned.pdf`). A digital PDF, spreadsheet, or CSV is read from the file itself. WhatsApp still stores only the file name, so a recognised statement name uses the matching sample layout until the file bytes are stored.
+
 ## Later phases
 
 | Piece | Where it will go |

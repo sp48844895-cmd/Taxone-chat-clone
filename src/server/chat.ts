@@ -22,6 +22,7 @@ import { clientScope, type Viewer } from "@/server/access";
 import { ChatError, isUniqueViolation } from "@/server/errors";
 import { UNREGISTERED_REPLY } from "@/lib/isolation";
 import { findForeignIdentifiers } from "@/lib/tally/mapping";
+import { recordWhatsappStatement } from "@/server/statements";
 
 const SERVICE_WINDOW_MS = 24 * 60 * 60 * 1000;
 
@@ -538,7 +539,7 @@ export async function storeInbound(workspaceId: string, inbound: InboundMessage)
     profileName && isPlaceholderName(client.name, client.phone) ? profileName : undefined;
   const media = "media" in inbound.content ? inbound.content.media : null;
   try {
-    await prisma.message.create({
+    const message = await prisma.message.create({
       data: {
         workspaceId,
         clientId: client.id,
@@ -554,6 +555,9 @@ export async function storeInbound(workspaceId: string, inbound: InboundMessage)
         createdAt: inbound.timestamp,
       },
     });
+    if (inbound.content.kind === "document") {
+      await recordWhatsappStatement(workspaceId, client.id, message.id, inbound.content.media.filename);
+    }
   } catch (error) {
     if (isUniqueViolation(error)) {
       return;

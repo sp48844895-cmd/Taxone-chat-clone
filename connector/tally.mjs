@@ -58,11 +58,20 @@ export function createLedgerXml(companyName, name, parent) {
 </ENVELOPE>`;
 }
 
+const VCH_TYPE = {
+  SALES: "Sales",
+  PURCHASE: "Purchase",
+  PAYMENT: "Payment",
+  RECEIPT: "Receipt",
+  CONTRA: "Contra",
+};
+
 export function createVoucherXml(companyName, voucher) {
-  const sales = voucher.kind === "SALES";
-  const partyDebit = sales;
-  const accountEntry = ledgerEntry(voucher.accountLedger, !partyDebit, voucher.amount, false);
-  const partyEntry = ledgerEntry(voucher.partyLedger, partyDebit, voucher.amount, true);
+  const typeName = VCH_TYPE[voucher.kind];
+  if (!typeName) {
+    throw new Error(`Unsupported voucher kind ${voucher.kind}.`);
+  }
+  const lines = voucherLines(voucher);
   return `<?xml version="1.0" encoding="UTF-8"?>
 <ENVELOPE>
   <HEADER>
@@ -79,21 +88,43 @@ export function createVoucherXml(companyName, voucher) {
       </REQUESTDESC>
       <REQUESTDATA>
         <TALLYMESSAGE>
-          <VOUCHER VCHTYPE="${sales ? "Sales" : "Purchase"}" ACTION="Create">
+          <VOUCHER VCHTYPE="${typeName}" ACTION="Create">
             <DATE>${xmlEscape(voucher.date)}</DATE>
-            <VOUCHERTYPENAME>${sales ? "Sales" : "Purchase"}</VOUCHERTYPENAME>
+            <VOUCHERTYPENAME>${typeName}</VOUCHERTYPENAME>
             <VOUCHERNUMBER>${xmlEscape(voucher.number)}</VOUCHERNUMBER>
             <PARTYLEDGERNAME>${xmlEscape(voucher.partyLedger)}</PARTYLEDGERNAME>
             <NARRATION>${xmlEscape(voucher.narration || "")}</NARRATION>
-            <PERSISTEDVIEW>Invoice Voucher View</PERSISTEDVIEW>
-            ${accountEntry}
-            ${partyEntry}
+            <PERSISTEDVIEW>Accounting Voucher View</PERSISTEDVIEW>
+            ${lines}
           </VOUCHER>
         </TALLYMESSAGE>
       </REQUESTDATA>
     </IMPORTDATA>
   </BODY>
 </ENVELOPE>`;
+}
+
+function voucherLines(voucher) {
+  const amount = voucher.amount;
+  const bank = voucher.accountLedger;
+  const other = voucher.partyLedger;
+  switch (voucher.kind) {
+    case "SALES":
+      return `${ledgerEntry(bank, false, amount, false)}${ledgerEntry(other, true, amount, true)}`;
+    case "PURCHASE":
+      return `${ledgerEntry(bank, true, amount, false)}${ledgerEntry(other, false, amount, true)}`;
+    case "RECEIPT":
+      return `${ledgerEntry(bank, true, amount, true)}${ledgerEntry(other, false, amount, false)}`;
+    case "PAYMENT":
+      return `${ledgerEntry(other, true, amount, false)}${ledgerEntry(bank, false, amount, true)}`;
+    case "CONTRA":
+      if (voucher.flow === "in") {
+        return `${ledgerEntry(bank, true, amount, true)}${ledgerEntry(other, false, amount, false)}`;
+      }
+      return `${ledgerEntry(other, true, amount, false)}${ledgerEntry(bank, false, amount, true)}`;
+    default:
+      throw new Error(`Unsupported voucher kind ${voucher.kind}.`);
+  }
 }
 
 function ledgerEntry(name, debit, amount, party) {

@@ -56,6 +56,9 @@ model Workspace {
   tallyLinks    TallyLink[]
   vouchers      VoucherDraft[]
   unknownNumbers UnregisteredAttempt[]
+  statements    BankStatement[]
+  bankTransactions BankTransaction[]
+  ledgerMemory  LedgerMemory[]
 }
 
 model User {
@@ -110,6 +113,9 @@ model Client {
   assignments   ClientAssignment[]
   tallyLink     TallyLink?
   vouchers      VoucherDraft[]
+  statements    BankStatement[]
+  bankTransactions BankTransaction[]
+  ledgerMemory  LedgerMemory[]
 
   @@unique([workspaceId, phone])
   @@index([workspaceId, lastMessageAt])
@@ -216,6 +222,80 @@ enum TallyJobStatus {
 enum VoucherKind {
   SALES
   PURCHASE
+  PAYMENT
+  RECEIPT
+  CONTRA
+}
+
+enum StatementSource {
+  WHATSAPP
+  UPLOAD
+}
+
+enum SuggestionSource {
+  LEARNED
+  MOCK_AI
+}
+
+enum StatementTxnStatus {
+  PENDING
+  PUSHED
+  FAILED
+}
+
+model BankStatement {
+  id          String          @id @default(cuid())
+  workspaceId String
+  clientId    String
+  messageId   String?
+  source      StatementSource
+  filename    String
+  bank        String
+  scanned     Boolean         @default(false)
+  createdAt   DateTime        @default(now())
+  workspace   Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  client      Client          @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  transactions BankTransaction[]
+
+  @@index([clientId, createdAt])
+}
+
+model BankTransaction {
+  id               String             @id @default(cuid())
+  workspaceId      String
+  clientId         String
+  statementId      String
+  postedOn         String
+  narration        String
+  debit            String             @default("")
+  credit           String             @default("")
+  balance          String             @default("")
+  suggestedLedger  String
+  suggestionSource SuggestionSource
+  suggestionNote   String             @default("")
+  ledger           String
+  voucherKind      VoucherKind
+  status           StatementTxnStatus @default(PENDING)
+  voucherDraftId   String?
+  error            String?
+  statement        BankStatement      @relation(fields: [statementId], references: [id], onDelete: Cascade)
+  client           Client             @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  workspace        Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([statementId])
+}
+
+model LedgerMemory {
+  id          String    @id @default(cuid())
+  workspaceId String
+  clientId    String
+  token       String
+  ledger      String
+  uses        Int       @default(1)
+  client      Client    @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([clientId, token])
 }
 
 enum VoucherStatus {

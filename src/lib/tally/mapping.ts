@@ -3,7 +3,7 @@ export type LedgerRef = {
   parent: string;
 };
 
-export type VoucherKind = "SALES" | "PURCHASE";
+export type VoucherKind = "SALES" | "PURCHASE" | "PAYMENT" | "RECEIPT" | "CONTRA";
 
 export type ParsedVoucherRow = {
   voucherDate: string;
@@ -82,11 +82,39 @@ export function matchLedger(wanted: string, ledgers: LedgerRef[], fallbackParent
 }
 
 export function partyParent(kind: VoucherKind): string {
-  return kind === "SALES" ? "Sundry Debtors" : "Sundry Creditors";
+  switch (kind) {
+    case "SALES":
+      return "Sundry Debtors";
+    case "PURCHASE":
+      return "Sundry Creditors";
+    case "PAYMENT":
+      return "Indirect Expenses";
+    case "RECEIPT":
+      return "Indirect Incomes";
+    case "CONTRA":
+      return "Cash-in-Hand";
+    default: {
+      const exhaustive: never = kind;
+      return exhaustive;
+    }
+  }
 }
 
 export function accountParent(kind: VoucherKind): string {
-  return kind === "SALES" ? "Sales Accounts" : "Purchase Accounts";
+  switch (kind) {
+    case "SALES":
+      return "Sales Accounts";
+    case "PURCHASE":
+      return "Purchase Accounts";
+    case "PAYMENT":
+    case "RECEIPT":
+    case "CONTRA":
+      return "Bank Accounts";
+    default: {
+      const exhaustive: never = kind;
+      return exhaustive;
+    }
+  }
 }
 
 export function missingLedgers(

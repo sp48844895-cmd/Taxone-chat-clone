@@ -1,6 +1,10 @@
 import { PrismaClient, type MessageDirection, type MessageStatus, type MessageType } from "@prisma/client";
 import bcrypt from "bcryptjs";
 
+import { parseStatementText } from "../src/lib/bank/parse";
+import { HDFC_CSV } from "../src/lib/bank/samples";
+import { kindFromAmounts, suggestLedger } from "../src/lib/bank/suggest";
+
 const prisma = new PrismaClient();
 
 const WORKSPACE_SLUG = "sharma-associates";
@@ -82,6 +86,42 @@ async function ensureDemoAccess(workspaceId: string) {
     create: { workspaceId, clientId: mehta.id, companyName: "Sharma & Associates Books" },
     update: {},
   });
+  const kapoor = await prisma.client.findFirst({ where: { workspaceId, name: "Kapoor Textiles" } });
+  if (kapoor) {
+    const existingStatement = await prisma.bankStatement.count({ where: { clientId: kapoor.id } });
+    if (existingStatement === 0) {
+      const parsed = parseStatementText(HDFC_CSV, "HDFC-statement-Oct-2026.pdf");
+      await prisma.bankStatement.create({
+        data: {
+          workspaceId,
+          clientId: kapoor.id,
+          source: "WHATSAPP",
+          filename: "HDFC-statement-Oct-2026.pdf",
+          bank: parsed.bank,
+          scanned: false,
+          transactions: {
+            create: parsed.transactions.map((txn) => {
+              const suggestion = suggestLedger(txn.narration, []);
+              return {
+                workspaceId,
+                clientId: kapoor.id,
+                postedOn: txn.postedOn,
+                narration: txn.narration,
+                debit: txn.debit,
+                credit: txn.credit,
+                balance: txn.balance,
+                suggestedLedger: suggestion.ledger,
+                suggestionSource: suggestion.source,
+                suggestionNote: suggestion.note,
+                ledger: suggestion.ledger,
+                voucherKind: kindFromAmounts(txn.debit, txn.credit, txn.narration),
+              };
+            }),
+          },
+        },
+      });
+    }
+  }
   const draft = await prisma.voucherDraft.findFirst({ where: { clientId: mehta.id, voucherNumber: "INV-104" } });
   if (!draft) {
     await prisma.voucherDraft.create({

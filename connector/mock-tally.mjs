@@ -1,6 +1,6 @@
 import http from "node:http";
 
-import { tagValue } from "./tally.mjs";
+import { tagValue, tagValues } from "./tally.mjs";
 
 export function createMockBooks() {
   return {
@@ -10,6 +10,8 @@ export function createMockBooks() {
         ["sales accounts", { name: "Sales Accounts", parent: "Sales Accounts" }],
         ["purchase accounts", { name: "Purchase Accounts", parent: "Purchase Accounts" }],
         ["kapoor textiles", { name: "Kapoor Textiles", parent: "Sundry Creditors" }],
+        ["hdfc bank", { name: "HDFC Bank", parent: "Bank Accounts" }],
+        ["cash", { name: "Cash", parent: "Cash-in-Hand" }],
       ])],
       ["Oasis Foods Books", new Map()],
     ]),
@@ -55,8 +57,10 @@ export function handleTallyXml(xml, books) {
     }
     const party = tagValue(xml, "PARTYLEDGERNAME");
     const number = tagValue(xml, "VOUCHERNUMBER");
-    if (!ledgers.has(party.trim().toLowerCase())) {
-      return importResult({ created: 0, altered: 0, errors: 1, lineError: `Ledger ${party} does not exist`, voucherId: "" });
+    const names = tagValues(xml, "LEDGERNAME");
+    const missing = names.find((name) => !ledgers.has(name.trim().toLowerCase()));
+    if (missing) {
+      return importResult({ created: 0, altered: 0, errors: 1, lineError: `Ledger ${missing} does not exist`, voucherId: "" });
     }
     books.nextVoucherId += 1;
     const voucherId = String(books.nextVoucherId);

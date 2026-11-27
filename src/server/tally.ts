@@ -322,6 +322,12 @@ async function applyJobResult(type: TallyJobType, workspaceId: string, clientId:
         ? { status: "PUSHED", tallyVoucherId: outcome.tallyVoucherId, error: null }
         : { status: "FAILED", error: outcome.error || "Tally rejected the voucher." },
     });
+    await prisma.bankTransaction.updateMany({
+      where: { voucherDraftId: outcome.id },
+      data: outcome.ok
+        ? { status: "PUSHED", error: null }
+        : { status: "FAILED", error: outcome.error || "Tally rejected the voucher." },
+    });
   }
 }
 
