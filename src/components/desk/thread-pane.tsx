@@ -249,6 +249,7 @@ function Bubble({ message }: { message: MessageView }) {
             {message.author.name} · {roleLabel(message.author.role)}
           </p>
         ) : null}
+        {outbound && !message.author ? <p className="mb-1 text-[11px] text-muted-foreground">Practiq</p> : null}
         <div
           className={`rounded-2xl px-3 py-2 text-sm shadow-sm ${
             outbound ? "rounded-tr-md bg-bubble-out" : "rounded-tl-md bg-bubble-in ring-1 ring-foreground/10"
@@ -262,9 +263,15 @@ function Bubble({ message }: { message: MessageView }) {
             <div className="mt-2 flex items-center gap-2 rounded-lg bg-background/80 px-2 py-2">
               <FileSpreadsheet className="size-4 text-primary" />
               <div>
-                <p className="text-xs font-medium">{message.media.filename || typeLabel(message.type)}</p>
+                {message.media.stored ? (
+                  <a className="text-xs font-medium underline" href={`/api/messages/${message.id}/file`}>
+                    {message.media.filename || "Voucher PDF"}
+                  </a>
+                ) : (
+                  <p className="text-xs font-medium">{message.media.filename || typeLabel(message.type)}</p>
+                )}
                 <p className="text-[11px] text-muted-foreground">
-                  {message.media.mime || "file"} · metadata only, bytes wait for storage
+                  {message.media.stored ? "PDF sent on WhatsApp" : `${message.media.mime || "file"} · metadata only, bytes wait for storage`}
                 </p>
               </div>
             </div>

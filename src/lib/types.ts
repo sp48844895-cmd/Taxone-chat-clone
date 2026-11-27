@@ -47,6 +47,7 @@ export type ClientView = {
   unreadCount: number;
   tallyMode: "AUTO" | "REVIEW";
   tallyConfidence: number;
+  summaryLanguage: "HINGLISH" | "ENGLISH";
   lastMessageAt: string | null;
   preview: MessagePreview | null;
   assignees: { id: string; name: string }[];
@@ -63,6 +64,7 @@ export type MediaMeta = {
   mime: string | null;
   filename: string | null;
   sha256: string | null;
+  stored: boolean;
 };
 
 export type MessageView = {

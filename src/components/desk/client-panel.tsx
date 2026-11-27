@@ -24,6 +24,7 @@ export function ClientPanel({
   const [notes, setNotes] = useState(client.notes);
   const [tallyMode, setTallyMode] = useState(client.tallyMode);
   const [threshold, setThreshold] = useState(String(client.tallyConfidence));
+  const [summaryLanguage, setSummaryLanguage] = useState(client.summaryLanguage);
   const [pending, setPending] = useState(false);
   const [staff, setStaff] = useState<TeamMember[]>([]);
   const [assigned, setAssigned] = useState(client.assignees.map((person) => person.id));
@@ -108,8 +109,19 @@ export function ClientPanel({
             className="h-9 rounded-lg border bg-background px-2"
           />
         </label>
+        <label className="grid gap-1 text-sm">
+          WhatsApp summary
+          <select
+            className="h-9 rounded-lg border bg-background px-2"
+            value={summaryLanguage}
+            onChange={(event) => setSummaryLanguage(event.target.value === "ENGLISH" ? "ENGLISH" : "HINGLISH")}
+          >
+            <option value="HINGLISH">Hinglish</option>
+            <option value="ENGLISH">English</option>
+          </select>
+        </label>
         <p className="text-xs text-muted-foreground">
-          Rows below this score stay in review. The default is 0.80, so a guessed column stays put and a clear bank rule posts itself.
+          Rows below this score stay in review. After Tally accepts a bill, Practiq sends this client a PDF and a summary on their WhatsApp number. Hinglish is the default.
         </p>
         <Button
           size="sm"
@@ -124,7 +136,7 @@ export function ClientPanel({
             setPending(true);
             void api<{ client: ClientView }>(`/api/clients/${client.id}`, {
               method: "PATCH",
-              body: JSON.stringify({ tallyMode, tallyConfidence }),
+              body: JSON.stringify({ tallyMode, tallyConfidence, summaryLanguage }),
             }).then(
               (result) => {
                 onSaved(result.client);

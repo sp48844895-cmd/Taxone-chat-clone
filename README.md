@@ -61,7 +61,7 @@ Use the official Cloud API only. Practiq posts to `https://graph.facebook.com/{v
 4. In App settings → Basic, copy the **App secret** into `WHATSAPP_APP_SECRET`.
 5. Choose a long random `WHATSAPP_VERIFY_TOKEN`. You type the same value into Meta and into `.env`.
 6. Deploy the app somewhere Meta can reach over HTTPS (see below). Set the callback URL to `https://YOUR_DOMAIN/api/webhooks/whatsapp` and subscribe to the **messages** field.
-7. Create templates in WhatsApp Manager whose names and languages match the rows in Settings. The seed uses `document_request`, `gst_filing_reminder`, and `docs_received`, language `en`. Until those exist and are approved, live template sends will fail. The text you see in Practiq is the local preview; Meta sends the approved translation.
+7. Create templates in WhatsApp Manager whose names and languages match the rows in Settings. The seed uses `document_request`, `gst_filing_reminder`, `docs_received`, `tally_posted_hinglish`, and `tally_posted_english`, language `en`. The two Tally templates need a document header. Until those exist and are approved, live template sends will fail. The text you see in Practiq is the local preview; Meta sends the approved translation.
 8. Set `WHATSAPP_MODE=live` and `WHATSAPP_WORKSPACE_SLUG` to the firm that owns the number (`sharma-associates` for the seed).
 9. Put the public origin in `APP_URL`.
 
@@ -156,6 +156,48 @@ Before the voucher is sent, the connector creates anything the company does not 
 A retry does not create a second voucher. Sales and purchase rows are matched on invoice number, date, party, and amount. Bank lines are matched on date, narration, and the debit or credit. Tally's own "already exists" reply is treated as success and is not logged again.
 
 Every master and voucher the connector actually creates is stored with the delete details. The Tally screen lists them and can queue an undo.
+
+When the connector reports that a bill or statement was posted, Practiq replies on WhatsApp to that client's saved number only. The reply has two parts: a PDF of the voucher (firm name, books, invoice number, date, party, GSTIN, line, taxes, and total) and a summary of what changed. The same summary is the message in the Practiq thread, with the PDF attached. The client's panel chooses the language. Hinglish is the default.
+
+```
+✅ Aapka bill Tally me add ho gaya!
+Invoice No: INV-102 | Date: 27-11-2026
+Party: Mehta Traders
+GSTIN: 27AABCM1234R1ZV
+Taxable: ₹10,000 | CGST: ₹900 | SGST: ₹900 | Total: ₹11,800
+Voucher type: Sales
+Naye ledger banaye: Mehta Traders (Sundry Debtors)
+Skip (duplicate): koi nahi
+Review me rakha: INV-104 (70%)
+```
+
+English uses the same lines: "Your bill has been added in Tally.", "New ledgers", "Skipped duplicates", and "Held for review".
+
+Inside the 24-hour customer-care window the summary is a normal document message and the PDF is the attachment. Outside that window WhatsApp only accepts an approved template, so Practiq sends one of these instead, with the PDF as the document header. Create both in WhatsApp Manager as Utility templates, language English, header type Document:
+
+`tally_posted_hinglish`
+
+```
+Aapka bill Tally me add ho gaya.
+Invoice No: {{1}}
+Date: {{2}}
+Party: {{3}}
+Amount: {{4}}
+Details: {{5}}
+```
+
+`tally_posted_english`
+
+```
+Your bill has been added in Tally.
+Invoice No: {{1}}
+Date: {{2}}
+Party: {{3}}
+Amount: {{4}}
+Details: {{5}}
+```
+
+`{{1}}` is the invoice number, `{{2}}` the date, `{{3}}` the party, `{{4}}` the total, and `{{5}}` the voucher type plus any new masters, skipped duplicates, and rows held for review. The thread still shows the full summary. A connector retry does not send a second message for the same voucher.
 
 ## Bank statements
 

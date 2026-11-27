@@ -17,6 +17,7 @@ import { missingTemplateKeys, orderedTemplateValues, renderTemplate } from "@/li
 import { parseTemplateParams } from "@/lib/validators";
 import { shouldApplyStatus, type InboundMessage, type StatusUpdate } from "@/lib/whatsapp/parse";
 import { deliverTemplate, deliverText, WhatsAppApiError, whatsappMode } from "@/lib/whatsapp/send";
+import { SERVICE_WINDOW_MS } from "@/lib/whatsapp/window";
 import type { ClientView, MessageView, Role, TemplateView } from "@/lib/types";
 import { clientScope, type Viewer } from "@/server/access";
 import { ChatError, isUniqueViolation } from "@/server/errors";
@@ -24,8 +25,6 @@ import { UNREGISTERED_REPLY } from "@/lib/isolation";
 import { findForeignIdentifiers } from "@/lib/tally/mapping";
 import { recordWhatsappRegister } from "@/server/registers";
 import { recordWhatsappStatement } from "@/server/statements";
-
-const SERVICE_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 const messageInclude = {
   author: {
@@ -35,6 +34,7 @@ const messageInclude = {
       memberships: { select: { role: true, workspaceId: true } },
     },
   },
+  file: { select: { id: true } },
 } satisfies Prisma.MessageInclude;
 
 type MessageWithAuthor = Prisma.MessageGetPayload<{ include: typeof messageInclude }>;
@@ -84,6 +84,7 @@ export function serializeMessage(message: MessageWithAuthor, workspaceId: string
         mime: message.mediaMime,
         filename: message.mediaFilename,
         sha256: message.mediaSha256,
+        stored: Boolean(message.file),
       }
     : null;
   return {
@@ -135,6 +136,7 @@ export async function listClients(workspaceId: string, viewer: Viewer): Promise<
       unreadCount: client.unreadCount,
       tallyMode: client.tallyMode,
       tallyConfidence: client.tallyConfidence,
+      summaryLanguage: client.summaryLanguage,
       lastMessageAt: client.lastMessageAt?.toISOString() ?? null,
       assignees: client.assignments.map((assignment) => ({
         id: assignment.user.id,
@@ -218,7 +220,15 @@ export async function createClient(
 export async function updateClient(
   workspaceId: string,
   clientId: string,
-  input: { name?: string; phone?: string; gstin?: string; notes?: string; tallyMode?: "AUTO" | "REVIEW"; tallyConfidence?: number },
+  input: {
+    name?: string;
+    phone?: string;
+    gstin?: string;
+    notes?: string;
+    tallyMode?: "AUTO" | "REVIEW";
+    tallyConfidence?: number;
+    summaryLanguage?: "HINGLISH" | "ENGLISH";
+  },
   viewer: Viewer,
 ): Promise<ClientView> {
   const existing = await prisma.client.findFirst({ where: { id: clientId, ...clientScope(workspaceId, viewer) } });
@@ -243,6 +253,9 @@ export async function updateClient(
   }
   if (input.tallyConfidence !== undefined) {
     data.tallyConfidence = input.tallyConfidence;
+  }
+  if (input.summaryLanguage !== undefined) {
+    data.summaryLanguage = input.summaryLanguage;
   }
   try {
     await prisma.client.update({ where: { id: existing.id }, data });

@@ -291,6 +291,7 @@ export async function pushRegister(
           taxes: item.taxes,
           narration: item.draft.narration,
           dedupeKey: item.row.dedupeKey,
+          hsn: item.row.hsn,
           inventory: item.inventory,
         })),
       },

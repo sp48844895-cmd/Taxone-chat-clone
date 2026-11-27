@@ -18,6 +18,11 @@ enum TallyPosting {
   REVIEW
 }
 
+enum SummaryLanguage {
+  HINGLISH
+  ENGLISH
+}
+
 enum MessageDirection {
   INBOUND
   OUTBOUND
@@ -114,6 +119,7 @@ model Client {
   notes         String    @default("")
   tallyMode     TallyPosting @default(AUTO)
   tallyConfidence Float    @default(0.8)
+  summaryLanguage SummaryLanguage @default(HINGLISH)
   unreadCount   Int       @default(0)
   lastMessageAt DateTime?
   createdAt     DateTime  @default(now())
@@ -153,6 +159,7 @@ model Message {
   workspace    Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   client       Client           @relation(fields: [clientId], references: [id], onDelete: Cascade)
   author       User?            @relation("MessageAuthor", fields: [authorId], references: [id], onDelete: SetNull)
+  file         OutboundFile?
 
   @@unique([workspaceId, waMessageId])
   @@index([clientId, createdAt])
@@ -472,6 +479,26 @@ model VoucherDraft {
 
   @@unique([workspaceId, dedupeKey])
   @@index([clientId, createdAt])
+}
+
+model OutboundFile {
+  id        String  @id @default(cuid())
+  messageId String  @unique
+  filename  String
+  mime      String
+  bytes     Bytes
+  message   Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+}
+
+/// One WhatsApp receipt per posted voucher, so a connector retry does not text the client again.
+model PostingNotice {
+  id         String   @id @default(cuid())
+  jobId      String
+  voucherKey String   @default("")
+  messageId  String
+  createdAt  DateTime @default(now())
+
+  @@unique([jobId, voucherKey])
 }
 
 model TallyAudit {

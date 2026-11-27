@@ -60,9 +60,55 @@ const templates = [
       { key: "3", label: "Reviewer", fill: "staff" },
     ],
   },
+  {
+    name: "tally_posted_hinglish",
+    language: "en",
+    category: "UTILITY",
+    body: "Aapka bill Tally me add ho gaya.\nInvoice No: {{1}}\nDate: {{2}}\nParty: {{3}}\nAmount: {{4}}\nDetails: {{5}}",
+    params: [
+      { key: "1", label: "Invoice number", fill: "manual" },
+      { key: "2", label: "Date", fill: "manual" },
+      { key: "3", label: "Party", fill: "manual" },
+      { key: "4", label: "Amount", fill: "manual" },
+      { key: "5", label: "Masters, skips, and review", fill: "manual" },
+    ],
+  },
+  {
+    name: "tally_posted_english",
+    language: "en",
+    category: "UTILITY",
+    body: "Your bill has been added in Tally.\nInvoice No: {{1}}\nDate: {{2}}\nParty: {{3}}\nAmount: {{4}}\nDetails: {{5}}",
+    params: [
+      { key: "1", label: "Invoice number", fill: "manual" },
+      { key: "2", label: "Date", fill: "manual" },
+      { key: "3", label: "Party", fill: "manual" },
+      { key: "4", label: "Amount", fill: "manual" },
+      { key: "5", label: "Masters, skips, and review", fill: "manual" },
+    ],
+  },
 ];
 
 async function ensureDemoAccess(workspaceId: string) {
+  for (const template of templates) {
+    await prisma.template.upsert({
+      where: { workspaceId_name_language: { workspaceId, name: template.name, language: template.language } },
+      create: {
+        workspaceId,
+        name: template.name,
+        language: template.language,
+        category: template.category,
+        body: template.body,
+        params: template.params,
+        status: "APPROVED",
+      },
+      update: {
+        category: template.category,
+        body: template.body,
+        params: template.params,
+        status: "APPROVED",
+      },
+    });
+  }
   const staff = await prisma.user.findUnique({ where: { email: "rohan@sharma-associates.example" } });
   if (!staff) {
     return;

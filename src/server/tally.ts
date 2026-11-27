@@ -14,6 +14,7 @@ import {
 import { postingKey } from "@/lib/tally/posting";
 import { clientScope, type Viewer } from "@/server/access";
 import { describeLedger, markUndone, recordCreated, resolveCompany, voucherTypeName } from "@/server/autopost";
+import { notifyPostedJob } from "@/server/receipt";
 import { ChatError } from "@/server/errors";
 
 function sessionSecret(): string {
@@ -330,6 +331,13 @@ export async function completeJob(
     where: { id: job.id },
     data: { status: "SUCCEEDED", error: null, finishedAt: new Date(), result: emptyJson(body.result) },
   });
+  if (job.type === "PUSH_VOUCHERS") {
+    try {
+      await notifyPostedJob(workspaceId, job.id);
+    } catch (error) {
+      console.error(error);
+    }
+  }
 }
 
 async function applyJobResult(type: TallyJobType, workspaceId: string, clientId: string | null, result: unknown) {

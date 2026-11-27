@@ -59,11 +59,32 @@ export async function deliverText(to: string, body: string): Promise<{ waMessage
   return { waMessageId, status: "SENT" };
 }
 
+export async function deliverDocument(
+  to: string,
+  filename: string,
+  caption: string,
+  bytes: Buffer,
+): Promise<{ waMessageId: string; status: "MOCK" | "SENT"; mediaId: string }> {
+  if (whatsappMode() === "mock") {
+    return { waMessageId: `wamid.mock.${randomUUID()}`, status: "MOCK", mediaId: `mock-media.${randomUUID()}` };
+  }
+  const mediaId = await uploadMedia(filename, bytes);
+  const waMessageId = await postToCloud({
+    messaging_product: "whatsapp",
+    recipient_type: "individual",
+    to,
+    type: "document",
+    document: { id: mediaId, filename, caption: caption.slice(0, 1024) },
+  });
+  return { waMessageId, status: "SENT", mediaId };
+}
+
 export async function deliverTemplate(
   to: string,
   name: string,
   language: string,
   parameters: string[],
+  document?: { id: string; filename: string },
 ): Promise<{ waMessageId: string; status: "MOCK" | "SENT" }> {
   if (whatsappMode() === "mock") {
     return { waMessageId: `wamid.mock.${randomUUID()}`, status: "MOCK" };
@@ -72,13 +93,21 @@ export async function deliverTemplate(
     name,
     language: { code: language },
   };
+  const components: GraphPayload[] = [];
+  if (document) {
+    components.push({
+      type: "header",
+      parameters: [{ type: "document", document: { id: document.id, filename: document.filename } }],
+    });
+  }
   if (parameters.length > 0) {
-    template.components = [
-      {
-        type: "body",
-        parameters: parameters.map((text) => ({ type: "text", text })),
-      },
-    ];
+    components.push({
+      type: "body",
+      parameters: parameters.map((text) => ({ type: "text", text })),
+    });
+  }
+  if (components.length > 0) {
+    template.components = components;
   }
   const waMessageId = await postToCloud({
     messaging_product: "whatsapp",
@@ -88,6 +117,39 @@ export async function deliverTemplate(
     template,
   });
   return { waMessageId, status: "SENT" };
+}
+
+export async function uploadPdf(filename: string, bytes: Buffer): Promise<string> {
+  if (whatsappMode() === "mock") {
+    return `mock-media.${randomUUID()}`;
+  }
+  return uploadMedia(filename, bytes);
+}
+
+async function uploadMedia(filename: string, bytes: Buffer): Promise<string> {
+  const token = process.env.WHATSAPP_TOKEN?.trim();
+  const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID?.trim();
+  if (!token || !phoneNumberId) {
+    throw new WhatsAppApiError(
+      "Live mode needs WHATSAPP_TOKEN and WHATSAPP_PHONE_NUMBER_ID. Switch WHATSAPP_MODE=mock to work locally.",
+    );
+  }
+  const form = new FormData();
+  form.set("messaging_product", "whatsapp");
+  form.set("type", "application/pdf");
+  form.set("file", new Blob([new Uint8Array(bytes)], { type: "application/pdf" }), filename);
+  const url = `https://graph.facebook.com/${graphApiVersion()}/${phoneNumberId}/media`;
+  let response: Response;
+  try {
+    response = await fetch(url, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: form });
+  } catch {
+    throw new WhatsAppApiError("Could not upload the voucher PDF to WhatsApp.");
+  }
+  const json = (await response.json().catch(() => null)) as { id?: string; error?: { message?: string } } | null;
+  if (!response.ok || !json?.id) {
+    throw new WhatsAppApiError(json?.error?.message || "WhatsApp did not accept the voucher PDF.");
+  }
+  return json.id;
 }
 
 async function postToCloud(payload: GraphPayload): Promise<string> {
