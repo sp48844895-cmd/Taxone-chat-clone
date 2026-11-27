@@ -59,6 +59,8 @@ model Workspace {
   statements    BankStatement[]
   bankTransactions BankTransaction[]
   ledgerMemory  LedgerMemory[]
+  registers     RegisterImport[]
+  columnMaps    ColumnMap[]
 }
 
 model User {
@@ -116,6 +118,8 @@ model Client {
   statements    BankStatement[]
   bankTransactions BankTransaction[]
   ledgerMemory  LedgerMemory[]
+  registers     RegisterImport[]
+  columnMaps    ColumnMap[]
 
   @@unique([workspaceId, phone])
   @@index([workspaceId, lastMessageAt])
@@ -296,6 +300,83 @@ model LedgerMemory {
   workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
   @@unique([clientId, token])
+}
+
+enum RegisterKind {
+  SALES
+  PURCHASE
+  PARTY
+}
+
+enum RegisterSource {
+  WHATSAPP
+  UPLOAD
+}
+
+enum RegisterStatus {
+  READY
+  NEEDS_FILE
+}
+
+model ColumnMap {
+  id           String    @id @default(cuid())
+  workspaceId  String
+  clientId     String
+  fingerprint  String
+  mappings     Json
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  workspace    Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  client       Client    @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@unique([clientId, fingerprint])
+}
+
+model RegisterImport {
+  id          String         @id @default(cuid())
+  workspaceId String
+  clientId    String
+  messageId   String?
+  source      RegisterSource
+  status      RegisterStatus @default(READY)
+  filename    String
+  sheetName   String         @default("")
+  headerRow   Int            @default(0)
+  kind        RegisterKind   @default(SALES)
+  fingerprint String         @default("")
+  mappings    Json
+  sources     Json
+  rawHeaders  Json
+  rawRows     Json
+  createdAt   DateTime       @default(now())
+  workspace   Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  client      Client         @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  rows        RegisterRow[]
+
+  @@index([clientId, createdAt])
+}
+
+model RegisterRow {
+  id             String       @id @default(cuid())
+  importId       String
+  workspaceId    String
+  clientId       String
+  invoiceNo      String       @default("")
+  invoiceDate    String       @default("")
+  party          String       @default("")
+  gstin          String       @default("")
+  taxable        String       @default("")
+  cgst           String       @default("")
+  sgst           String       @default("")
+  igst           String       @default("")
+  total          String       @default("")
+  hsn            String       @default("")
+  status         String       @default("PENDING")
+  voucherDraftId String?
+  error          String?
+  import         RegisterImport @relation(fields: [importId], references: [id], onDelete: Cascade)
+
+  @@index([importId])
 }
 
 enum VoucherStatus {

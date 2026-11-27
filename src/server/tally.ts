@@ -279,10 +279,21 @@ export async function completeJob(
         where: { clientId: job.clientId ?? "", status: "QUEUED" },
         data: { status: "FAILED", error: body.error || "The connector reported a failure." },
       });
+      await prisma.registerRow.updateMany({
+        where: { id: { in: readRegisterRowIds(job.payload) }, status: "QUEUED" },
+        data: { status: "FAILED", error: body.error || "The connector reported a failure." },
+      });
     }
     return;
   }
   await applyJobResult(job.type, workspaceId, job.clientId, body.result);
+  const partyRows = readRegisterRowIds(job.payload);
+  if (partyRows.length > 0) {
+    await prisma.registerRow.updateMany({
+      where: { id: { in: partyRows }, voucherDraftId: null, status: "QUEUED" },
+      data: { status: "PUSHED", error: null },
+    });
+  }
   await prisma.tallyJob.update({
     where: { id: job.id },
     data: { status: "SUCCEEDED", error: null, finishedAt: new Date(), result: emptyJson(body.result) },
@@ -328,6 +339,12 @@ async function applyJobResult(type: TallyJobType, workspaceId: string, clientId:
         ? { status: "PUSHED", error: null }
         : { status: "FAILED", error: outcome.error || "Tally rejected the voucher." },
     });
+    await prisma.registerRow.updateMany({
+      where: { voucherDraftId: outcome.id },
+      data: outcome.ok
+        ? { status: "PUSHED", error: null }
+        : { status: "FAILED", error: outcome.error || "Tally rejected the voucher." },
+    });
   }
 }
 
@@ -362,6 +379,14 @@ function emptyJson(value: unknown): Prisma.InputJsonValue {
     return value as Prisma.InputJsonValue;
   }
   return {};
+}
+
+function readRegisterRowIds(payload: Prisma.JsonValue): string[] {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload) || !("registerRowIds" in payload)) {
+    return [];
+  }
+  const value = payload.registerRowIds;
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
 }
 
 function readStringArray(result: unknown, key: string): string[] {

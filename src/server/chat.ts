@@ -22,6 +22,7 @@ import { clientScope, type Viewer } from "@/server/access";
 import { ChatError, isUniqueViolation } from "@/server/errors";
 import { UNREGISTERED_REPLY } from "@/lib/isolation";
 import { findForeignIdentifiers } from "@/lib/tally/mapping";
+import { recordWhatsappRegister } from "@/server/registers";
 import { recordWhatsappStatement } from "@/server/statements";
 
 const SERVICE_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -556,7 +557,12 @@ export async function storeInbound(workspaceId: string, inbound: InboundMessage)
       },
     });
     if (inbound.content.kind === "document") {
-      await recordWhatsappStatement(workspaceId, client.id, message.id, inbound.content.media.filename);
+      const filename = inbound.content.media.filename;
+      if (filename && /\.(xlsx|xls|csv)$/i.test(filename) && !/statement|passbook/i.test(filename)) {
+        await recordWhatsappRegister(workspaceId, client.id, message.id, filename);
+      } else {
+        await recordWhatsappStatement(workspaceId, client.id, message.id, filename);
+      }
     }
   } catch (error) {
     if (isUniqueViolation(error)) {

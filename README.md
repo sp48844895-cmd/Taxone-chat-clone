@@ -146,6 +146,12 @@ Upload a PDF, Excel, or CSV on the Statements screen, or let a client send one o
 
 `AI_MODE=mock` is the default. A scanned PDF has no text layer; mock OCR reads it when the file name names the bank (`hdfc-scanned.pdf`). A digital PDF, spreadsheet, or CSV is read from the file itself. WhatsApp still stores only the file name, so a recognised statement name uses the matching sample layout until the file bytes are stored.
 
+## Excel registers
+
+Any `.xlsx`, `.xls`, or `.csv` that is not a bank statement is treated as a register. Practiq picks the sheet and header row that contain the most invoice, party, date, GSTIN, taxable, CGST, SGST, IGST, total, and HSN headings, including headers that sit under a merged title. Indian dates (`04/10/2026`, `09-10-2026`, `02.10.2026`, Excel date cells) and Indian amounts (`1,18,000.50`) are normalised. Odd headings such as `Bill #` or `GSTN` are filled in by mock AI. When you correct a column, that header template is remembered for the same client. The review grid is on Registers. Posting sends sales or purchase vouchers, with GST lines, through the Tally connector. A party list creates ledgers instead of vouchers.
+
+A WhatsApp file named like `sales-register-oct-2026.xlsx` uses the built-in sample, because the chat only keeps the file name. Upload the real workbook when you have it.
+
 ## Later phases
 
 | Piece | Where it will go |

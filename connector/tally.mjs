@@ -105,6 +105,15 @@ export function createVoucherXml(companyName, voucher) {
 }
 
 function voucherLines(voucher) {
+  const taxes = Array.isArray(voucher.taxes) ? voucher.taxes.filter((tax) => tax && tax.ledger && tax.amount) : [];
+  if ((voucher.kind === "SALES" || voucher.kind === "PURCHASE") && taxes.length > 0) {
+    const taxable = voucher.taxable || voucher.amount;
+    const purchase = voucher.kind === "PURCHASE";
+    const taxLines = taxes.map((tax) => ledgerEntry(tax.ledger, purchase, tax.amount, false)).join("");
+    const account = ledgerEntry(voucher.accountLedger, purchase, taxable, false);
+    const party = ledgerEntry(voucher.partyLedger, !purchase, voucher.amount, true);
+    return `${account}${taxLines}${party}`;
+  }
   const amount = voucher.amount;
   const bank = voucher.accountLedger;
   const other = voucher.partyLedger;
