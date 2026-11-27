@@ -11,7 +11,9 @@ import {
   tallyDate,
   type LedgerRef,
 } from "@/lib/tally/mapping";
+import { postingKey } from "@/lib/tally/posting";
 import { clientScope, type Viewer } from "@/server/access";
+import { describeLedger, markUndone, recordCreated, resolveCompany, voucherTypeName } from "@/server/autopost";
 import { ChatError } from "@/server/errors";
 
 function sessionSecret(): string {
@@ -94,16 +96,21 @@ export async function tallySnapshot(workspaceId: string, clientId: string | null
     orderBy: { name: "asc" },
   });
   if (!clientId) {
-    return { clients, companies: companies.map((company) => company.name), link: null, ledgers: [], vouchers: [], jobs: [] };
+    return { clients, companies: companies.map((company) => company.name), link: null, ledgers: [], vouchers: [], jobs: [], audit: [] };
   }
   const client = await requireVisibleClient(workspaceId, clientId, viewer);
-  const [link, vouchers, jobs] = await Promise.all([
+  const [link, vouchers, jobs, audit] = await Promise.all([
     prisma.tallyLink.findUnique({ where: { clientId: client.id } }),
     prisma.voucherDraft.findMany({ where: { clientId: client.id }, orderBy: { createdAt: "asc" } }),
     prisma.tallyJob.findMany({
       where: { workspaceId, clientId: client.id },
       orderBy: { createdAt: "desc" },
       take: 8,
+    }),
+    prisma.tallyAudit.findMany({
+      where: { workspaceId, clientId: client.id },
+      orderBy: { createdAt: "desc" },
+      take: 30,
     }),
   ]);
   const ledgers = link
@@ -124,6 +131,13 @@ export async function tallySnapshot(workspaceId: string, clientId: string | null
       status: job.status,
       error: job.error,
       createdAt: job.createdAt.toISOString(),
+    })),
+    audit: audit.map((entry) => ({
+      id: entry.id,
+      kind: entry.kind,
+      name: entry.name,
+      undoneAt: entry.undoneAt?.toISOString() ?? null,
+      createdAt: entry.createdAt.toISOString(),
     })),
   };
 }
@@ -175,28 +189,33 @@ export async function importVoucherRows(workspaceId: string, clientId: string, c
   } catch (error) {
     throw new ChatError(error instanceof Error ? error.message : "Those rows could not be read.", 400);
   }
-  await prisma.voucherDraft.createMany({
-    data: rows.map((row) => ({
-      workspaceId,
-      clientId: client.id,
-      kind: row.kind,
-      voucherDate: row.voucherDate,
-      voucherNumber: row.voucherNumber,
-      partyLedger: row.partyLedger,
-      accountLedger: row.accountLedger,
-      amount: row.amount,
-      narration: `Practiq import for ${client.name}`,
-      status: "DRAFT" as const,
-    })),
-  });
+  for (const row of rows) {
+    const dedupeKey = postingKey([row.voucherNumber, row.voucherDate, row.partyLedger, row.amount]);
+    const existing = await prisma.voucherDraft.findFirst({ where: { workspaceId, dedupeKey } });
+    if (existing) {
+      continue;
+    }
+    await prisma.voucherDraft.create({
+      data: {
+        workspaceId,
+        clientId: client.id,
+        kind: row.kind,
+        voucherDate: row.voucherDate,
+        voucherNumber: row.voucherNumber,
+        partyLedger: row.partyLedger,
+        accountLedger: row.accountLedger,
+        amount: row.amount,
+        narration: `Practiq import for ${client.name}`,
+        dedupeKey,
+        status: "DRAFT",
+      },
+    });
+  }
 }
 
 export async function pushVouchers(workspaceId: string, clientId: string, voucherIds: string[], viewer: Viewer) {
   const client = await requireVisibleClient(workspaceId, clientId, viewer);
-  const link = await prisma.tallyLink.findUnique({ where: { clientId: client.id } });
-  if (!link) {
-    throw new ChatError("Link this client to a Tally company before pushing.", 400);
-  }
+  const company = await resolveCompany(workspaceId, client);
   const vouchers = await prisma.voucherDraft.findMany({
     where: { id: { in: voucherIds }, clientId: client.id, status: { in: ["DRAFT", "FAILED"] } },
   });
@@ -204,18 +223,24 @@ export async function pushVouchers(workspaceId: string, clientId: string, vouche
     throw new ChatError("Choose at least one draft or failed voucher.", 400);
   }
   const ledgers = await prisma.tallyLedger.findMany({
-    where: { workspaceId, companyName: link.companyName },
+    where: { workspaceId, companyName: company.companyName },
   });
   const ledgerRefs: LedgerRef[] = ledgers.map((ledger) => ({ name: ledger.name, parent: ledger.parent }));
   const ledgersToCreate = missingLedgers(vouchers, ledgerRefs);
+  const parties = vouchers.map((voucher) => ({
+    name: voucher.partyLedger,
+    gstin: voucher.partyLedger.toLowerCase() === client.name.toLowerCase() ? (client.gstin ?? "") : "",
+  }));
   const job = await prisma.tallyJob.create({
     data: {
       workspaceId,
       clientId: client.id,
       type: "PUSH_VOUCHERS",
       payload: {
-        companyName: link.companyName,
-        ledgersToCreate,
+        companyName: company.companyName,
+        ensureCompany: company.ensureCompany,
+        voucherTypes: [...new Set(vouchers.map((voucher) => voucherTypeName(voucher.kind)))],
+        ledgersToCreate: ledgersToCreate.map((ledger) => describeLedger(ledger, parties)),
         vouchers: vouchers.map((voucher) => ({
           id: voucher.id,
           kind: voucher.kind,
@@ -225,6 +250,7 @@ export async function pushVouchers(workspaceId: string, clientId: string, vouche
           accountLedger: voucher.accountLedger,
           amount: voucher.amount,
           narration: voucher.narration,
+          dedupeKey: voucher.dedupeKey,
         })),
       },
     },
@@ -287,6 +313,12 @@ export async function completeJob(
     return;
   }
   await applyJobResult(job.type, workspaceId, job.clientId, body.result);
+  if (job.type === "UNDO") {
+    await markUndone(workspaceId, job.payload);
+  }
+  if (job.type === "PUSH_VOUCHERS") {
+    await recordCreated(workspaceId, job.clientId, job.id, body.result);
+  }
   const partyRows = readRegisterRowIds(job.payload);
   if (partyRows.length > 0) {
     await prisma.registerRow.updateMany({

@@ -4,7 +4,9 @@ import { prisma } from "@/lib/db";
 import { looksLikeStatement, parseStatementFile, parseStatementText, bankFromFilename } from "@/lib/bank/parse";
 import { BANK_SAMPLES, type IndianBank } from "@/lib/bank/samples";
 import { kindFromAmounts, memoryToken, suggestLedger } from "@/lib/bank/suggest";
+import { bankConfidence, postingKey, shouldAutoPost } from "@/lib/tally/posting";
 import { missingLedgers, tallyDate, type LedgerRef } from "@/lib/tally/mapping";
+import { describeLedger, resolveCompany, voucherTypeName } from "@/server/autopost";
 import { clientScope, type Viewer } from "@/server/access";
 import { ChatError } from "@/server/errors";
 
@@ -56,6 +58,7 @@ export async function listStatements(workspaceId: string, clientId: string | nul
         suggestionNote: txn.suggestionNote,
         ledger: txn.ledger,
         voucherKind: txn.voucherKind,
+        confidence: txn.confidence,
         status: txn.status,
         error: txn.error,
       })),
@@ -141,10 +144,7 @@ export async function pushBankTransactions(
   viewer: Viewer,
 ) {
   const client = await visibleClient(workspaceId, clientId, viewer);
-  const link = await prisma.tallyLink.findUnique({ where: { clientId: client.id } });
-  if (!link) {
-    throw new ChatError("Link this client to a Tally company on the Tally screen before posting the statement.", 400);
-  }
+  const company = await resolveCompany(workspaceId, client);
   const account = bankLedger.trim();
   if (!account) {
     throw new ChatError("Enter the bank ledger name used in Tally.", 400);
@@ -155,7 +155,7 @@ export async function pushBankTransactions(
   if (txns.length === 0) {
     throw new ChatError("Choose at least one transaction that has not been posted.", 400);
   }
-  const ledgers = await prisma.tallyLedger.findMany({ where: { workspaceId, companyName: link.companyName } });
+  const ledgers = await prisma.tallyLedger.findMany({ where: { workspaceId, companyName: company.companyName } });
   const ledgerRefs: LedgerRef[] = ledgers.map((ledger) => ({ name: ledger.name, parent: ledger.parent }));
   const rows = txns.map((txn) => ({
     partyLedger: txn.ledger,
@@ -163,27 +163,55 @@ export async function pushBankTransactions(
     kind: txn.voucherKind,
   }));
   const ledgersToCreate = missingLedgers(rows, ledgerRefs);
-  const drafts = [];
+  const drafts: { txn: (typeof txns)[number]; draft: { id: string; voucherDate: string; voucherNumber: string; partyLedger: string; accountLedger: string; amount: string; narration: string; kind: (typeof txns)[number]["voucherKind"] } }[] = [];
   for (const txn of txns) {
-    const draft = await prisma.voucherDraft.create({
-      data: {
-        workspaceId,
-        clientId: client.id,
-        kind: txn.voucherKind,
-        voucherDate: txn.postedOn,
-        voucherNumber: `BNK-${txn.postedOn.replaceAll("-", "")}-${txn.id.slice(-4).toUpperCase()}`,
-        partyLedger: txn.ledger,
-        accountLedger: account,
-        amount: txn.debit || txn.credit,
-        narration: txn.narration,
-        status: "QUEUED",
+    const existing = txn.dedupeKey
+      ? await prisma.voucherDraft.findFirst({ where: { workspaceId, dedupeKey: txn.dedupeKey } })
+      : null;
+    if (existing && (existing.status === "PUSHED" || existing.status === "QUEUED")) {
+      await prisma.bankTransaction.update({
+        where: { id: txn.id },
+        data: { status: existing.status === "PUSHED" ? "PUSHED" : "QUEUED", voucherDraftId: existing.id, error: null },
+      });
+      continue;
+    }
+    const draft = existing
+      ? await prisma.voucherDraft.update({ where: { id: existing.id }, data: { status: "QUEUED", error: null } })
+      : await prisma.voucherDraft.create({
+          data: {
+            workspaceId,
+            clientId: client.id,
+            kind: txn.voucherKind,
+            voucherDate: txn.postedOn,
+            voucherNumber: `BNK-${txn.postedOn.replaceAll("-", "")}-${txn.id.slice(-4).toUpperCase()}`,
+            partyLedger: txn.ledger,
+            accountLedger: account,
+            amount: txn.debit || txn.credit,
+            narration: txn.narration,
+            dedupeKey: txn.dedupeKey || null,
+            status: "QUEUED",
+          },
+        });
+    drafts.push({
+      txn,
+      draft: {
+        id: draft.id,
+        voucherDate: draft.voucherDate,
+        voucherNumber: draft.voucherNumber,
+        partyLedger: draft.partyLedger,
+        accountLedger: draft.accountLedger,
+        amount: draft.amount,
+        narration: draft.narration,
+        kind: draft.kind,
       },
     });
-    drafts.push({ txn, draft });
     await prisma.bankTransaction.update({
       where: { id: txn.id },
-      data: { voucherDraftId: draft.id, error: null },
+      data: { status: "QUEUED", voucherDraftId: draft.id, error: null },
     });
+  }
+  if (drafts.length === 0) {
+    return;
   }
   await prisma.tallyJob.create({
     data: {
@@ -191,8 +219,10 @@ export async function pushBankTransactions(
       clientId: client.id,
       type: "PUSH_VOUCHERS",
       payload: {
-        companyName: link.companyName,
-        ledgersToCreate,
+        companyName: company.companyName,
+        ensureCompany: company.ensureCompany,
+        voucherTypes: [...new Set(drafts.map((item) => voucherTypeName(item.draft.kind)))],
+        ledgersToCreate: ledgersToCreate.map((ledger) => describeLedger(ledger, [{ name: client.name, gstin: client.gstin ?? "" }])),
         vouchers: drafts.map(({ txn, draft }) => ({
           id: draft.id,
           kind: draft.kind,
@@ -202,6 +232,7 @@ export async function pushBankTransactions(
           accountLedger: draft.accountLedger,
           amount: draft.amount,
           narration: draft.narration,
+          dedupeKey: txn.dedupeKey,
           flow: txn.credit ? "in" : "out",
         })),
       },
@@ -244,12 +275,31 @@ async function saveStatement(
             suggestionNote: suggestion.note,
             ledger: suggestion.ledger,
             voucherKind,
+            confidence: bankConfidence(suggestion.source, suggestion.ledger),
+            dedupeKey: postingKey([txn.postedOn, txn.narration, txn.debit, txn.credit]),
           };
         }),
       },
     },
     include: { transactions: true },
   });
+  const client = await prisma.client.findUnique({ where: { id: clientId } });
+  if (client) {
+    const ready = statement.transactions.filter((txn) => shouldAutoPost(client.tallyMode, txn.confidence, client.tallyConfidence));
+    if (ready.length > 0) {
+      try {
+        await pushBankTransactions(workspaceId, clientId, ready.map((txn) => txn.id), bankLedgerName(statement.bank), {
+          userId: "auto",
+          role: "ADMIN",
+        });
+      } catch (error) {
+        await prisma.bankTransaction.updateMany({
+          where: { id: { in: ready.map((txn) => txn.id) }, status: "PENDING" },
+          data: { error: error instanceof Error ? error.message : "Automatic posting did not start." },
+        });
+      }
+    }
+  }
   return statement.id;
 }
 

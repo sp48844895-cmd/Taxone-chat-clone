@@ -4,6 +4,7 @@ import { z } from "zod";
 import { fieldError } from "@/lib/validators";
 import { viewerFrom } from "@/server/access";
 import { handle, jsonError, requireAuth } from "@/server/http";
+import { queueUndo } from "@/server/autopost";
 import { enqueueTallyJob, importVoucherRows, linkCompany, pushVouchers, tallySnapshot } from "@/server/tally";
 
 const linkSchema = z.object({
@@ -30,7 +31,13 @@ const pushSchema = z.object({
   voucherIds: z.array(z.string().min(1)).min(1).max(100),
 });
 
-const actionSchema = z.discriminatedUnion("action", [linkSchema, enqueueSchema, importSchema, pushSchema]);
+const undoSchema = z.object({
+  action: z.literal("undo"),
+  clientId: z.string().min(1),
+  auditId: z.string().min(1),
+});
+
+const actionSchema = z.discriminatedUnion("action", [linkSchema, enqueueSchema, importSchema, pushSchema, undoSchema]);
 
 export async function GET(request: Request) {
   return handle(async () => {
@@ -63,8 +70,13 @@ export async function POST(request: Request) {
       await enqueueTallyJob(workspaceId, body.clientId, body.job, viewer);
     } else if (body.action === "import") {
       await importVoucherRows(workspaceId, body.clientId, body.csv, viewer);
-    } else {
+    } else if (body.action === "push") {
       await pushVouchers(workspaceId, body.clientId, body.voucherIds, viewer);
+    } else if (body.action === "undo") {
+      await queueUndo(workspaceId, body.auditId, viewer);
+    } else {
+      const unreachable: never = body;
+      return unreachable;
     }
     return NextResponse.json(await tallySnapshot(workspaceId, body.clientId, viewer));
   });

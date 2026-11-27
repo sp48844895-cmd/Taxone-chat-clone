@@ -23,7 +23,7 @@ type Snapshot = {
   ledgers: { name: string; parent: string }[];
   vouchers: {
     id: string;
-    kind: "SALES" | "PURCHASE";
+    kind: "SALES" | "PURCHASE" | "PAYMENT" | "RECEIPT" | "CONTRA";
     voucherDate: string;
     voucherNumber: string;
     partyLedger: string;
@@ -34,6 +34,7 @@ type Snapshot = {
     tallyVoucherId: string | null;
   }[];
   jobs: { id: string; type: string; status: string; error: string | null }[];
+  audit: { id: string; kind: string; name: string; undoneAt: string | null; createdAt: string }[];
 };
 
 export function TallyScreen({ role }: { role: Role }) {
@@ -101,7 +102,7 @@ export function TallyScreen({ role }: { role: Role }) {
         <div>
           <h1 className="font-display text-3xl">Tally</h1>
           <p className="text-sm text-muted-foreground">
-            Link a client to one company, review voucher rows, then let the connector on the Tally PC post them.
+            Extracted statements, bills, and registers post themselves when the client is set to automatic and the row is confident enough. The connector creates any missing company, ledger, tax ledger, stock item, unit, or voucher type, and every created master is listed here so it can be undone.
             {role === "STAFF" ? " You only see clients assigned to you." : ""}
           </p>
         </div>
@@ -243,6 +244,35 @@ export function TallyScreen({ role }: { role: Role }) {
                 </tbody>
               </table>
               {snapshot.vouchers.length === 0 ? <p className="px-4 py-6 text-sm text-muted-foreground">No voucher rows yet.</p> : null}
+            </section>
+            <section className="rounded-xl border bg-card p-4">
+              <h2 className="font-medium">What Tally created</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Each line is a master or voucher the connector added. Undo queues a delete for that one item. A retry of the same invoice or bank line does not create a second voucher.
+              </p>
+              {snapshot.audit.length === 0 ? <p className="mt-3 text-sm text-muted-foreground">Nothing has been created for this client yet.</p> : null}
+              <ul className="mt-3 divide-y">
+                {snapshot.audit.map((entry) => (
+                  <li key={entry.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+                    <span>
+                      <span className="font-medium">{entry.kind}</span> {entry.name}
+                      <span className="ml-2 text-xs text-muted-foreground">{new Date(entry.createdAt).toLocaleString()}</span>
+                    </span>
+                    {entry.undoneAt ? (
+                      <Badge variant="outline">Undone</Badge>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={pending}
+                        onClick={() => void post({ action: "undo", clientId: active.id, auditId: entry.id }, "Undo queued for the connector.")}
+                      >
+                        Undo
+                      </Button>
+                    )}
+                  </li>
+                ))}
+              </ul>
             </section>
           </>
         ) : null}

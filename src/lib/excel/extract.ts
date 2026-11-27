@@ -11,6 +11,8 @@ export const FIELDS = [
   "igst",
   "total",
   "hsn",
+  "quantity",
+  "unit",
 ] as const;
 
 export type Field = (typeof FIELDS)[number];
@@ -34,6 +36,8 @@ export type RegisterRecord = {
   igst: string;
   total: string;
   hsn: string;
+  quantity: string;
+  unit: string;
 };
 
 export type WorkbookExtract = {
@@ -58,6 +62,8 @@ const KEYWORDS: Record<Field, string[]> = {
   igst: ["igst amount", "igst amt", "igst"],
   total: ["invoice value", "grand total", "net amount", "total amount", "total"],
   hsn: ["hsn/sac", "hsn code", "hsn", "sac"],
+  quantity: ["billed qty", "quantity", "qty"],
+  unit: ["uom", "uqc", "unit"],
 };
 
 const MOCK_AI: { pattern: RegExp; field: Field }[] = [
@@ -69,6 +75,7 @@ const MOCK_AI: { pattern: RegExp; field: Field }[] = [
   { pattern: /^value$/, field: "taxable" },
   { pattern: /tax amt$/, field: "taxable" },
   { pattern: /^amt$/, field: "total" },
+  { pattern: /^qty$/, field: "quantity" },
 ];
 
 export function extractWorkbook(
@@ -328,6 +335,8 @@ function materialize(rows: string[][], headers: string[], mappings: ColumnMappin
       igst: parseIndianNumber(read("igst")),
       total: parseIndianNumber(read("total")),
       hsn: read("hsn"),
+      quantity: parseIndianNumber(read("quantity")) || read("quantity"),
+      unit: read("unit"),
     });
   }
   return records;

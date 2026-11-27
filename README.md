@@ -140,15 +140,32 @@ What real Tally still needs before you trust a posting:
 - Workbook bytes are still not downloaded from WhatsApp. Paste the rows. Automatic Excel parsing is still the later mapping step.
 - The connector is a Node script with a `.cmd` launcher, not a signed Windows installer.
 
+## Automatic Tally posting
+
+After a bank statement, sales or purchase bill, or party list is extracted, Practiq posts it without a second click. Each client chooses **Post automatically** or **Hold every row for review**. Automatic is the default. A row posts only when its confidence is at least the client's threshold (default 0.80). A clear keyword match or a specific bank rule clears that bar. A mock-AI guess such as `Bill #`, or a narration parked in Suspense, stays on the review grid.
+
+Before the voucher is sent, the connector creates anything the company does not already have:
+
+- the company link, matched from the cached company list or created under the client name
+- party ledgers under Sundry Debtors or Sundry Creditors, with GSTIN and state when the row has a GSTIN
+- CGST, SGST, and IGST under Duties & Taxes
+- sales, purchase, and bank ledgers under the matching groups
+- stock items and units when a bill has a quantity
+- the voucher type (Sales, Purchase, Payment, Receipt, Contra)
+
+A retry does not create a second voucher. Sales and purchase rows are matched on invoice number, date, party, and amount. Bank lines are matched on date, narration, and the debit or credit. Tally's own "already exists" reply is treated as success and is not logged again.
+
+Every master and voucher the connector actually creates is stored with the delete details. The Tally screen lists them and can queue an undo.
+
 ## Bank statements
 
-Upload a PDF, Excel, or CSV on the Statements screen, or let a client send one on WhatsApp. Practiq detects HDFC, SBI, ICICI, Axis, and Kotak layouts and pulls the date, narration, debit, credit, and balance. Mock AI (no API key) suggests a ledger and whether the line is a payment, receipt, or contra. If you correct a ledger, the next statement for that client reuses it when the narration repeats. Posting queues payment, receipt, and contra vouchers for the same Tally connector.
+Upload a PDF, Excel, or CSV on the Statements screen, or let a client send one on WhatsApp. Practiq detects HDFC, SBI, ICICI, Axis, and Kotak layouts and pulls the date, narration, debit, credit, and balance. Mock AI (no API key) suggests a ledger and whether the line is a payment, receipt, or contra. If you correct a ledger, the next statement for that client reuses it when the narration repeats. Confident lines post as payment, receipt, or contra vouchers. The rest wait on the review grid.
 
 `AI_MODE=mock` is the default. A scanned PDF has no text layer; mock OCR reads it when the file name names the bank (`hdfc-scanned.pdf`). A digital PDF, spreadsheet, or CSV is read from the file itself. WhatsApp still stores only the file name, so a recognised statement name uses the matching sample layout until the file bytes are stored.
 
 ## Excel registers
 
-Any `.xlsx`, `.xls`, or `.csv` that is not a bank statement is treated as a register. Practiq picks the sheet and header row that contain the most invoice, party, date, GSTIN, taxable, CGST, SGST, IGST, total, and HSN headings, including headers that sit under a merged title. Indian dates (`04/10/2026`, `09-10-2026`, `02.10.2026`, Excel date cells) and Indian amounts (`1,18,000.50`) are normalised. Odd headings such as `Bill #` or `GSTN` are filled in by mock AI. When you correct a column, that header template is remembered for the same client. The review grid is on Registers. Posting sends sales or purchase vouchers, with GST lines, through the Tally connector. A party list creates ledgers instead of vouchers.
+Any `.xlsx`, `.xls`, or `.csv` that is not a bank statement is treated as a register or a bill. Practiq picks the sheet and header row that contain the most invoice, party, date, GSTIN, taxable, CGST, SGST, IGST, total, HSN, quantity, and unit headings, including headers that sit under a merged title. Indian dates (`04/10/2026`, `09-10-2026`, `02.10.2026`, Excel date cells) and Indian amounts (`1,18,000.50`) are normalised. Odd headings such as `Bill #` or `GSTN` are filled in by mock AI and stay in review at the default threshold. Keyword-mapped purchase and sales bills post on their own, with GST lines and, when a quantity is present, a stock item. When you correct a column, that header template is remembered for the same client. A party list creates ledgers instead of vouchers.
 
 A WhatsApp file named like `sales-register-oct-2026.xlsx` uses the built-in sample, because the chat only keeps the file name. Upload the real workbook when you have it.
 

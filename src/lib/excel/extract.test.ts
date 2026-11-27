@@ -49,3 +49,11 @@ test("reads a purchase CSV, a GST sheet, and a party list", () => {
   assert.equal(parties.rows.length, 2);
   assert.equal(parties.rows[0]?.gstin, "09AAPCS2211L1Z8");
 });
+
+test("reads quantity and unit on an inventory bill", () => {
+  const csv = Buffer.from("Invoice No,Date,Party,Taxable,Total,Qty,Unit,HSN\nB-1,04/10/2026,Mehta Traders,1000,1180,4,Box,6109\n");
+  const extracted = extractWorkbook(csv, "sales-bills.csv");
+  assert.equal(extracted.rows[0]?.quantity, "4.00");
+  assert.equal(extracted.rows[0]?.unit, "Box");
+  assert.equal(extracted.rows[0]?.hsn, "6109");
+});

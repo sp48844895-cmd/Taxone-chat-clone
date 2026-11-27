@@ -22,6 +22,7 @@ type Transaction = {
   suggestionNote: string;
   ledger: string;
   voucherKind: "PAYMENT" | "RECEIPT" | "CONTRA";
+  confidence: number;
   status: string;
   error: string | null;
 };
@@ -220,7 +221,7 @@ function StatementsBody() {
                       <input
                         type="checkbox"
                         aria-label={`Select ${txn.narration}`}
-                        disabled={txn.status === "PUSHED"}
+                        disabled={txn.status === "PUSHED" || txn.status === "QUEUED"}
                         checked={selected.includes(txn.id)}
                         onChange={(event) => {
                           setSelected((current) => event.target.checked ? [...current, txn.id] : current.filter((id) => id !== txn.id));
@@ -251,6 +252,7 @@ function StatementsBody() {
                       <div className="mt-1 flex flex-wrap gap-1">
                         <Badge variant="outline">{txn.voucherKind}</Badge>
                         <Badge variant="secondary">{txn.suggestionSource === "LEARNED" ? "Learned" : "Mock AI"}</Badge>
+                        <Badge variant="outline">{Math.round(txn.confidence * 100)}%</Badge>
                         <Badge variant={txn.status === "FAILED" ? "destructive" : "secondary"}>{txn.status}</Badge>
                       </div>
                       {txn.error ? <p className="mt-1 text-xs text-destructive">{txn.error}</p> : null}

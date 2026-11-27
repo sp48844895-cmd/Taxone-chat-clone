@@ -22,6 +22,9 @@ type Row = {
   igst: string;
   total: string;
   hsn: string;
+  quantity: string;
+  unit: string;
+  confidence: number;
   status: string;
   error: string | null;
 };
@@ -204,6 +207,7 @@ function RegistersBody() {
                       <th className="px-2 py-2">Taxable</th>
                       <th className="px-2 py-2">GST</th>
                       <th className="px-2 py-2">Total</th>
+                      <th className="px-2 py-2">Confidence</th>
                       <th className="px-2 py-2">Status</th>
                     </tr>
                   </thead>
@@ -223,7 +227,7 @@ function RegistersBody() {
                         </td>
                         <td className="px-2 py-2">
                           <p>{row.invoiceNo || "—"}</p>
-                          <p className="text-xs text-muted-foreground">{row.invoiceDate}{row.hsn ? ` · HSN ${row.hsn}` : ""}</p>
+                          <p className="text-xs text-muted-foreground">{row.invoiceDate}{row.hsn ? ` · HSN ${row.hsn}` : ""}{row.quantity ? ` · ${row.quantity} ${row.unit || "Nos"}` : ""}</p>
                         </td>
                         <td className="px-2 py-2">{row.party}</td>
                         <td className="px-2 py-2 font-mono text-xs">{row.gstin || "—"}</td>
@@ -234,6 +238,7 @@ function RegistersBody() {
                           {row.igst ? <p>I {row.igst}</p> : null}
                         </td>
                         <td className="px-2 py-2">{row.total || "—"}</td>
+                        <td className="px-2 py-2 text-xs">{Math.round(row.confidence * 100)}%</td>
                         <td className="px-2 py-2">
                           <Badge variant={row.status === "FAILED" ? "destructive" : "secondary"}>{row.status}</Badge>
                           {row.error ? <p className="mt-1 text-xs text-destructive">{row.error}</p> : null}

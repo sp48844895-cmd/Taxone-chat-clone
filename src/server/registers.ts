@@ -12,7 +12,9 @@ import {
 } from "@/lib/excel/extract";
 import { gstSheetWorkbook, partyListCsv, purchaseRegisterCsv, salesRegisterWithMergedTitle } from "@/lib/excel/samples";
 import { missingLedgers, tallyDate, type LedgerRef } from "@/lib/tally/mapping";
+import { postingKey, registerConfidence, shouldAutoPost } from "@/lib/tally/posting";
 import { clientScope, type Viewer } from "@/server/access";
+import { describeLedger, resolveCompany, voucherTypeName } from "@/server/autopost";
 import { ChatError } from "@/server/errors";
 import { prisma } from "@/lib/db";
 
@@ -110,7 +112,7 @@ export async function remapRegisterColumn(
       where: { id: record.id },
       data: {
         mappings: mappings as unknown as Prisma.InputJsonValue,
-        rows: { create: rows.map((row) => rowData(record.workspaceId, record.clientId, row)) },
+        rows: { create: rows.map((row) => rowData(record.workspaceId, record.clientId, row, mappings, record.kind)) },
       },
     }),
     prisma.columnMap.upsert({
@@ -140,18 +142,20 @@ export async function pushRegister(
   if (!record) {
     throw new ChatError("Register not found.", 404);
   }
-  const link = await prisma.tallyLink.findUnique({ where: { clientId: record.clientId } });
-  if (!link) {
-    throw new ChatError("Link this client to a Tally company before posting the register.", 400);
+  const client = await prisma.client.findUnique({ where: { id: record.clientId } });
+  if (!client) {
+    throw new ChatError("Client not found.", 404);
   }
+  const company = await resolveCompany(workspaceId, client);
   const rows = await prisma.registerRow.findMany({
     where: { id: { in: rowIds }, importId: record.id, status: { in: ["PENDING", "FAILED"] } },
   });
   if (rows.length === 0) {
     throw new ChatError("Choose at least one row that has not been posted.", 400);
   }
-  const ledgers = await prisma.tallyLedger.findMany({ where: { workspaceId, companyName: link.companyName } });
+  const ledgers = await prisma.tallyLedger.findMany({ where: { workspaceId, companyName: company.companyName } });
   const ledgerRefs: LedgerRef[] = ledgers.map((ledger) => ({ name: ledger.name, parent: ledger.parent }));
+  const parties = rows.map((row) => ({ name: row.party, gstin: row.gstin }));
   if (record.kind === "PARTY") {
     const ledgersToCreate = missingLedgers(
       rows.map((row) => ({ partyLedger: row.party, accountLedger: "Sales Accounts", kind: "SALES" as const })),
@@ -163,8 +167,9 @@ export async function pushRegister(
         clientId: record.clientId,
         type: "PUSH_VOUCHERS",
         payload: {
-          companyName: link.companyName,
-          ledgersToCreate,
+          companyName: company.companyName,
+          ensureCompany: company.ensureCompany,
+          ledgersToCreate: ledgersToCreate.map((ledger) => describeLedger(ledger, parties)),
           vouchers: [],
           registerRowIds: rows.map((row) => row.id),
         },
@@ -183,6 +188,7 @@ export async function pushRegister(
     draft: { id: string; voucherDate: string; voucherNumber: string; partyLedger: string; accountLedger: string; amount: string; narration: string };
     taxes: { ledger: string; amount: string }[];
     taxable: string;
+    inventory: { name: string; unit: string; quantity: string; amount: string } | null;
   }[] = [];
   for (const row of rows) {
     const taxes = [
@@ -200,20 +206,33 @@ export async function pushRegister(
       });
       continue;
     }
-    const draft = await prisma.voucherDraft.create({
-      data: {
-        workspaceId,
-        clientId: record.clientId,
-        kind: voucherKind,
-        voucherDate: row.invoiceDate,
-        voucherNumber: row.invoiceNo || `REG-${row.id.slice(-4).toUpperCase()}`,
-        partyLedger: row.party,
-        accountLedger: account,
-        amount: total,
-        narration: [row.gstin ? `GSTIN ${row.gstin}` : "", row.hsn ? `HSN ${row.hsn}` : ""].filter(Boolean).join(". "),
-        status: "QUEUED",
-      },
-    });
+    const existing = row.dedupeKey
+      ? await prisma.voucherDraft.findFirst({ where: { workspaceId, dedupeKey: row.dedupeKey } })
+      : null;
+    if (existing && (existing.status === "PUSHED" || existing.status === "QUEUED")) {
+      await prisma.registerRow.update({
+        where: { id: row.id },
+        data: { status: existing.status === "PUSHED" ? "PUSHED" : "QUEUED", voucherDraftId: existing.id, error: null },
+      });
+      continue;
+    }
+    const draft = existing
+      ? await prisma.voucherDraft.update({ where: { id: existing.id }, data: { status: "QUEUED", error: null } })
+      : await prisma.voucherDraft.create({
+          data: {
+            workspaceId,
+            clientId: record.clientId,
+            kind: voucherKind,
+            voucherDate: row.invoiceDate,
+            voucherNumber: row.invoiceNo || `REG-${row.id.slice(-4).toUpperCase()}`,
+            partyLedger: row.party,
+            accountLedger: account,
+            amount: total,
+            narration: [row.gstin ? `GSTIN ${row.gstin}` : "", row.hsn ? `HSN ${row.hsn}` : ""].filter(Boolean).join(". "),
+            dedupeKey: row.dedupeKey || null,
+            status: "QUEUED",
+          },
+        });
     drafts.push({
       row,
       draft: {
@@ -227,6 +246,7 @@ export async function pushRegister(
       },
       taxes,
       taxable,
+      inventory: inventoryFor(row, taxable),
     });
     await prisma.registerRow.update({
       where: { id: row.id },
@@ -252,8 +272,12 @@ export async function pushRegister(
       clientId: record.clientId,
       type: "PUSH_VOUCHERS",
       payload: {
-        companyName: link.companyName,
-        ledgersToCreate,
+        companyName: company.companyName,
+        ensureCompany: company.ensureCompany,
+        voucherTypes: [voucherTypeName(voucherKind)],
+        units: [...new Set(drafts.flatMap((item) => item.inventory ? [item.inventory.unit] : []))],
+        stockItems: uniqueStock(drafts.flatMap((item) => item.inventory ? [{ name: item.inventory.name, unit: item.inventory.unit, hsn: item.row.hsn }] : [])),
+        ledgersToCreate: ledgersToCreate.map((ledger) => describeLedger(ledger, parties)),
         registerRowIds: drafts.map((item) => item.row.id),
         vouchers: drafts.map((item) => ({
           id: item.draft.id,
@@ -266,6 +290,8 @@ export async function pushRegister(
           taxable: item.taxable,
           taxes: item.taxes,
           narration: item.draft.narration,
+          dedupeKey: item.row.dedupeKey,
+          inventory: item.inventory,
         })),
       },
     },
@@ -287,7 +313,7 @@ async function saveExtract(
   } catch (error) {
     throw new ChatError(error instanceof Error ? error.message : "Could not read that workbook.", 400);
   }
-  await prisma.registerImport.create({
+  const created = await prisma.registerImport.create({
     data: {
       workspaceId,
       clientId,
@@ -303,9 +329,24 @@ async function saveExtract(
       sources: extracted.mappings as unknown as Prisma.InputJsonValue,
       rawHeaders: extracted.headers,
       rawRows: extracted.dataRows,
-      rows: { create: extracted.rows.map((row) => rowData(workspaceId, clientId, row)) },
+      rows: { create: extracted.rows.map((row) => rowData(workspaceId, clientId, row, extracted.mappings, extracted.kind)) },
     },
+    include: { rows: true },
   });
+  const client = await prisma.client.findUnique({ where: { id: clientId } });
+  if (client) {
+    const ready = created.rows.filter((row) => shouldAutoPost(client.tallyMode, row.confidence, client.tallyConfidence));
+    if (ready.length > 0) {
+      try {
+        await pushRegister(workspaceId, created.id, ready.map((row) => row.id), { userId: "auto", role: "ADMIN" });
+      } catch (error) {
+        await prisma.registerRow.updateMany({
+          where: { id: { in: ready.map((row) => row.id) }, status: "PENDING" },
+          data: { error: error instanceof Error ? error.message : "Automatic posting did not start." },
+        });
+      }
+    }
+  }
   await prisma.columnMap.upsert({
     where: { clientId_fingerprint: { clientId, fingerprint: extracted.fingerprint } },
     create: {
@@ -336,7 +377,7 @@ function readRemembered(value: Prisma.JsonValue): Record<string, Field> {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return {};
   }
-  const fields = new Set(["invoiceNo", "date", "party", "gstin", "taxable", "cgst", "sgst", "igst", "total", "hsn"]);
+  const fields = new Set(["invoiceNo", "date", "party", "gstin", "taxable", "cgst", "sgst", "igst", "total", "hsn", "quantity", "unit"]);
   return Object.fromEntries(
     Object.entries(value).filter((entry): entry is [string, Field] => fields.has(entry[1] as string)),
   );
@@ -369,8 +410,47 @@ function readGrid(value: Prisma.JsonValue): string[][] {
   return value.map((row) => (Array.isArray(row) ? row.map((cell) => String(cell ?? "")) : []));
 }
 
-function rowData(workspaceId: string, clientId: string, row: RegisterRecord) {
-  return { workspaceId, clientId, ...row, status: "PENDING" };
+function rowData(
+  workspaceId: string,
+  clientId: string,
+  row: RegisterRecord,
+  mappings: ColumnMapping[],
+  kind: "SALES" | "PURCHASE" | "PARTY",
+) {
+  return {
+    workspaceId,
+    clientId,
+    ...row,
+    confidence: registerConfidence(mappings, row, kind),
+    dedupeKey: kind === "PARTY"
+      ? postingKey(["party", row.party, row.gstin])
+      : postingKey([row.invoiceNo, row.invoiceDate, row.party, row.total || row.taxable]),
+    status: "PENDING",
+  };
+}
+
+function inventoryFor(row: { quantity: string; unit: string; hsn: string; party: string }, taxable: string) {
+  if (!row.quantity) {
+    return null;
+  }
+  return {
+    name: row.hsn ? `HSN ${row.hsn}` : row.party,
+    unit: row.unit || "Nos",
+    quantity: row.quantity,
+    amount: taxable,
+  };
+}
+
+function uniqueStock(items: { name: string; unit: string; hsn: string }[]) {
+  const seen = new Set<string>();
+  return items.filter((item) => {
+    const key = item.name.toLowerCase();
+    if (seen.has(key)) {
+      return false;
+    }
+    seen.add(key);
+    return true;
+  });
 }
 
 function sampleForFilename(filename: string): Buffer | null {
@@ -411,6 +491,9 @@ function serializeImport(record: {
     igst: string;
     total: string;
     hsn: string;
+    quantity: string;
+    unit: string;
+    confidence: number;
     status: string;
     error: string | null;
   }[];

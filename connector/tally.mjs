@@ -30,7 +30,9 @@ export function listLedgersXml(companyName) {
     </TDL>`);
 }
 
-export function createLedgerXml(companyName, name, parent) {
+export function createLedgerXml(companyName, name, parent, extra = {}) {
+  const gstin = extra.gstin ? `<LEDGSTREGDETAILS.LIST><GSTIN>${xmlEscape(extra.gstin)}</GSTIN>${extra.state ? `<STATE>${xmlEscape(extra.state)}</STATE>` : ""}</LEDGSTREGDETAILS.LIST>` : "";
+  const duty = extra.dutyHead ? `<TAXTYPE>GST</TAXTYPE><GSTDUTYHEAD>${xmlEscape(extra.dutyHead)}</GSTDUTYHEAD>` : "";
   return `<?xml version="1.0" encoding="UTF-8"?>
 <ENVELOPE>
   <HEADER>
@@ -50,7 +52,61 @@ export function createLedgerXml(companyName, name, parent) {
           <LEDGER NAME="${xmlEscape(name)}" ACTION="Create">
             <NAME>${xmlEscape(name)}</NAME>
             <PARENT>${xmlEscape(parent)}</PARENT>
+            ${duty}
+            ${gstin}
           </LEDGER>
+        </TALLYMESSAGE>
+      </REQUESTDATA>
+    </IMPORTDATA>
+  </BODY>
+</ENVELOPE>`;
+}
+
+export function createCompanyXml(name) {
+  return masterEnvelope("COMPANY", name, `<PARENT></PARENT>`);
+}
+
+export function createUnitXml(companyName, name) {
+  return masterEnvelope("UNIT", name, `<ISSIMPLEUNIT>Yes</ISSIMPLEUNIT>`, companyName);
+}
+
+export function createStockItemXml(companyName, item) {
+  return masterEnvelope(
+    "STOCKITEM",
+    item.name,
+    `<BASEUNITS>${xmlEscape(item.unit || "Nos")}</BASEUNITS>${item.hsn ? `<HSNCODE>${xmlEscape(item.hsn)}</HSNCODE>` : ""}`,
+    companyName,
+  );
+}
+
+export function createVoucherTypeXml(companyName, name) {
+  return masterEnvelope("VOUCHERTYPE", name, `<PARENT>${xmlEscape(name)}</PARENT><NUMBERINGMETHOD>Manual</NUMBERINGMETHOD>`, companyName);
+}
+
+export function deleteMasterXml(companyName, item) {
+  const tag = item.kind === "VOUCHER" ? "VOUCHER" : item.kind;
+  const body = item.kind === "VOUCHER"
+    ? `<DATE>${xmlEscape(item.date || "")}</DATE><VOUCHERNUMBER>${xmlEscape(item.name)}</VOUCHERNUMBER>`
+    : `<NAME>${xmlEscape(item.name)}</NAME>`;
+  return masterEnvelope(tag, item.name, body, companyName, "Delete");
+}
+
+function masterEnvelope(tag, name, inner, companyName = "", action = "Create") {
+  const company = companyName
+    ? `<STATICVARIABLES><SVCURRENTCOMPANY>${xmlEscape(companyName)}</SVCURRENTCOMPANY></STATICVARIABLES>`
+    : "<STATICVARIABLES></STATICVARIABLES>";
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<ENVELOPE>
+  <HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER>
+  <BODY>
+    <IMPORTDATA>
+      <REQUESTDESC><REPORTNAME>All Masters</REPORTNAME>${company}</REQUESTDESC>
+      <REQUESTDATA>
+        <TALLYMESSAGE>
+          <${tag} NAME="${xmlEscape(name)}" ACTION="${action}">
+            <NAME>${xmlEscape(name)}</NAME>
+            ${inner}
+          </${tag}>
         </TALLYMESSAGE>
       </REQUESTDATA>
     </IMPORTDATA>
@@ -94,7 +150,8 @@ export function createVoucherXml(companyName, voucher) {
             <VOUCHERNUMBER>${xmlEscape(voucher.number)}</VOUCHERNUMBER>
             <PARTYLEDGERNAME>${xmlEscape(voucher.partyLedger)}</PARTYLEDGERNAME>
             <NARRATION>${xmlEscape(voucher.narration || "")}</NARRATION>
-            <PERSISTEDVIEW>Accounting Voucher View</PERSISTEDVIEW>
+            <PERSISTEDVIEW>${voucher.inventory ? "Invoice Voucher View" : "Accounting Voucher View"}</PERSISTEDVIEW>
+            ${voucher.inventory ? inventoryEntry(voucher.inventory) : ""}
             ${lines}
           </VOUCHER>
         </TALLYMESSAGE>
@@ -134,6 +191,17 @@ function voucherLines(voucher) {
     default:
       throw new Error(`Unsupported voucher kind ${voucher.kind}.`);
   }
+}
+
+function inventoryEntry(item) {
+  const qty = `${item.quantity} ${item.unit || "Nos"}`;
+  return `<ALLINVENTORYENTRIES.LIST>
+    <STOCKITEMNAME>${xmlEscape(item.name)}</STOCKITEMNAME>
+    <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+    <ACTUALQTY>${xmlEscape(qty)}</ACTUALQTY>
+    <BILLEDQTY>${xmlEscape(qty)}</BILLEDQTY>
+    <AMOUNT>${xmlEscape(item.amount)}</AMOUNT>
+  </ALLINVENTORYENTRIES.LIST>`;
 }
 
 function ledgerEntry(name, debit, amount, party) {
@@ -248,12 +316,43 @@ export async function fetchLedgers(tallyUrl, companyName) {
   return parseLedgers(await postTally(tallyUrl, listLedgersXml(companyName)));
 }
 
-export async function ensureLedger(tallyUrl, companyName, name, parent) {
-  const result = parseImportResult(await postTally(tallyUrl, createLedgerXml(companyName, name, parent)));
+export async function ensureLedger(tallyUrl, companyName, name, parent, extra = {}) {
+  const ledgerName = typeof name === "object" ? name.name : name;
+  const ledgerParent = typeof name === "object" ? name.parent : parent;
+  const details = typeof name === "object" ? name : extra;
+  const result = parseImportResult(await postTally(tallyUrl, createLedgerXml(companyName, ledgerName, ledgerParent, details)));
   if (!result.ok) {
-    throw new Error(result.lineError || `Tally did not create ledger ${name}.`);
+    throw new Error(result.lineError || `Tally did not create ledger ${ledgerName}.`);
   }
   return result;
+}
+
+async function ensureMaster(tallyUrl, xml, label) {
+  const result = parseImportResult(await postTally(tallyUrl, xml));
+  if (!result.ok) {
+    throw new Error(result.lineError || `Tally did not create ${label}.`);
+  }
+  return result;
+}
+
+export function ensureCompany(tallyUrl, name) {
+  return ensureMaster(tallyUrl, createCompanyXml(name), name);
+}
+
+export function ensureUnit(tallyUrl, companyName, name) {
+  return ensureMaster(tallyUrl, createUnitXml(companyName, name), name);
+}
+
+export function ensureStockItem(tallyUrl, companyName, item) {
+  return ensureMaster(tallyUrl, createStockItemXml(companyName, item), item.name);
+}
+
+export function ensureVoucherType(tallyUrl, companyName, name) {
+  return ensureMaster(tallyUrl, createVoucherTypeXml(companyName, name), name);
+}
+
+export function deleteMaster(tallyUrl, companyName, item) {
+  return ensureMaster(tallyUrl, deleteMasterXml(companyName, item), item.name);
 }
 
 export async function pushVoucher(tallyUrl, companyName, voucher) {

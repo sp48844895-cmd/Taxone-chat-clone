@@ -22,6 +22,8 @@ export function ClientPanel({
 }) {
   const session = useSession();
   const [notes, setNotes] = useState(client.notes);
+  const [tallyMode, setTallyMode] = useState(client.tallyMode);
+  const [threshold, setThreshold] = useState(String(client.tallyConfidence));
   const [pending, setPending] = useState(false);
   const [staff, setStaff] = useState<TeamMember[]>([]);
   const [assigned, setAssigned] = useState(client.assignees.map((person) => person.id));
@@ -80,6 +82,60 @@ export function ClientPanel({
             ))}
           </ul>
         )}
+      </div>
+      <div className="grid gap-2">
+        <p className="text-xs tracking-wide text-muted-foreground uppercase">Tally posting</p>
+        <label className="grid gap-1 text-sm">
+          After a statement, bill, or register is extracted
+          <select
+            className="h-9 rounded-lg border bg-background px-2"
+            value={tallyMode}
+            onChange={(event) => setTallyMode(event.target.value === "REVIEW" ? "REVIEW" : "AUTO")}
+          >
+            <option value="AUTO">Post automatically</option>
+            <option value="REVIEW">Hold every row for review</option>
+          </select>
+        </label>
+        <label className="grid gap-1 text-sm">
+          Confidence needed to post
+          <input
+            type="number"
+            min={0}
+            max={1}
+            step={0.05}
+            value={threshold}
+            onChange={(event) => setThreshold(event.target.value)}
+            className="h-9 rounded-lg border bg-background px-2"
+          />
+        </label>
+        <p className="text-xs text-muted-foreground">
+          Rows below this score stay in review. The default is 0.80, so a guessed column stays put and a clear bank rule posts itself.
+        </p>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={pending}
+          onClick={() => {
+            const tallyConfidence = Number(threshold);
+            if (!Number.isFinite(tallyConfidence) || tallyConfidence < 0 || tallyConfidence > 1) {
+              toast.error("Use a confidence between 0 and 1.");
+              return;
+            }
+            setPending(true);
+            void api<{ client: ClientView }>(`/api/clients/${client.id}`, {
+              method: "PATCH",
+              body: JSON.stringify({ tallyMode, tallyConfidence }),
+            }).then(
+              (result) => {
+                onSaved(result.client);
+                toast.success("Posting settings saved.");
+              },
+              (caught: unknown) => toast.error(caught instanceof Error ? caught.message : "Could not save posting settings."),
+            ).finally(() => setPending(false));
+          }}
+        >
+          Save posting
+        </Button>
       </div>
       <div className="grid gap-2">
         <label htmlFor={`notes-${client.id}`} className="text-xs tracking-wide text-muted-foreground uppercase">

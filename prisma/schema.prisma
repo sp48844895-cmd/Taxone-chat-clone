@@ -13,6 +13,11 @@ enum Role {
   STAFF
 }
 
+enum TallyPosting {
+  AUTO
+  REVIEW
+}
+
 enum MessageDirection {
   INBOUND
   OUTBOUND
@@ -61,6 +66,7 @@ model Workspace {
   ledgerMemory  LedgerMemory[]
   registers     RegisterImport[]
   columnMaps    ColumnMap[]
+  tallyAudit    TallyAudit[]
 }
 
 model User {
@@ -106,6 +112,8 @@ model Client {
   phone         String
   gstin         String?
   notes         String    @default("")
+  tallyMode     TallyPosting @default(AUTO)
+  tallyConfidence Float    @default(0.8)
   unreadCount   Int       @default(0)
   lastMessageAt DateTime?
   createdAt     DateTime  @default(now())
@@ -214,6 +222,7 @@ enum TallyJobType {
   LIST_COMPANIES
   FETCH_LEDGERS
   PUSH_VOUCHERS
+  UNDO
 }
 
 enum TallyJobStatus {
@@ -243,6 +252,7 @@ enum SuggestionSource {
 
 enum StatementTxnStatus {
   PENDING
+  QUEUED
   PUSHED
   FAILED
 }
@@ -279,6 +289,8 @@ model BankTransaction {
   suggestionNote   String             @default("")
   ledger           String
   voucherKind      VoucherKind
+  confidence       Float              @default(0)
+  dedupeKey        String             @default("")
   status           StatementTxnStatus @default(PENDING)
   voucherDraftId   String?
   error            String?
@@ -371,6 +383,10 @@ model RegisterRow {
   igst           String       @default("")
   total          String       @default("")
   hsn            String       @default("")
+  quantity       String       @default("")
+  unit           String       @default("")
+  confidence     Float        @default(0)
+  dedupeKey      String       @default("")
   status         String       @default("PENDING")
   voucherDraftId String?
   error          String?
@@ -445,6 +461,7 @@ model VoucherDraft {
   accountLedger  String
   amount         String
   narration      String        @default("")
+  dedupeKey      String?
   status         VoucherStatus @default(DRAFT)
   tallyVoucherId String?
   error          String?
@@ -453,5 +470,22 @@ model VoucherDraft {
   workspace      Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   client         Client        @relation(fields: [clientId], references: [id], onDelete: Cascade)
 
+  @@unique([workspaceId, dedupeKey])
   @@index([clientId, createdAt])
+}
+
+model TallyAudit {
+  id          String    @id @default(cuid())
+  workspaceId String
+  clientId    String?
+  jobId       String?
+  kind        String
+  name        String
+  dedupeKey   String    @default("")
+  undo        Json
+  undoneAt    DateTime?
+  createdAt   DateTime  @default(now())
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, createdAt])
 }

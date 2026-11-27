@@ -17,10 +17,48 @@ export function createMockBooks() {
     ]),
     nextVoucherId: 1000,
     vouchers: [],
+    units: new Set(["Nos"]),
+    stock: new Set(),
+    voucherTypes: new Set(["Sales", "Purchase", "Payment", "Receipt", "Contra"]),
   };
 }
 
 export function handleTallyXml(xml, books) {
+  if (xml.includes('ACTION="Delete"')) {
+    return importResult({ created: 0, altered: 1, errors: 0, lineError: "", voucherId: "" });
+  }
+  if (/<COMPANY[\s>]/.test(xml) && xml.includes("Import Data") && xml.includes('ACTION="Create"')) {
+    const name = tagValue(xml, "NAME");
+    if (!books.companies.has(name)) {
+      books.companies.set(name, new Map());
+      return importResult({ created: 1, altered: 0, errors: 0, lineError: "", voucherId: "" });
+    }
+    return importResult({ created: 0, altered: 0, errors: 1, lineError: "Company already exists", voucherId: "" });
+  }
+  if (/<UNIT[\s>]/.test(xml)) {
+    const name = tagValue(xml, "NAME");
+    if (books.units.has(name)) {
+      return importResult({ created: 0, altered: 0, errors: 1, lineError: "Unit already exists", voucherId: "" });
+    }
+    books.units.add(name);
+    return importResult({ created: 1, altered: 0, errors: 0, lineError: "", voucherId: "" });
+  }
+  if (/<STOCKITEM[\s>]/.test(xml)) {
+    const name = tagValue(xml, "NAME");
+    if (books.stock.has(name)) {
+      return importResult({ created: 0, altered: 0, errors: 1, lineError: "Stock item already exists", voucherId: "" });
+    }
+    books.stock.add(name);
+    return importResult({ created: 1, altered: 0, errors: 0, lineError: "", voucherId: "" });
+  }
+  if (/<VOUCHERTYPE[\s>]/.test(xml)) {
+    const name = tagValue(xml, "NAME");
+    if (books.voucherTypes.has(name)) {
+      return importResult({ created: 0, altered: 0, errors: 1, lineError: "Voucher type already exists", voucherId: "" });
+    }
+    books.voucherTypes.add(name);
+    return importResult({ created: 1, altered: 0, errors: 0, lineError: "", voucherId: "" });
+  }
   if (xml.includes("<TALLYREQUEST>Export</TALLYREQUEST>") && xml.includes("List of Companies")) {
     const companies = [...books.companies.keys()].map((name) => `<COMPANY NAME="${escapeAttr(name)}"><NAME>${escapeText(name)}</NAME></COMPANY>`).join("");
     return ok(`<COLLECTION>${companies}</COLLECTION>`);
@@ -61,6 +99,10 @@ export function handleTallyXml(xml, books) {
     const missing = names.find((name) => !ledgers.has(name.trim().toLowerCase()));
     if (missing) {
       return importResult({ created: 0, altered: 0, errors: 1, lineError: `Ledger ${missing} does not exist`, voucherId: "" });
+    }
+    const duplicate = books.vouchers.find((item) => item.company === company && item.number === number && item.party === party);
+    if (duplicate) {
+      return importResult({ created: 0, altered: 0, errors: 1, lineError: "Voucher already exists", voucherId: duplicate.voucherId });
     }
     books.nextVoucherId += 1;
     const voucherId = String(books.nextVoucherId);

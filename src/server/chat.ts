@@ -133,6 +133,8 @@ export async function listClients(workspaceId: string, viewer: Viewer): Promise<
       gstin: client.gstin,
       notes: client.notes,
       unreadCount: client.unreadCount,
+      tallyMode: client.tallyMode,
+      tallyConfidence: client.tallyConfidence,
       lastMessageAt: client.lastMessageAt?.toISOString() ?? null,
       assignees: client.assignments.map((assignment) => ({
         id: assignment.user.id,
@@ -216,7 +218,7 @@ export async function createClient(
 export async function updateClient(
   workspaceId: string,
   clientId: string,
-  input: { name?: string; phone?: string; gstin?: string; notes?: string },
+  input: { name?: string; phone?: string; gstin?: string; notes?: string; tallyMode?: "AUTO" | "REVIEW"; tallyConfidence?: number },
   viewer: Viewer,
 ): Promise<ClientView> {
   const existing = await prisma.client.findFirst({ where: { id: clientId, ...clientScope(workspaceId, viewer) } });
@@ -235,6 +237,12 @@ export async function updateClient(
   }
   if (input.notes !== undefined) {
     data.notes = input.notes.trim();
+  }
+  if (input.tallyMode !== undefined) {
+    data.tallyMode = input.tallyMode;
+  }
+  if (input.tallyConfidence !== undefined) {
+    data.tallyConfidence = input.tallyConfidence;
   }
   try {
     await prisma.client.update({ where: { id: existing.id }, data });
