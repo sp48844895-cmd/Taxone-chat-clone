@@ -6,6 +6,50 @@ Phase 1 is the desk itself: workspaces with admin and staff roles, client record
 
 This is an independent practice tool. It is not Vyapar TaxOne and it does not use unofficial WhatsApp libraries.
 
+## Screenshots
+
+Seeded demo, mock WhatsApp, 1440×900.
+
+![Sign in](docs/screenshots/login.png)
+
+Sign in for the firm desk.
+
+![Shared inbox](docs/screenshots/inbox.png)
+
+Shared inbox with a client thread open.
+
+![Clients](docs/screenshots/clients.png)
+
+Clients on this desk.
+
+![Books](docs/screenshots/books.png)
+
+Vouchers mirrored for Tally, with filters and export.
+
+![Voucher detail](docs/screenshots/voucher.png)
+
+One voucher, with retry and undo.
+
+![Approvals](docs/screenshots/approvals.png)
+
+Numbers waiting for approval. Unapproved chats get no reply.
+
+![Parties](docs/screenshots/parties.png)
+
+A duplicate party asks whether to update, create a new record, or cancel.
+
+![WhatsApp settings](docs/screenshots/whatsapp-settings.png)
+
+WhatsApp settings. Tokens stay empty or masked.
+
+![Outbox](docs/screenshots/outbox.png)
+
+Mail outbox. Password links are not shown in this preview.
+
+![Client portal](docs/screenshots/portal.png)
+
+A client sees only their own books.
+
 ## Run it locally
 
 You need Node.js 22 and PostgreSQL 16 (Supabase works the same way once you have a connection string).
