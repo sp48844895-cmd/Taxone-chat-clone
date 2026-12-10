@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -33,13 +33,34 @@ export function LoginScreen() {
   );
 }
 
+function addressForPage(email: string, reveal: boolean): string {
+  if (reveal) {
+    return email;
+  }
+  const at = email.indexOf("@");
+  if (at < 0) {
+    return email;
+  }
+  return `${email.slice(0, at)} at ${email.slice(at + 1)}`;
+}
+
 function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const [email, setEmail] = useState(DEMO[0].email);
-  const [password, setPassword] = useState(DEMO[0].password);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [revealAddresses, setRevealAddresses] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setEmail(DEMO[0]?.email ?? "");
+      setPassword(DEMO[0]?.password ?? "");
+      setRevealAddresses(true);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   async function signIn(nextEmail: string, nextPassword: string) {
     setPending(true);
@@ -133,7 +154,7 @@ function LoginForm() {
               >
                 <span className="block text-sm font-medium">{account.name}</span>
                 <span className="block text-xs text-muted-foreground">
-                  {account.role} · {account.email}
+                  {account.role} · {addressForPage(account.email, revealAddresses)}
                 </span>
               </button>
             ))}
