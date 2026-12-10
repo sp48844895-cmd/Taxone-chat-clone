@@ -2,6 +2,8 @@ import "server-only";
 
 import { randomUUID } from "crypto";
 
+import { loadWhatsappRuntime } from "@/server/wa-runtime";
+
 export type WhatsappMode = "mock" | "live";
 
 export function whatsappMode(): WhatsappMode {
@@ -46,7 +48,7 @@ export class WhatsAppApiError extends Error {
 type GraphPayload = Record<string, unknown>;
 
 export async function deliverText(to: string, body: string): Promise<{ waMessageId: string; status: "MOCK" | "SENT" }> {
-  if (whatsappMode() === "mock") {
+  if ((await loadWhatsappRuntime()).mode === "mock") {
     return { waMessageId: `wamid.mock.${randomUUID()}`, status: "MOCK" };
   }
   const waMessageId = await postToCloud({
@@ -65,7 +67,7 @@ export async function deliverDocument(
   caption: string,
   bytes: Buffer,
 ): Promise<{ waMessageId: string; status: "MOCK" | "SENT"; mediaId: string }> {
-  if (whatsappMode() === "mock") {
+  if ((await loadWhatsappRuntime()).mode === "mock") {
     return { waMessageId: `wamid.mock.${randomUUID()}`, status: "MOCK", mediaId: `mock-media.${randomUUID()}` };
   }
   const mediaId = await uploadMedia(filename, bytes);
@@ -86,7 +88,7 @@ export async function deliverTemplate(
   parameters: string[],
   document?: { id: string; filename: string },
 ): Promise<{ waMessageId: string; status: "MOCK" | "SENT" }> {
-  if (whatsappMode() === "mock") {
+  if ((await loadWhatsappRuntime()).mode === "mock") {
     return { waMessageId: `wamid.mock.${randomUUID()}`, status: "MOCK" };
   }
   const template: GraphPayload = {
@@ -120,18 +122,19 @@ export async function deliverTemplate(
 }
 
 export async function uploadPdf(filename: string, bytes: Buffer): Promise<string> {
-  if (whatsappMode() === "mock") {
+  if ((await loadWhatsappRuntime()).mode === "mock") {
     return `mock-media.${randomUUID()}`;
   }
   return uploadMedia(filename, bytes);
 }
 
 async function uploadMedia(filename: string, bytes: Buffer): Promise<string> {
-  const token = process.env.WHATSAPP_TOKEN?.trim();
-  const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID?.trim();
+  const runtime = await loadWhatsappRuntime();
+  const token = runtime.accessToken;
+  const phoneNumberId = runtime.phoneNumberId;
   if (!token || !phoneNumberId) {
     throw new WhatsAppApiError(
-      "Live mode needs WHATSAPP_TOKEN and WHATSAPP_PHONE_NUMBER_ID. Switch WHATSAPP_MODE=mock to work locally.",
+      "Live mode needs an access token and phone number id. Add them in WhatsApp settings, or switch the mode to mock.",
     );
   }
   const form = new FormData();
@@ -153,11 +156,12 @@ async function uploadMedia(filename: string, bytes: Buffer): Promise<string> {
 }
 
 async function postToCloud(payload: GraphPayload): Promise<string> {
-  const token = process.env.WHATSAPP_TOKEN?.trim();
-  const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID?.trim();
+  const runtime = await loadWhatsappRuntime();
+  const token = runtime.accessToken;
+  const phoneNumberId = runtime.phoneNumberId;
   if (!token || !phoneNumberId) {
     throw new WhatsAppApiError(
-      "Live mode needs WHATSAPP_TOKEN and WHATSAPP_PHONE_NUMBER_ID. Switch WHATSAPP_MODE=mock to work locally.",
+      "Live mode needs an access token and phone number id. Add them in WhatsApp settings, or switch the mode to mock.",
     );
   }
   const url = `https://graph.facebook.com/${graphApiVersion()}/${phoneNumberId}/messages`;

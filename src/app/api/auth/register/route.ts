@@ -39,6 +39,7 @@ export async function POST(request: Request) {
         toSessionView({
           user: { id: user.id, email: user.email, name: user.name },
           role: membership.role,
+          clientId: membership.clientId,
           workspace: {
             id: membership.workspace.id,
             name: membership.workspace.name,

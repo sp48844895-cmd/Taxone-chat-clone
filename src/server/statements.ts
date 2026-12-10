@@ -189,7 +189,9 @@ export async function pushBankTransactions(
             amount: txn.debit || txn.credit,
             narration: txn.narration,
             dedupeKey: txn.dedupeKey || null,
+            source: "BANK",
             status: "QUEUED",
+            lines: { create: [{ description: txn.narration.slice(0, 80), amount: txn.debit || txn.credit }] },
           },
         });
     drafts.push({

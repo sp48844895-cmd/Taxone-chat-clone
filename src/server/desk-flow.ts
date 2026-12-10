@@ -1,0 +1,381 @@
+import "server-only";
+
+import * as XLSX from "xlsx";
+
+import { prisma } from "@/lib/db";
+import { classifySelfService, selfServiceTitle, type SelfServiceKind } from "@/lib/desk/self-service";
+import { fieldQuestion, nextMissingField, type IntakeDraft, type IntakeField } from "@/lib/desk/fields";
+import { confirmWord, parseAnswer, parseEntry } from "@/lib/desk/parse-entry";
+import { invoicePdf } from "@/lib/pdf/invoice";
+import { checkGstin } from "@/lib/identity";
+import { postingKey } from "@/lib/tally/posting";
+import { deliverDocument, deliverText } from "@/lib/whatsapp/send";
+import { resolveCompany, voucherTypeName } from "@/server/autopost";
+
+const INTAKE_MS = 2 * 60 * 60 * 1000;
+
+export async function handleClientText(workspaceId: string, clientId: string, body: string): Promise<void> {
+  const client = await prisma.client.findFirst({ where: { id: clientId, workspaceId } });
+  if (!client) {
+    return;
+  }
+  await expireIntakes(workspaceId, clientId);
+  const intake = await prisma.intake.findFirst({
+    where: { clientId, status: { in: ["CONFIRM", "ASKING"] }, expiresAt: { gt: new Date() } },
+    orderBy: { createdAt: "desc" },
+  });
+  if (intake) {
+    await continueIntake(client, intake.id, readDraft(intake.parsed), intake.status, body);
+    return;
+  }
+  const ask = classifySelfService(body, new Date());
+  if (ask) {
+    await replySelfService(client, ask.kind, ask.from, ask.to);
+    return;
+  }
+  const parsed = parseEntry(body);
+  if (!parsed.draft.amount && !parsed.draft.party && !parsed.draft.invoiceNo) {
+    return;
+  }
+  await beginIntake(client, body, parsed.draft);
+}
+
+async function expireIntakes(workspaceId: string, clientId: string) {
+  const stale = await prisma.intake.findMany({
+    where: { clientId, status: { in: ["CONFIRM", "ASKING"] }, expiresAt: { lt: new Date() } },
+  });
+  for (const intake of stale) {
+    const draft = readDraft(intake.parsed);
+    await prisma.intake.update({ where: { id: intake.id }, data: { status: "REVIEW" } });
+    if (draft.party || draft.amount) {
+      await prisma.voucherDraft.create({
+        data: {
+          workspaceId,
+          clientId,
+          kind: draft.kind || "SALES",
+          voucherDate: draft.date || new Date().toISOString().slice(0, 10),
+          voucherNumber: draft.invoiceNo || `PEND-${intake.id.slice(-4).toUpperCase()}`,
+          partyLedger: draft.party || "Pending party",
+          accountLedger: draft.kind === "PURCHASE" ? "Purchase Accounts" : "Sales Accounts",
+          amount: draft.amount || "0",
+          source: "PASTE",
+          status: "DRAFT",
+          error: "details pending",
+          narration: intake.raw.slice(0, 240),
+        },
+      });
+    }
+  }
+}
+
+async function beginIntake(
+  client: { id: string; workspaceId: string; phone: string; name: string; summaryLanguage: "HINGLISH" | "HINDI" | "ENGLISH"; confirmPosts: boolean; gstin: string | null },
+  raw: string,
+  draft: IntakeDraft,
+) {
+  const known = await prisma.party.findFirst({
+    where: { clientId: client.id, name: { equals: draft.party, mode: "insensitive" } },
+  });
+  if (known) {
+    draft.partyKnown = true;
+    draft.party = known.name;
+    draft.gstin = known.gstin || draft.gstin;
+  }
+  const conflict = draft.gstin && draft.gstin !== "UNREGISTERED"
+    ? await prisma.party.findFirst({ where: { clientId: client.id, gstin: draft.gstin, NOT: known ? { id: known.id } : undefined } })
+    : null;
+  const expiresAt = new Date(Date.now() + INTAKE_MS);
+  const intake = await prisma.intake.create({
+    data: {
+      workspaceId: client.workspaceId,
+      clientId: client.id,
+      raw,
+      parsed: { ...draft, conflictId: conflict?.id ?? "" },
+      status: "ASKING",
+      expiresAt,
+    },
+  });
+  if (conflict) {
+    await reply(client.phone, `Yeh GSTIN ${conflict.name} par pehle se hai. Update existing, Create new, ya Cancel?`);
+    await prisma.intake.update({ where: { id: intake.id }, data: { status: "CONFIRM", missingField: "duplicate" } });
+    return;
+  }
+  await advance(client, intake.id, draft);
+}
+
+async function continueIntake(
+  client: { id: string; workspaceId: string; phone: string; name: string; summaryLanguage: "HINGLISH" | "HINDI" | "ENGLISH"; confirmPosts: boolean; gstin: string | null },
+  intakeId: string,
+  draft: IntakeDraft,
+  status: string,
+  body: string,
+) {
+  const intake = await prisma.intake.findUnique({ where: { id: intakeId } });
+  const conflictId = intake ? readConflict(intake.parsed) : "";
+  const word = confirmWord(body);
+  if (conflictId && word === "cancel") {
+    await prisma.intake.update({ where: { id: intakeId }, data: { status: "CANCELLED" } });
+    await reply(client.phone, "Theek hai, maine yeh entry cancel kar di.");
+    return;
+  }
+  if (conflictId && word === "update") {
+    draft.partyKnown = true;
+    await prisma.intake.update({ where: { id: intakeId }, data: { parsed: { ...draft, conflictId: "" } } });
+    await advance(client, intakeId, draft);
+    return;
+  }
+  if (conflictId && (word === "new" || word === "yes")) {
+    await prisma.intake.update({ where: { id: intakeId }, data: { parsed: { ...draft, conflictId: "", forceNew: true } } });
+    await advance(client, intakeId, draft);
+    return;
+  }
+  if (status === "CONFIRM") {
+    if (word === "no" || word === "cancel") {
+      await prisma.intake.update({ where: { id: intakeId }, data: { status: "CANCELLED" } });
+      await reply(client.phone, "Theek hai, maine yeh entry cancel kar di.");
+      return;
+    }
+    if (word === "yes") {
+      await postIntake(client, intakeId, draft);
+      return;
+    }
+  }
+  const field = (await prisma.intake.findUnique({ where: { id: intakeId } }))?.missingField as IntakeField | "";
+  if (field) {
+    const value = parseAnswer(field, body);
+    if (field === "gstin" && value && value !== "UNREGISTERED" && !checkGstin(value).ok) {
+      await reply(client.phone, checkGstin(value).ok ? "" : (checkGstin(value) as { reason: string }).reason);
+      return;
+    }
+    const next = { ...draft, [field]: value } as IntakeDraft;
+    if (field === "gstin" && value && value !== "UNREGISTERED") {
+      const checked = checkGstin(value);
+      if (!checked.ok) {
+        await reply(client.phone, checked.reason);
+        return;
+      }
+    }
+    await advance(client, intakeId, next);
+  }
+}
+
+async function advance(
+  client: { id: string; workspaceId: string; phone: string; name: string; summaryLanguage: "HINGLISH" | "HINDI" | "ENGLISH"; confirmPosts: boolean },
+  intakeId: string,
+  draft: IntakeDraft,
+) {
+  const missing = nextMissingField(draft);
+  if (missing) {
+    await prisma.intake.update({
+      where: { id: intakeId },
+      data: { parsed: draft, status: "ASKING", missingField: missing, expiresAt: new Date(Date.now() + INTAKE_MS) },
+    });
+    await reply(client.phone, fieldQuestion(missing, client.summaryLanguage));
+    return;
+  }
+  if (client.confirmPosts) {
+    await prisma.intake.update({
+      where: { id: intakeId },
+      data: { parsed: draft, status: "CONFIRM", missingField: "", expiresAt: new Date(Date.now() + INTAKE_MS) },
+    });
+    await reply(client.phone, `${preview(draft)}\nHaan bhejo to Tally me daalun, Nahi to cancel.`);
+    return;
+  }
+  await postIntake(client, intakeId, draft);
+}
+
+async function postIntake(
+  client: { id: string; workspaceId: string; phone: string; name: string },
+  intakeId: string,
+  draft: IntakeDraft,
+) {
+  const kind = draft.kind || "SALES";
+  const rate = Number(draft.gstRate || "0");
+  const total = Number(draft.amount || "0");
+  const taxable = rate > 0 ? (total / (1 + rate / 100)).toFixed(2) : draft.amount;
+  const tax = (total - Number(taxable || "0")).toFixed(2);
+  const sameState = draft.gstin.length >= 2 && client.name.length > 0 && draft.gstin !== "UNREGISTERED";
+  const cgst = sameState ? (Number(tax) / 2).toFixed(2) : "";
+  const sgst = sameState ? (Number(tax) / 2).toFixed(2) : "";
+  const igst = sameState ? "" : tax;
+  const company = await resolveCompany(client.workspaceId, client);
+  const dedupeKey = postingKey([draft.invoiceNo, draft.date, draft.party, draft.amount]);
+  const existing = await prisma.voucherDraft.findFirst({ where: { workspaceId: client.workspaceId, dedupeKey } });
+  if (existing && (existing.status === "PUSHED" || existing.status === "QUEUED")) {
+    await prisma.intake.update({ where: { id: intakeId }, data: { status: "POSTED", parsed: draft } });
+    await reply(client.phone, `Yeh bill pehle se Tally queue me hai: ${existing.voucherNumber}.`);
+    return;
+  }
+  const voucher = existing
+    ? await prisma.voucherDraft.update({ where: { id: existing.id }, data: { status: "QUEUED", error: null, source: "PASTE" } })
+    : await prisma.voucherDraft.create({
+        data: {
+          workspaceId: client.workspaceId,
+          clientId: client.id,
+          kind,
+          voucherDate: draft.date,
+          voucherNumber: draft.invoiceNo,
+          partyLedger: draft.party,
+          accountLedger: kind === "PURCHASE" ? "Purchase Accounts" : "Sales Accounts",
+          amount: draft.amount,
+          taxable,
+          cgst,
+          sgst,
+          igst: igst === "0.00" ? "" : igst,
+          gstin: draft.gstin === "UNREGISTERED" ? "" : draft.gstin,
+          source: "PASTE",
+          dedupeKey,
+          status: "QUEUED",
+          narration: `Pasted by ${client.name}`,
+          lines: { create: [{ description: draft.party, amount: taxable, gstRate: draft.gstRate }] },
+        },
+      });
+  if (draft.party) {
+    const duplicate = await prisma.party.findFirst({ where: { clientId: client.id, name: { equals: draft.party, mode: "insensitive" } } });
+    if (!duplicate) {
+      await prisma.party.create({
+        data: {
+          workspaceId: client.workspaceId,
+          clientId: client.id,
+          name: draft.party,
+          gstin: draft.gstin === "UNREGISTERED" ? "" : draft.gstin,
+          state: draft.gstin.length >= 2 ? draft.gstin.slice(0, 2) : "",
+        },
+      });
+    }
+  }
+  await prisma.tallyJob.create({
+    data: {
+      workspaceId: client.workspaceId,
+      clientId: client.id,
+      type: "PUSH_VOUCHERS",
+      payload: {
+        companyName: company.companyName,
+        ensureCompany: company.ensureCompany,
+        voucherTypes: [voucherTypeName(kind)],
+        vouchers: [{
+          id: voucher.id,
+          kind,
+          date: draft.date.replaceAll("-", ""),
+          number: draft.invoiceNo,
+          partyLedger: draft.party,
+          accountLedger: kind === "PURCHASE" ? "Purchase Accounts" : "Sales Accounts",
+          amount: draft.amount,
+          taxable,
+          taxes: [
+            cgst ? { ledger: "CGST", amount: cgst } : null,
+            sgst ? { ledger: "SGST", amount: sgst } : null,
+            igst && igst !== "0.00" ? { ledger: "IGST", amount: igst } : null,
+          ].filter((item): item is { ledger: string; amount: string } => item !== null),
+          narration: `Pasted by ${client.name}`,
+          dedupeKey,
+        }],
+      },
+    },
+  });
+  await prisma.syncLog.create({
+    data: { workspaceId: client.workspaceId, clientId: client.id, voucherId: voucher.id, status: "QUEUED", message: "Waiting for the Tally connector." },
+  });
+  await prisma.intake.update({ where: { id: intakeId }, data: { status: "POSTED", parsed: draft } });
+  await reply(client.phone, `Entry queue ho gayi. Invoice ${draft.invoiceNo}. PDF tab aayega jab Tally post kar dega.`);
+}
+
+async function replySelfService(
+  client: { id: string; workspaceId: string; phone: string; name: string; gstin: string | null; summaryLanguage: "HINGLISH" | "HINDI" | "ENGLISH" },
+  kind: SelfServiceKind,
+  from: string,
+  to: string,
+) {
+  const vouchers = await prisma.voucherDraft.findMany({
+    where: { clientId: client.id, voucherDate: { gte: from, lte: to } },
+    orderBy: { voucherDate: "asc" },
+  });
+  const bank = kind === "bank"
+    ? await prisma.bankTransaction.findMany({ where: { clientId: client.id, postedOn: { gte: from, lte: to } } })
+    : [];
+  const rows = kind === "bank"
+    ? bank.map((txn) => [txn.postedOn, txn.narration, txn.debit, txn.credit])
+    : vouchers
+        .filter((voucher) => kind === "sales" ? voucher.kind === "SALES" : kind === "purchases" ? voucher.kind === "PURCHASE" : true)
+        .map((voucher) => [voucher.voucherDate, voucher.voucherNumber, voucher.partyLedger, voucher.kind, voucher.amount, voucher.cgst, voucher.sgst, voucher.igst]);
+  const total = rows.reduce((sum, row) => sum + Number(row[kind === "bank" ? 2 : 4] || row[3] || 0), 0);
+  const title = selfServiceTitle(kind, client.summaryLanguage);
+  const text = `${title} ${from} se ${to}\nRows: ${rows.length}\nTotal: ₹${total.toFixed(2)}\nSirf aapke khud ke books. Excel aur PDF saath me hai.`;
+  await deliverText(client.phone, text);
+  const sheet = XLSX.utils.aoa_to_sheet([["Date", "Number", "Party", "Type", "Amount", "CGST", "SGST", "IGST"], ...rows]);
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book, sheet, "Summary");
+  const xlsx = XLSX.write(book, { type: "buffer", bookType: "xlsx" }) as Buffer;
+  const pdf = invoicePdf({
+    firm: client.name,
+    company: "",
+    title,
+    number: from,
+    date: to,
+    party: client.name,
+    gstin: client.gstin ?? "",
+    lines: rows.slice(0, 12).map((row) => ({ description: String(row[2] || row[1] || ""), hsn: "", quantity: "", amount: String(row[4] || row[2] || "") })),
+    taxes: [],
+    total: total.toFixed(2),
+    narration: text,
+  });
+  await deliverDocument(client.phone, `${kind}-${from}.pdf`, text, pdf);
+  await storeFile(client.workspaceId, client.id, `${kind}-${from}.pdf`, "application/pdf", pdf, text);
+  await storeFile(client.workspaceId, client.id, `${kind}-${from}.xlsx`, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", xlsx, `${title} workbook`);
+}
+
+async function storeFile(workspaceId: string, clientId: string, filename: string, mime: string, bytes: Buffer, body: string) {
+  const message = await prisma.message.create({
+    data: {
+      workspaceId,
+      clientId,
+      direction: "OUTBOUND",
+      type: "DOCUMENT",
+      body,
+      status: "MOCK",
+      mediaFilename: filename,
+      mediaMime: mime,
+    },
+  });
+  await prisma.outboundFile.create({
+    data: { messageId: message.id, filename, mime, bytes: new Uint8Array(bytes) },
+  });
+  await prisma.message.update({ where: { id: message.id }, data: { mediaId: message.id } });
+}
+
+function preview(draft: IntakeDraft): string {
+  return `Party: ${draft.party}\nDate: ${draft.date}\nAmount: ${draft.amount}\nGST ${draft.gstRate}%\nInvoice: ${draft.invoiceNo}\n${draft.kind} · ${draft.payment}`;
+}
+
+function readDraft(value: unknown): IntakeDraft {
+  const record = value && typeof value === "object" ? value as Record<string, unknown> : {};
+  return {
+    party: stringOf(record.party),
+    gstin: stringOf(record.gstin),
+    partyKnown: record.partyKnown === true,
+    date: stringOf(record.date),
+    amount: stringOf(record.amount),
+    gstRate: stringOf(record.gstRate),
+    invoiceNo: stringOf(record.invoiceNo),
+    kind: record.kind === "PURCHASE" ? "PURCHASE" : record.kind === "SALES" ? "SALES" : "",
+    payment: stringOf(record.payment),
+  };
+}
+
+function readConflict(value: unknown): string {
+  if (!value || typeof value !== "object" || !("conflictId" in value)) {
+    return "";
+  }
+  return typeof value.conflictId === "string" ? value.conflictId : "";
+}
+
+function stringOf(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+async function reply(phone: string, body: string) {
+  if (!body.trim()) {
+    return;
+  }
+  await deliverText(phone, body);
+}

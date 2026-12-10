@@ -1,6 +1,8 @@
 import { PrismaClient, type MessageDirection, type MessageStatus, type MessageType } from "@prisma/client";
 import bcrypt from "bcryptjs";
 
+import { encryptSecret } from "../src/lib/secrets";
+
 import { parseStatementText } from "../src/lib/bank/parse";
 import { HDFC_CSV } from "../src/lib/bank/samples";
 import { kindFromAmounts, suggestLedger } from "../src/lib/bank/suggest";
@@ -86,9 +88,61 @@ const templates = [
       { key: "5", label: "Masters, skips, and review", fill: "manual" },
     ],
   },
+  {
+    name: "tally_posted_hindi",
+    language: "hi",
+    category: "UTILITY",
+    body: "Aapka bill Tally me add ho gaya.\nInvoice No: {{1}}\nDate: {{2}}\nParty: {{3}}\nAmount: {{4}}\nDetails: {{5}}",
+    params: [
+      { key: "1", label: "Invoice number", fill: "manual" },
+      { key: "2", label: "Date", fill: "manual" },
+      { key: "3", label: "Party", fill: "manual" },
+      { key: "4", label: "Amount", fill: "manual" },
+      { key: "5", label: "Masters, skips, and review", fill: "manual" },
+    ],
+  },
 ];
 
+async function ensurePlatform(workspaceId: string) {
+  const admin = await prisma.user.findUnique({ where: { email: "ananya@sharma-associates.example" } });
+  if (admin) {
+    await prisma.membership.updateMany({ where: { workspaceId, userId: admin.id }, data: { role: "SUPER_ADMIN" } });
+  }
+  const secret = process.env.SESSION_SECRET?.trim() || "practiq-public-demo-session-secret";
+  const verify = process.env.WHATSAPP_VERIFY_TOKEN?.trim() || "";
+  await prisma.whatsappConfig.upsert({
+    where: { id: "default" },
+    create: {
+      id: "default",
+      mode: process.env.WHATSAPP_MODE === "live" ? "live" : "mock",
+      phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID?.trim() || "1544956465360407",
+      businessAccountId: process.env.WHATSAPP_BUSINESS_ACCOUNT_ID?.trim() || "1107839908959373",
+      appId: process.env.WHATSAPP_APP_ID?.trim() || "1747464203148563",
+      displayNumber: process.env.WHATSAPP_DISPLAY_NUMBER?.trim() || "+1 555-629-5695",
+      verifyTokenEnc: verify ? encryptSecret(verify, secret) : "",
+      accessTokenEnc: "",
+      appSecretEnc: "",
+    },
+    update: {
+      phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID?.trim() || "1544956465360407",
+      businessAccountId: process.env.WHATSAPP_BUSINESS_ACCOUNT_ID?.trim() || "1107839908959373",
+      appId: process.env.WHATSAPP_APP_ID?.trim() || "1747464203148563",
+      displayNumber: process.env.WHATSAPP_DISPLAY_NUMBER?.trim() || "+1 555-629-5695",
+      verifyTokenEnc: verify ? encryptSecret(verify, secret) : undefined,
+    },
+  });
+  const clients = await prisma.client.findMany({ where: { workspaceId } });
+  for (const client of clients) {
+    await prisma.phoneApproval.upsert({
+      where: { workspaceId_phone: { workspaceId, phone: client.phone } },
+      create: { workspaceId, phone: client.phone, status: "APPROVED", clientId: client.id },
+      update: { status: "APPROVED", clientId: client.id },
+    });
+  }
+}
+
 async function ensureDemoAccess(workspaceId: string) {
+  await ensurePlatform(workspaceId);
   for (const template of templates) {
     await prisma.template.upsert({
       where: { workspaceId_name_language: { workspaceId, name: template.name, language: template.language } },
@@ -205,7 +259,7 @@ async function main() {
       members: {
         create: [
           {
-            role: "ADMIN",
+            role: "SUPER_ADMIN",
             user: {
               create: {
                 name: "Ananya Shah",
@@ -230,7 +284,7 @@ async function main() {
     include: { members: { include: { user: true } } },
   });
 
-  const admin = workspace.members.find((member) => member.role === "ADMIN")?.user;
+  const admin = workspace.members.find((member) => member.role === "SUPER_ADMIN" || member.role === "ADMIN")?.user;
   const staff = workspace.members.find((member) => member.role === "STAFF")?.user;
   if (!admin || !staff) {
     throw new Error("Seed users were not created.");

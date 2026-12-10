@@ -114,9 +114,10 @@ export function ClientPanel({
           <select
             className="h-9 rounded-lg border bg-background px-2"
             value={summaryLanguage}
-            onChange={(event) => setSummaryLanguage(event.target.value === "ENGLISH" ? "ENGLISH" : "HINGLISH")}
+            onChange={(event) => setSummaryLanguage(event.target.value === "ENGLISH" ? "ENGLISH" : event.target.value === "HINDI" ? "HINDI" : "HINGLISH")}
           >
             <option value="HINGLISH">Hinglish</option>
+            <option value="HINDI">Hindi</option>
             <option value="ENGLISH">English</option>
           </select>
         </label>

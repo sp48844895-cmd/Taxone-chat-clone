@@ -22,6 +22,7 @@ import { deliverDocument, deliverTemplate, uploadPdf, WhatsAppApiError } from "@
 
 const TEMPLATES: Record<SummaryLanguage, { name: string; language: string }> = {
   HINGLISH: { name: "tally_posted_hinglish", language: "en" },
+  HINDI: { name: "tally_posted_hindi", language: "hi" },
   ENGLISH: { name: "tally_posted_english", language: "en" },
 };
 

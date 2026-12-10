@@ -15,10 +15,14 @@ export function initials(name: string): string {
 
 export function roleLabel(role: Role): string {
   switch (role) {
+    case "SUPER_ADMIN":
+      return "Super admin";
     case "ADMIN":
       return "Admin";
     case "STAFF":
       return "Staff";
+    case "CLIENT":
+      return "Client";
     default: {
       const exhaustive: never = role;
       return exhaustive;

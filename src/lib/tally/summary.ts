@@ -1,6 +1,6 @@
 import type { VoucherKind } from "@/lib/tally/mapping";
 
-export type SummaryLanguage = "HINGLISH" | "ENGLISH";
+export type SummaryLanguage = "HINGLISH" | "HINDI" | "ENGLISH";
 
 export type PostedBill = {
   number: string;
@@ -107,10 +107,18 @@ export function templateDetails(input: PostingSummaryInput): string {
 }
 
 function headline(language: SummaryLanguage, bill: PostedBill | null): string {
-  if (language === "ENGLISH") {
-    return bill ? "✅ Your bill has been added in Tally." : "✅ Tally has been updated.";
+  switch (language) {
+    case "ENGLISH":
+      return bill ? "✅ Your bill has been added in Tally." : "✅ Tally has been updated.";
+    case "HINDI":
+      return bill ? "✅ आपका बिल Tally में जुड़ गया।" : "✅ Tally अपडेट हो गया।";
+    case "HINGLISH":
+      return bill ? "✅ Aapka bill Tally me add ho gaya!" : "✅ Tally update ho gaya.";
+    default: {
+      const exhaustive: never = language;
+      return exhaustive;
+    }
   }
-  return bill ? "✅ Aapka bill Tally me add ho gaya!" : "✅ Tally update ho gaya.";
 }
 
 function amountLine(bill: PostedBill): string {

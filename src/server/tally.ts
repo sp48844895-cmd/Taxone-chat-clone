@@ -208,7 +208,9 @@ export async function importVoucherRows(workspaceId: string, clientId: string, c
         amount: row.amount,
         narration: `Practiq import for ${client.name}`,
         dedupeKey,
+        source: "MANUAL",
         status: "DRAFT",
+        lines: { create: [{ description: row.accountLedger, amount: row.amount }] },
       },
     });
   }
@@ -266,6 +268,10 @@ export async function pushVouchers(workspaceId: string, clientId: string, vouche
 export async function claimNextJob(workspaceId: string) {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const staleBefore = new Date(Date.now() - 10 * 60 * 1000);
+    await prisma.tallyJob.updateMany({
+      where: { workspaceId, status: "FAILED", attempts: { lt: 3 }, type: "PUSH_VOUCHERS" },
+      data: { status: "QUEUED", error: null },
+    });
     const job = await prisma.tallyJob.findFirst({
       where: {
         workspaceId,
@@ -278,7 +284,7 @@ export async function claimNextJob(workspaceId: string) {
     }
     const claimed = await prisma.tallyJob.updateMany({
       where: { id: job.id, status: job.status, updatedAt: job.updatedAt },
-      data: { status: "CLAIMED", claimedAt: new Date() },
+      data: { status: "CLAIMED", claimedAt: new Date(), attempts: { increment: 1 } },
     });
     if (claimed.count === 1) {
       return { id: job.id, type: job.type, payload: job.payload };
@@ -300,6 +306,9 @@ export async function completeJob(
     await prisma.tallyJob.update({
       where: { id: job.id },
       data: { status: "FAILED", error: body.error || "The connector reported a failure.", finishedAt: new Date(), result: emptyJson(body.result) },
+    });
+    await prisma.syncLog.create({
+      data: { workspaceId, clientId: job.clientId, jobId: job.id, status: "FAILED", message: body.error || "The connector reported a failure." },
     });
     if (job.type === "PUSH_VOUCHERS") {
       await prisma.voucherDraft.updateMany({
@@ -332,6 +341,9 @@ export async function completeJob(
     data: { status: "SUCCEEDED", error: null, finishedAt: new Date(), result: emptyJson(body.result) },
   });
   if (job.type === "PUSH_VOUCHERS") {
+    await prisma.syncLog.create({
+      data: { workspaceId, clientId: job.clientId, jobId: job.id, status: "SUCCEEDED", message: "Connector finished the push." },
+    });
     try {
       await notifyPostedJob(workspaceId, job.id);
     } catch (error) {

@@ -58,8 +58,5 @@ test("blocks another client's GSTIN or phone inside an outbound message", () => 
 });
 
 test("the unregistered reply contains no client identifiers", () => {
-  assert.equal(UNREGISTERED_REPLY.includes("Mehta"), false);
-  assert.equal(UNREGISTERED_REPLY.includes("27AABCM1234R1ZV"), false);
-  assert.equal(UNREGISTERED_REPLY.includes("919820011223"), false);
-  assert.match(UNREGISTERED_REPLY, /not registered/i);
+  assert.equal(UNREGISTERED_REPLY, "");
 });

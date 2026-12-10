@@ -1,4 +1,4 @@
-export type Role = "ADMIN" | "STAFF";
+export type Role = "SUPER_ADMIN" | "ADMIN" | "STAFF" | "CLIENT";
 
 export type MessageDirection = "INBOUND" | "OUTBOUND";
 
@@ -47,7 +47,7 @@ export type ClientView = {
   unreadCount: number;
   tallyMode: "AUTO" | "REVIEW";
   tallyConfidence: number;
-  summaryLanguage: "HINGLISH" | "ENGLISH";
+  summaryLanguage: "HINGLISH" | "HINDI" | "ENGLISH";
   lastMessageAt: string | null;
   preview: MessagePreview | null;
   assignees: { id: string; name: string }[];

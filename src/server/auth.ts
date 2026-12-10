@@ -17,6 +17,7 @@ const SESSION_DAYS = 14;
 export type AuthContext = {
   user: { id: string; email: string; name: string };
   role: Role;
+  clientId: string | null;
   workspace: { id: string; name: string; slug: string };
 };
 
@@ -120,6 +121,7 @@ export async function getAuthContext(): Promise<AuthContext | null> {
       name: session.user.name,
     },
     role: membership.role,
+    clientId: membership.clientId,
     workspace: {
       id: membership.workspace.id,
       name: membership.workspace.name,

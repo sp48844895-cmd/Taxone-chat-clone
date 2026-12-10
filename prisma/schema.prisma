@@ -9,8 +9,10 @@ datasource db {
 }
 
 enum Role {
+  SUPER_ADMIN
   ADMIN
   STAFF
+  CLIENT
 }
 
 enum TallyPosting {
@@ -20,7 +22,30 @@ enum TallyPosting {
 
 enum SummaryLanguage {
   HINGLISH
+  HINDI
   ENGLISH
+}
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  BLOCKED
+}
+
+enum VoucherSource {
+  WHATSAPP
+  EXCEL
+  BANK
+  PASTE
+  MANUAL
+}
+
+enum IntakeStatus {
+  CONFIRM
+  ASKING
+  REVIEW
+  POSTED
+  CANCELLED
 }
 
 enum MessageDirection {
@@ -72,6 +97,12 @@ model Workspace {
   registers     RegisterImport[]
   columnMaps    ColumnMap[]
   tallyAudit    TallyAudit[]
+  approvals     PhoneApproval[]
+  heldMessages  HeldMessage[]
+  parties       Party[]
+  syncLogs      SyncLog[]
+  outbox        OutboxMail[]
+  intakes       Intake[]
 }
 
 model User {
@@ -91,9 +122,11 @@ model Membership {
   role        Role
   userId      String
   workspaceId String
+  clientId    String?
   createdAt   DateTime  @default(now())
   user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  client      Client?   @relation(fields: [clientId], references: [id], onDelete: Cascade)
 
   @@unique([userId, workspaceId])
   @@index([workspaceId])
@@ -120,6 +153,13 @@ model Client {
   tallyMode     TallyPosting @default(AUTO)
   tallyConfidence Float    @default(0.8)
   summaryLanguage SummaryLanguage @default(HINGLISH)
+  email         String    @default("")
+  confirmPosts  Boolean   @default(true)
+  parties       Party[]
+  intakes       Intake[]
+  portalTokens  PortalToken[]
+  identifierPolicy IdentifierPolicy?
+  memberships   Membership[]
   unreadCount   Int       @default(0)
   lastMessageAt DateTime?
   createdAt     DateTime  @default(now())
@@ -418,6 +458,7 @@ model TallyJob {
   payload     Json
   result      Json?
   error       String?
+  attempts    Int            @default(0)
   claimedAt   DateTime?
   finishedAt  DateTime?
   createdAt   DateTime       @default(now())
@@ -469,9 +510,16 @@ model VoucherDraft {
   amount         String
   narration      String        @default("")
   dedupeKey      String?
+  source         VoucherSource  @default(MANUAL)
+  gstin          String         @default("")
+  taxable        String         @default("")
+  cgst           String         @default("")
+  sgst           String         @default("")
+  igst           String         @default("")
   status         VoucherStatus @default(DRAFT)
   tallyVoucherId String?
   error          String?
+  lines          VoucherLine[]
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
   workspace      Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
@@ -515,4 +563,143 @@ model TallyAudit {
   workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
   @@index([workspaceId, createdAt])
+}
+
+model WhatsappConfig {
+  id                String   @id @default("default")
+  mode              String   @default("mock")
+  phoneNumberId     String   @default("")
+  businessAccountId String   @default("")
+  appId             String   @default("")
+  displayNumber     String   @default("")
+  accessTokenEnc    String   @default("")
+  verifyTokenEnc    String   @default("")
+  appSecretEnc      String   @default("")
+  updatedAt         DateTime @updatedAt
+}
+
+model PhoneApproval {
+  id          String         @id @default(cuid())
+  workspaceId String
+  phone       String
+  status      ApprovalStatus @default(PENDING)
+  expiresAt   DateTime?
+  clientId    String?
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+  workspace   Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, phone])
+  @@index([workspaceId, status])
+}
+
+model HeldMessage {
+  id          String    @id @default(cuid())
+  workspaceId String
+  phone       String
+  body        String    @default("")
+  waMessageId String?
+  createdAt   DateTime  @default(now())
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, createdAt])
+}
+
+model Party {
+  id                String    @id @default(cuid())
+  workspaceId       String
+  clientId          String
+  name              String
+  gstin             String    @default("")
+  phone             String    @default("")
+  email             String    @default("")
+  state             String    @default("")
+  possibleDuplicate Boolean   @default(false)
+  duplicateOfId     String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  workspace         Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  client            Client    @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@index([clientId, name])
+  @@index([workspaceId, gstin])
+  @@index([workspaceId, phone])
+  @@index([workspaceId, email])
+}
+
+model IdentifierPolicy {
+  clientId String  @id
+  gstin    Boolean @default(true)
+  phone    Boolean @default(true)
+  email    Boolean @default(false)
+  client   Client  @relation(fields: [clientId], references: [id], onDelete: Cascade)
+}
+
+model VoucherLine {
+  id          String       @id @default(cuid())
+  voucherId   String
+  description String
+  hsn         String       @default("")
+  quantity    String       @default("")
+  rate        String       @default("")
+  amount      String
+  gstRate     String       @default("")
+  voucher     VoucherDraft @relation(fields: [voucherId], references: [id], onDelete: Cascade)
+
+  @@index([voucherId])
+}
+
+model SyncLog {
+  id          String    @id @default(cuid())
+  workspaceId String
+  clientId    String?
+  voucherId   String?
+  jobId       String?
+  status      String
+  message     String
+  createdAt   DateTime  @default(now())
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, createdAt])
+  @@index([voucherId])
+}
+
+model PortalToken {
+  id        String    @id @default(cuid())
+  clientId  String
+  email     String
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+  client    Client    @relation(fields: [clientId], references: [id], onDelete: Cascade)
+}
+
+model OutboxMail {
+  id          String    @id @default(cuid())
+  workspaceId String
+  toAddress   String
+  subject     String
+  body        String
+  createdAt   DateTime  @default(now())
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, createdAt])
+}
+
+model Intake {
+  id           String       @id @default(cuid())
+  workspaceId  String
+  clientId     String
+  raw          String
+  parsed       Json
+  status       IntakeStatus @default(CONFIRM)
+  missingField String       @default("")
+  expiresAt    DateTime
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+  workspace    Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  client       Client       @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@index([clientId, status])
 }

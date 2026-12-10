@@ -23,18 +23,25 @@ export function useSession(): SessionView {
 }
 
 const NAV = [
-  { href: "/inbox", label: "Inbox", icon: Inbox },
-  { href: "/clients", label: "Clients", icon: Users },
-  { href: "/tally", label: "Tally", icon: Landmark },
-  { href: "/statements", label: "Statements", icon: ScrollText },
-  { href: "/registers", label: "Registers", icon: Table2 },
-  { href: "/settings", label: "Settings", icon: Settings },
+  { href: "/inbox", label: "Inbox", icon: Inbox, roles: ["SUPER_ADMIN", "ADMIN", "STAFF"] },
+  { href: "/clients", label: "Clients", icon: Users, roles: ["SUPER_ADMIN", "ADMIN", "STAFF"] },
+  { href: "/books", label: "Books", icon: Landmark, roles: ["SUPER_ADMIN", "ADMIN", "STAFF"] },
+  { href: "/parties", label: "Parties", icon: Users, roles: ["SUPER_ADMIN", "ADMIN", "STAFF"] },
+  { href: "/approvals", label: "Approvals", icon: ScrollText, roles: ["SUPER_ADMIN", "ADMIN"] },
+  { href: "/tally", label: "Tally", icon: Landmark, roles: ["SUPER_ADMIN", "ADMIN", "STAFF"] },
+  { href: "/statements", label: "Statements", icon: ScrollText, roles: ["SUPER_ADMIN", "ADMIN", "STAFF"] },
+  { href: "/registers", label: "Registers", icon: Table2, roles: ["SUPER_ADMIN", "ADMIN", "STAFF"] },
+  { href: "/whatsapp", label: "WhatsApp", icon: Settings, roles: ["SUPER_ADMIN"] },
+  { href: "/outbox", label: "Outbox", icon: ScrollText, roles: ["SUPER_ADMIN", "ADMIN"] },
+  { href: "/settings", label: "Settings", icon: Settings, roles: ["SUPER_ADMIN", "ADMIN"] },
+  { href: "/portal", label: "Portal", icon: Inbox, roles: ["CLIENT"] },
 ];
 
 export function Shell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
   const [session, setSession] = useState<SessionView | null>(null);
+  const visibleNav = NAV.filter((item) => !session || item.roles.includes(session.user.role));
 
   useEffect(() => {
     let cancelled = false;
@@ -42,6 +49,9 @@ export function Shell({ children }: { children: React.ReactNode }) {
       .then((next) => {
         if (!cancelled) {
           setSession(next);
+          if (next.user.role === "CLIENT" && !window.location.pathname.startsWith("/portal")) {
+            router.replace("/portal");
+          }
         }
       })
       .catch(() => {
@@ -83,7 +93,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
             </p>
           </div>
           <nav className="flex flex-1 flex-col gap-1 px-3">
-            {NAV.map((item) => {
+            {visibleNav.map((item) => {
               const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
               const Icon = item.icon;
               return (
@@ -138,7 +148,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           <div className="min-h-0 flex-1 pb-16 md:pb-0">{children}</div>
         </div>
         <nav className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-6 border-t bg-card md:hidden">
-          {NAV.map((item) => {
+          {visibleNav.map((item) => {
             const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
             const Icon = item.icon;
             return (

@@ -21,8 +21,8 @@ import { SERVICE_WINDOW_MS } from "@/lib/whatsapp/window";
 import type { ClientView, MessageView, Role, TemplateView } from "@/lib/types";
 import { clientScope, type Viewer } from "@/server/access";
 import { ChatError, isUniqueViolation } from "@/server/errors";
-import { UNREGISTERED_REPLY } from "@/lib/isolation";
 import { findForeignIdentifiers } from "@/lib/tally/mapping";
+import { handleClientText } from "@/server/desk-flow";
 import { recordWhatsappRegister } from "@/server/registers";
 import { recordWhatsappStatement } from "@/server/statements";
 
@@ -66,10 +66,14 @@ function authorRole(message: MessageWithAuthor, workspaceId: string): Role {
     return "STAFF";
   }
   switch (membership.role) {
+    case "SUPER_ADMIN":
+      return "SUPER_ADMIN";
     case "ADMIN":
       return "ADMIN";
     case "STAFF":
       return "STAFF";
+    case "CLIENT":
+      return "CLIENT";
     default: {
       const exhaustive: never = membership.role;
       return exhaustive;
@@ -189,17 +193,40 @@ function cleanPhone(input: string): string {
 
 export async function createClient(
   workspaceId: string,
-  input: { name: string; phone: string; gstin?: string; notes?: string },
+  input: { name: string; phone: string; gstin?: string; notes?: string; email?: string; decision?: "update" | "new" | "cancel" },
   viewer: Viewer,
 ): Promise<ClientView> {
+  if (input.decision === "cancel") {
+    throw new ChatError("Cancelled.", 400);
+  }
   const phone = cleanPhone(input.phone);
+  const gstin = cleanGstin(input.gstin);
+  const email = input.email?.trim().toLowerCase() ?? "";
+  const conflict = await prisma.client.findFirst({
+    where: {
+      workspaceId,
+      OR: [{ phone }, gstin ? { gstin } : undefined, email ? { email } : undefined].filter((item): item is { phone: string } | { gstin: string } | { email: string } => Boolean(item)),
+    },
+  });
+  if (conflict && input.decision !== "update" && input.decision !== "new") {
+    throw new ChatError(`Duplicate of ${conflict.name}. Choose update, new, or cancel.`, 409);
+  }
+  if (conflict && input.decision === "update") {
+    await prisma.client.update({ where: { id: conflict.id }, data: { name: input.name.trim(), phone, gstin, email, notes: input.notes?.trim() ?? conflict.notes } });
+    const view = (await listClients(workspaceId, viewer)).find((row) => row.id === conflict.id);
+    if (!view) {
+      throw new ChatError("Client was updated but could not be loaded.", 500);
+    }
+    return view;
+  }
   try {
     const client = await prisma.client.create({
       data: {
         workspaceId,
         name: input.name.trim(),
         phone,
-        gstin: cleanGstin(input.gstin),
+        gstin,
+        email,
         notes: input.notes?.trim() ?? "",
         assignments: viewer.role === "STAFF" ? { create: { workspaceId, userId: viewer.userId } } : undefined,
       },
@@ -227,7 +254,7 @@ export async function updateClient(
     notes?: string;
     tallyMode?: "AUTO" | "REVIEW";
     tallyConfidence?: number;
-    summaryLanguage?: "HINGLISH" | "ENGLISH";
+    summaryLanguage?: "HINGLISH" | "HINDI" | "ENGLISH";
   },
   viewer: Viewer,
 ): Promise<ClientView> {
@@ -495,22 +522,16 @@ async function touchClient(clientId: string, at: Date, unreadDelta: number, name
   });
 }
 
-async function replyUnregistered(workspaceId: string, phone: string, waMessageId: string): Promise<void> {
-  const existing = await prisma.unregisteredAttempt.findUnique({ where: { waMessageId } });
+async function holdUnapproved(workspaceId: string, phone: string, waMessageId: string, body: string): Promise<void> {
+  const existing = await prisma.heldMessage.findFirst({ where: { workspaceId, waMessageId } });
   if (existing) {
     return;
   }
-  let replyStatus = "SENT";
-  let replyError: string | null = null;
-  try {
-    await deliverText(phone, UNREGISTERED_REPLY);
-  } catch (error) {
-    replyStatus = "FAILED";
-    replyError = error instanceof WhatsAppApiError ? error.message : "The reply could not be sent.";
+  await prisma.heldMessage.create({ data: { workspaceId, phone, body, waMessageId } });
+  const approval = await prisma.phoneApproval.findUnique({ where: { workspaceId_phone: { workspaceId, phone } } });
+  if (!approval) {
+    await prisma.phoneApproval.create({ data: { workspaceId, phone, status: "PENDING" } });
   }
-  await prisma.unregisteredAttempt.create({
-    data: { workspaceId, phone, waMessageId, replyStatus, replyError },
-  });
 }
 
 export async function listUnregistered(workspaceId: string) {
@@ -554,7 +575,13 @@ export async function storeInbound(workspaceId: string, inbound: InboundMessage)
   });
   const profileName = inbound.profileName?.trim() || null;
   if (!client) {
-    await replyUnregistered(workspaceId, phone, inbound.waMessageId);
+    await holdUnapproved(workspaceId, phone, inbound.waMessageId, inbound.content.body);
+    return;
+  }
+  const approval = await prisma.phoneApproval.findUnique({ where: { workspaceId_phone: { workspaceId, phone } } });
+  const expired = Boolean(approval?.expiresAt && approval.expiresAt.getTime() < Date.now());
+  if (!approval || approval.status !== "APPROVED" || expired) {
+    await holdUnapproved(workspaceId, phone, inbound.waMessageId, inbound.content.body);
     return;
   }
   const rename =
@@ -592,6 +619,18 @@ export async function storeInbound(workspaceId: string, inbound: InboundMessage)
     throw error;
   }
   await touchClient(client.id, inbound.timestamp, 1, rename);
+  if (inbound.content.kind === "text") {
+    try {
+      await handleClientText(workspaceId, client.id, inbound.content.body);
+    } catch (error) {
+      console.error("Client text was stored but the desk reply failed");
+      if (error instanceof Error && error.message) {
+        await prisma.syncLog.create({
+          data: { workspaceId, clientId: client.id, status: "FAILED", message: "Desk reply failed" },
+        }).catch(() => undefined);
+      }
+    }
+  }
 }
 
 export async function applyStatus(workspaceId: string, update: StatusUpdate): Promise<void> {

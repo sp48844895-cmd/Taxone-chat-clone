@@ -25,7 +25,7 @@ Seeded firm **Sharma & Associates**. These passwords are in the repo on purpose 
 
 | Person | Role | Email | Password |
 | --- | --- | --- | --- |
-| Ananya Shah | Admin | ananya@sharma-associates.example | desk-admin |
+| Ananya Shah | Super admin | ananya@sharma-associates.example | desk-admin |
 | Rohan Iyer | Staff | rohan@sharma-associates.example | desk-staff |
 
 Create another firm from the register page if you want an empty workspace. New firms start with no clients and no templates.
@@ -198,6 +198,18 @@ Details: {{5}}
 ```
 
 `{{1}}` is the invoice number, `{{2}}` the date, `{{3}}` the party, `{{4}}` the total, and `{{5}}` the voucher type plus any new masters, skipped duplicates, and rows held for review. The thread still shows the full summary. A connector retry does not send a second message for the same voucher.
+
+## WhatsApp number
+
+The test number is +1 555-629-5695, phone number id `1544956465360407`, business account `1107839908959373`, app `1747464203148563`. Super admin opens WhatsApp settings to store the access token and app secret encrypted. Saved values override the environment. The webhook is `/webhooks/whatsapp`. Signature check runs only when an app secret is set. Mock mode stays available.
+
+Only admin-approved numbers get a reply. Everyone else is listed under Approvals with the message text and no automatic answer. Approve can send a 48-hour set-password email when the client has an email. Block or an expiry date stops both WhatsApp replies and the client portal.
+
+Approved clients can ask for sales, purchases, outstanding, bank, or GST for a period and receive a short summary plus Excel and PDF of their own rows. A pasted bill is parsed, missing fields are asked one at a time, and Haan/Nahi confirms before Tally unless that client turns confirmation off. An abandoned question stays in Books as details pending.
+
+Books lists mirrored vouchers with filters and CSV/Excel export. The voucher page retries or undoes. If the connector is offline the job stays queued and is retried up to three times when the connector polls again.
+
+Parties belong to one client. GSTIN, phone, and email are checked, and a duplicate asks to update, create a flagged copy, or cancel. The same choice applies when a super admin adds a client with a repeated phone, GSTIN, or email.
 
 ## Bank statements
 

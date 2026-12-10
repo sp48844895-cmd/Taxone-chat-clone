@@ -230,7 +230,22 @@ export async function pushRegister(
             amount: total,
             narration: [row.gstin ? `GSTIN ${row.gstin}` : "", row.hsn ? `HSN ${row.hsn}` : ""].filter(Boolean).join(". "),
             dedupeKey: row.dedupeKey || null,
+            source: "EXCEL",
+            gstin: row.gstin,
+            taxable: row.taxable,
+            cgst: row.cgst,
+            sgst: row.sgst,
+            igst: row.igst,
             status: "QUEUED",
+            lines: {
+              create: [{
+                description: row.hsn ? `HSN ${row.hsn}` : account,
+                hsn: row.hsn,
+                quantity: row.quantity,
+                amount: total,
+                gstRate: "",
+              }],
+            },
           },
         });
     drafts.push({
