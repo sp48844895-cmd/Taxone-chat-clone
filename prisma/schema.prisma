@@ -77,6 +77,9 @@ model Workspace {
   id            String                @id @default(cuid())
   name          String
   slug          String                @unique
+  /// WhatsApp number of the customer who owns this account. Null for the platform's own desk.
+  customerPhone String?               @unique
+  disabledAt    DateTime?
   createdAt     DateTime              @default(now())
   updatedAt     DateTime              @updatedAt
   members       Membership[]
@@ -583,6 +586,7 @@ model PhoneApproval {
   workspaceId String
   phone       String
   status      ApprovalStatus @default(PENDING)
+  profileName String         @default("")
   expiresAt   DateTime?
   clientId    String?
   createdAt   DateTime       @default(now())
@@ -598,11 +602,14 @@ model HeldMessage {
   workspaceId String
   phone       String
   body        String    @default("")
+  profileName String    @default("")
   waMessageId String?
+  replayedAt  DateTime?
   createdAt   DateTime  @default(now())
   workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
   @@index([workspaceId, createdAt])
+  @@index([phone, createdAt])
 }
 
 model Party {

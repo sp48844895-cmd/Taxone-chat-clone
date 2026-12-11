@@ -2,42 +2,50 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 
 import { fieldError } from "@/lib/validators";
-import { listApprovals, setApproval } from "@/server/approvals";
-import { handle, jsonError, requireAuth } from "@/server/http";
+import { blockNumber, createCustomer, listApprovalQueue, unblockNumber } from "@/server/customers";
+import { handle, jsonError, requireSuperAdmin } from "@/server/http";
 
-const schema = z.object({
-  phone: z.string().min(8),
-  status: z.enum(["APPROVED", "BLOCKED", "PENDING"]),
-  expiresAt: z.string().optional().nullable(),
-});
+const schema = z.discriminatedUnion("action", [
+  z.object({
+    action: z.literal("approve"),
+    phone: z.string().trim().min(8).max(24),
+    name: z.string().trim().max(120).optional().default(""),
+    email: z.string().trim().max(200).optional().default(""),
+  }),
+  z.object({ action: z.literal("block"), phone: z.string().trim().min(8).max(24) }),
+  z.object({ action: z.literal("unblock"), phone: z.string().trim().min(8).max(24) }),
+]);
 
 export async function GET() {
   return handle(async () => {
-    const auth = await requireAuth();
+    const auth = await requireSuperAdmin();
     if (!auth.ok) {
       return auth.response;
     }
-    if (auth.ctx.role !== "SUPER_ADMIN" && auth.ctx.role !== "ADMIN") {
-      return jsonError("Only an admin can review numbers.", 403);
-    }
-    return NextResponse.json(await listApprovals(auth.ctx.workspace.id));
+    return NextResponse.json(await listApprovalQueue());
   });
 }
 
 export async function POST(request: Request) {
   return handle(async () => {
-    const auth = await requireAuth();
+    const auth = await requireSuperAdmin();
     if (!auth.ok) {
       return auth.response;
-    }
-    if (auth.ctx.role !== "SUPER_ADMIN" && auth.ctx.role !== "ADMIN") {
-      return jsonError("Only an admin can review numbers.", 403);
     }
     const parsed = schema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) {
       return jsonError(fieldError(parsed.error), 400);
     }
-    await setApproval(auth.ctx.workspace.id, parsed.data.phone, parsed.data.status, parsed.data.expiresAt ?? null);
-    return NextResponse.json(await listApprovals(auth.ctx.workspace.id));
+    const body = parsed.data;
+    if (body.action === "approve") {
+      const created = await createCustomer({ phone: body.phone, name: body.name, email: body.email });
+      return NextResponse.json({ created, ...(await listApprovalQueue()) }, { headers: { "cache-control": "no-store" } });
+    }
+    if (body.action === "block") {
+      await blockNumber(body.phone);
+    } else {
+      await unblockNumber(body.phone);
+    }
+    return NextResponse.json(await listApprovalQueue());
   });
 }

@@ -37,6 +37,19 @@ export async function requireAdmin(): Promise<
   return auth;
 }
 
+export async function requireSuperAdmin(): Promise<
+  { ok: true; ctx: AuthContext } | { ok: false; response: NextResponse }
+> {
+  const auth = await requireAuth();
+  if (!auth.ok) {
+    return auth;
+  }
+  if (auth.ctx.role !== "SUPER_ADMIN") {
+    return { ok: false, response: jsonError("Only the Super Admin can do that.", 403) };
+  }
+  return auth;
+}
+
 export async function handle(action: () => Promise<NextResponse>): Promise<NextResponse> {
   try {
     return await action();

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { prisma } from "@/lib/db";
+import { normalizePhone } from "@/lib/phone";
 import { fieldError, loginSchema } from "@/lib/validators";
 import { openSession, toSessionView, verifyPassword } from "@/server/auth";
 import { handle, jsonError } from "@/server/http";
@@ -11,13 +12,33 @@ export async function POST(request: Request) {
     if (!parsed.success) {
       return jsonError(fieldError(parsed.error), 400);
     }
-    const user = await prisma.user.findUnique({
-      where: { email: parsed.data.email.toLowerCase() },
-      include: { memberships: { include: { workspace: true }, orderBy: { createdAt: "asc" }, take: 1 } },
-    });
+    const identifier = parsed.data.email.trim();
+    let email = identifier.toLowerCase();
+    if (!identifier.includes("@")) {
+      // Customers can sign in with the WhatsApp number linked to their account.
+      const phone = normalizePhone(identifier);
+      const customer = phone ? await prisma.workspace.findUnique({ where: { customerPhone: phone } }) : null;
+      const owner = customer
+        ? await prisma.membership.findFirst({
+            where: { workspaceId: customer.id, role: "ADMIN" },
+            orderBy: { createdAt: "asc" },
+            include: { user: { select: { email: true } } },
+          })
+        : null;
+      email = owner?.user.email ?? "";
+    }
+    const user = email
+      ? await prisma.user.findUnique({
+          where: { email },
+          include: { memberships: { include: { workspace: true }, orderBy: { createdAt: "asc" }, take: 1 } },
+        })
+      : null;
     const membership = user?.memberships[0];
     if (!user || !membership || !(await verifyPassword(parsed.data.password, user.passwordHash))) {
-      return jsonError("Email or password is wrong.", 401);
+      return jsonError("Email/number or password is wrong.", 401);
+    }
+    if (membership.workspace.disabledAt && membership.role !== "SUPER_ADMIN") {
+      return jsonError("This account is disabled. Please contact the admin.", 403);
     }
     if (membership.role === "CLIENT" && membership.clientId) {
       const client = await prisma.client.findUnique({ where: { id: membership.clientId } });

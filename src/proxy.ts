@@ -3,7 +3,7 @@ import type { NextRequest } from "next/server";
 
 import { SESSION_COOKIE } from "@/lib/session";
 
-const PROTECTED = ["/inbox", "/clients", "/settings", "/tally", "/statements", "/registers", "/whatsapp", "/books", "/approvals", "/parties", "/outbox", "/portal"];
+const PROTECTED = ["/inbox", "/clients", "/settings", "/tally", "/statements", "/registers", "/whatsapp", "/books", "/approvals", "/customers", "/parties", "/outbox", "/portal"];
 
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
@@ -31,5 +31,5 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/", "/inbox/:path*", "/clients/:path*", "/settings/:path*", "/tally/:path*", "/statements/:path*", "/registers/:path*", "/whatsapp/:path*", "/books/:path*", "/approvals/:path*", "/parties/:path*", "/outbox/:path*", "/portal/:path*", "/login", "/register", "/set-password", "/forgot"],
+  matcher: ["/", "/inbox/:path*", "/clients/:path*", "/settings/:path*", "/tally/:path*", "/statements/:path*", "/registers/:path*", "/whatsapp/:path*", "/books/:path*", "/approvals/:path*", "/customers/:path*", "/parties/:path*", "/outbox/:path*", "/portal/:path*", "/login", "/register", "/set-password", "/forgot"],
 };

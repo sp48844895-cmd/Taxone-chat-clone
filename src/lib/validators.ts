@@ -3,7 +3,8 @@ import { z } from "zod";
 import type { TemplateParam } from "@/lib/types";
 
 export const loginSchema = z.object({
-  email: z.string().trim().email().max(200),
+  /** An email, or a customer's WhatsApp number. */
+  email: z.string().trim().min(3).max(200),
   password: z.string().min(1).max(200),
 });
 

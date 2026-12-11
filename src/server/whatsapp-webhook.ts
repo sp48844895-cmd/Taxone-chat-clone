@@ -5,7 +5,11 @@ import { NextResponse } from "next/server";
 
 import { parseWebhook } from "@/lib/whatsapp/parse";
 import { verifyMetaSignature } from "@/lib/whatsapp/signature";
+import { normalizePhone } from "@/lib/phone";
+import { prisma } from "@/lib/db";
+import type { InboundMessage } from "@/lib/whatsapp/parse";
 import { applyStatus, resolveWhatsappWorkspace, storeInbound } from "@/server/chat";
+import { notifyDisabledCustomer } from "@/server/customers";
 import { ChatError } from "@/server/errors";
 import { jsonError } from "@/server/http";
 import { loadWhatsappRuntime } from "@/server/wa-runtime";
@@ -38,13 +42,12 @@ export async function receiveWhatsappWebhook(request: Request): Promise<Response
     return jsonError("Invalid JSON.", 400);
   }
   try {
-    const workspace = await resolveWhatsappWorkspace();
     const parsed = parseWebhook(payload);
     for (const message of parsed.messages) {
-      await storeInbound(workspace.id, message);
+      await routeInbound(message);
     }
     for (const status of parsed.statuses) {
-      await applyStatus(workspace.id, status);
+      await applyStatus(null, status);
     }
     return NextResponse.json({ ok: true, messages: parsed.messages.length, statuses: parsed.statuses.length });
   } catch (error) {
@@ -55,4 +58,26 @@ export async function receiveWhatsappWebhook(request: Request): Promise<Response
     console.error("WhatsApp webhook failed");
     return jsonError("Webhook could not be stored.", 500);
   }
+}
+
+/**
+ * A customer's number goes to that customer's own account. Everything else lands in the
+ * Super Admin's desk, where an unknown number is held for approval.
+ */
+export async function routeInbound(message: InboundMessage): Promise<void> {
+  const phone = normalizePhone(message.from);
+  if (!phone) {
+    return;
+  }
+  const customer = await prisma.workspace.findUnique({ where: { customerPhone: phone } });
+  if (customer) {
+    if (customer.disabledAt) {
+      await notifyDisabledCustomer(customer.id, phone);
+      return;
+    }
+    await storeInbound(customer.id, message);
+    return;
+  }
+  const home = await resolveWhatsappWorkspace();
+  await storeInbound(home.id, message);
 }

@@ -20,7 +20,13 @@ export default function PartiesPage() {
   const [decision, setDecision] = useState<"update" | "new" | "cancel" | "">("");
 
   function load(id: string) {
-    api<Payload>(`/api/parties${id ? `?clientId=${id}` : ""}`).then(setData).catch((caught: unknown) => {
+    api<Payload>(`/api/parties${id ? `?clientId=${id}` : ""}`).then((next) => {
+      setData(next);
+      // A customer account has one book, its own number, so open it straight away.
+      if (!id && next.clients.length === 1 && next.clients[0]) {
+        setClientId(next.clients[0].id);
+      }
+    }).catch((caught: unknown) => {
       toast.error(caught instanceof Error ? caught.message : "Could not load parties.");
     });
   }

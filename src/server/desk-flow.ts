@@ -9,23 +9,24 @@ import { confirmWord, parseAnswer, parseEntry } from "@/lib/desk/parse-entry";
 import { invoicePdf } from "@/lib/pdf/invoice";
 import { checkGstin } from "@/lib/identity";
 import { postingKey } from "@/lib/tally/posting";
-import { deliverDocument, deliverText } from "@/lib/whatsapp/send";
+import { deliverDocument } from "@/lib/whatsapp/send";
 import { resolveCompany, voucherTypeName } from "@/server/autopost";
+import { botReply, isCollectingReplies } from "@/server/bot-reply";
 
 const INTAKE_MS = 2 * 60 * 60 * 1000;
 
+type DeskClient = NonNullable<Awaited<ReturnType<typeof loadDeskClient>>>;
+
+async function loadDeskClient(workspaceId: string, clientId: string) {
+  return prisma.client.findFirst({ where: { id: clientId, workspaceId } });
+}
+
 export async function handleClientText(workspaceId: string, clientId: string, body: string): Promise<void> {
-  const client = await prisma.client.findFirst({ where: { id: clientId, workspaceId } });
+  const client = await loadDeskClient(workspaceId, clientId);
   if (!client) {
     return;
   }
-  await expireIntakes(workspaceId, clientId);
-  const intake = await prisma.intake.findFirst({
-    where: { clientId, status: { in: ["CONFIRM", "ASKING"] }, expiresAt: { gt: new Date() } },
-    orderBy: { createdAt: "desc" },
-  });
-  if (intake) {
-    await continueIntake(client, intake.id, readDraft(intake.parsed), intake.status, body);
+  if (await continueOpenIntake(client, body)) {
     return;
   }
   const ask = classifySelfService(body, new Date());
@@ -33,11 +34,48 @@ export async function handleClientText(workspaceId: string, clientId: string, bo
     await replySelfService(client, ask.kind, ask.from, ask.to);
     return;
   }
+  await startEntry(client, body);
+}
+
+/** Continues an unfinished entry, if there is one. Returns true when the text was used. */
+export async function continueOpenIntake(client: DeskClient, body: string): Promise<boolean> {
+  await expireIntakes(client.workspaceId, client.id);
+  const intake = await prisma.intake.findFirst({
+    where: { clientId: client.id, status: { in: ["CONFIRM", "ASKING"] }, expiresAt: { gt: new Date() } },
+    orderBy: { createdAt: "desc" },
+  });
+  if (!intake) {
+    return false;
+  }
+  await continueIntake(client, intake.id, readDraft(intake.parsed), intake.status, body);
+  return true;
+}
+
+export async function cancelOpenIntake(client: DeskClient): Promise<boolean> {
+  const result = await prisma.intake.updateMany({
+    where: { clientId: client.id, status: { in: ["CONFIRM", "ASKING"] } },
+    data: { status: "CANCELLED" },
+  });
+  return result.count > 0;
+}
+
+/** Starts a sales or purchase entry when the text carries an amount, party, or bill number. */
+export async function startEntry(client: DeskClient, body: string, options: { needAmount?: boolean } = {}): Promise<boolean> {
   const parsed = parseEntry(body);
-  if (!parsed.draft.amount && !parsed.draft.party && !parsed.draft.invoiceNo) {
-    return;
+  if (options.needAmount ? !parsed.draft.amount : !parsed.draft.amount && !parsed.draft.party && !parsed.draft.invoiceNo) {
+    return false;
   }
   await beginIntake(client, body, parsed.draft);
+  return true;
+}
+
+export async function sendSelfServiceReport(client: DeskClient, body: string): Promise<boolean> {
+  const ask = classifySelfService(body, new Date());
+  if (!ask) {
+    return false;
+  }
+  await replySelfService(client, ask.kind, ask.from, ask.to);
+  return true;
 }
 
 async function expireIntakes(workspaceId: string, clientId: string) {
@@ -96,7 +134,7 @@ async function beginIntake(
     },
   });
   if (conflict) {
-    await reply(client.phone, `Yeh GSTIN ${conflict.name} par pehle se hai. Update existing, Create new, ya Cancel?`);
+    await reply(client, `Yeh GSTIN ${conflict.name} par pehle se hai. Update existing, Create new, ya Cancel?`);
     await prisma.intake.update({ where: { id: intake.id }, data: { status: "CONFIRM", missingField: "duplicate" } });
     return;
   }
@@ -115,7 +153,7 @@ async function continueIntake(
   const word = confirmWord(body);
   if (conflictId && word === "cancel") {
     await prisma.intake.update({ where: { id: intakeId }, data: { status: "CANCELLED" } });
-    await reply(client.phone, "Theek hai, maine yeh entry cancel kar di.");
+    await reply(client, "Theek hai, maine yeh entry cancel kar di.");
     return;
   }
   if (conflictId && word === "update") {
@@ -132,7 +170,7 @@ async function continueIntake(
   if (status === "CONFIRM") {
     if (word === "no" || word === "cancel") {
       await prisma.intake.update({ where: { id: intakeId }, data: { status: "CANCELLED" } });
-      await reply(client.phone, "Theek hai, maine yeh entry cancel kar di.");
+      await reply(client, "Theek hai, maine yeh entry cancel kar di.");
       return;
     }
     if (word === "yes") {
@@ -144,14 +182,14 @@ async function continueIntake(
   if (field) {
     const value = parseAnswer(field, body);
     if (field === "gstin" && value && value !== "UNREGISTERED" && !checkGstin(value).ok) {
-      await reply(client.phone, checkGstin(value).ok ? "" : (checkGstin(value) as { reason: string }).reason);
+      await reply(client, checkGstin(value).ok ? "" : (checkGstin(value) as { reason: string }).reason);
       return;
     }
     const next = { ...draft, [field]: value } as IntakeDraft;
     if (field === "gstin" && value && value !== "UNREGISTERED") {
       const checked = checkGstin(value);
       if (!checked.ok) {
-        await reply(client.phone, checked.reason);
+        await reply(client, checked.reason);
         return;
       }
     }
@@ -170,7 +208,7 @@ async function advance(
       where: { id: intakeId },
       data: { parsed: draft, status: "ASKING", missingField: missing, expiresAt: new Date(Date.now() + INTAKE_MS) },
     });
-    await reply(client.phone, fieldQuestion(missing, client.summaryLanguage));
+    await reply(client, fieldQuestion(missing, client.summaryLanguage));
     return;
   }
   if (client.confirmPosts) {
@@ -178,7 +216,7 @@ async function advance(
       where: { id: intakeId },
       data: { parsed: draft, status: "CONFIRM", missingField: "", expiresAt: new Date(Date.now() + INTAKE_MS) },
     });
-    await reply(client.phone, `${preview(draft)}\nHaan bhejo to Tally me daalun, Nahi to cancel.`);
+    await reply(client, `${preview(draft)}\nHaan bhejo to Tally me daalun, Nahi to cancel.`);
     return;
   }
   await postIntake(client, intakeId, draft);
@@ -203,7 +241,7 @@ async function postIntake(
   const existing = await prisma.voucherDraft.findFirst({ where: { workspaceId: client.workspaceId, dedupeKey } });
   if (existing && (existing.status === "PUSHED" || existing.status === "QUEUED")) {
     await prisma.intake.update({ where: { id: intakeId }, data: { status: "POSTED", parsed: draft } });
-    await reply(client.phone, `Yeh bill pehle se Tally queue me hai: ${existing.voucherNumber}.`);
+    await reply(client, `Yeh bill pehle se Tally queue me hai: ${existing.voucherNumber}.`);
     return;
   }
   const voucher = existing
@@ -277,7 +315,7 @@ async function postIntake(
     data: { workspaceId: client.workspaceId, clientId: client.id, voucherId: voucher.id, status: "QUEUED", message: "Waiting for the Tally connector." },
   });
   await prisma.intake.update({ where: { id: intakeId }, data: { status: "POSTED", parsed: draft } });
-  await reply(client.phone, `Entry queue ho gayi. Invoice ${draft.invoiceNo}. PDF tab aayega jab Tally post kar dega.`);
+  await reply(client, `Entry queue ho gayi. Invoice ${draft.invoiceNo}. PDF tab aayega jab Tally post kar dega.`);
 }
 
 async function replySelfService(
@@ -301,7 +339,11 @@ async function replySelfService(
   const total = rows.reduce((sum, row) => sum + Number(row[kind === "bank" ? 2 : 4] || row[3] || 0), 0);
   const title = selfServiceTitle(kind, client.summaryLanguage);
   const text = `${title} ${from} se ${to}\nRows: ${rows.length}\nTotal: ₹${total.toFixed(2)}\nSirf aapke khud ke books. Excel aur PDF saath me hai.`;
-  await deliverText(client.phone, text);
+  if (isCollectingReplies()) {
+    await botReply(client, text);
+    return;
+  }
+  await botReply(client, text);
   const sheet = XLSX.utils.aoa_to_sheet([["Date", "Number", "Party", "Type", "Amount", "CGST", "SGST", "IGST"], ...rows]);
   const book = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(book, sheet, "Summary");
@@ -373,9 +415,6 @@ function stringOf(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
-async function reply(phone: string, body: string) {
-  if (!body.trim()) {
-    return;
-  }
-  await deliverText(phone, body);
+async function reply(client: { id: string; workspaceId: string; phone: string }, body: string) {
+  await botReply(client, body);
 }

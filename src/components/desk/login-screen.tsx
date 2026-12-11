@@ -112,10 +112,10 @@ function LoginForm() {
             }}
           >
             <div className="grid gap-1.5">
-              <Label htmlFor="email">Email</Label>
+              <Label htmlFor="email">Email or WhatsApp number</Label>
               <Input
                 id="email"
-                type="email"
+                type="text"
                 autoComplete="username"
                 value={email}
                 onChange={(event) => setEmail(event.target.value)}

@@ -1,6 +1,6 @@
 "use client";
 
-import { Inbox, Landmark, LogOut, ScrollText, Settings, Table2, Users } from "lucide-react";
+import { Building2, Inbox, Landmark, LogOut, ScrollText, Settings, Table2, Users } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { createContext, useContext, useEffect, useState } from "react";
@@ -27,7 +27,8 @@ const NAV = [
   { href: "/clients", label: "Clients", icon: Users, roles: ["SUPER_ADMIN", "ADMIN", "STAFF"] },
   { href: "/books", label: "Books", icon: Landmark, roles: ["SUPER_ADMIN", "ADMIN", "STAFF"] },
   { href: "/parties", label: "Parties", icon: Users, roles: ["SUPER_ADMIN", "ADMIN", "STAFF"] },
-  { href: "/approvals", label: "Approvals", icon: ScrollText, roles: ["SUPER_ADMIN", "ADMIN"] },
+  { href: "/customers", label: "Customers", icon: Building2, roles: ["SUPER_ADMIN"] },
+  { href: "/approvals", label: "Approvals", icon: ScrollText, roles: ["SUPER_ADMIN"] },
   { href: "/tally", label: "Tally", icon: Landmark, roles: ["SUPER_ADMIN", "ADMIN", "STAFF"] },
   { href: "/statements", label: "Statements", icon: ScrollText, roles: ["SUPER_ADMIN", "ADMIN", "STAFF"] },
   { href: "/registers", label: "Registers", icon: Table2, roles: ["SUPER_ADMIN", "ADMIN", "STAFF"] },

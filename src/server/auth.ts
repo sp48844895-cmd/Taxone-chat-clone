@@ -114,6 +114,9 @@ export async function getAuthContext(): Promise<AuthContext | null> {
   if (!membership) {
     return null;
   }
+  if (membership.workspace.disabledAt && membership.role !== "SUPER_ADMIN") {
+    return null;
+  }
   return {
     user: {
       id: session.user.id,

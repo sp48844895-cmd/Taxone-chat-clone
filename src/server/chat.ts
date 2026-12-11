@@ -23,6 +23,7 @@ import { clientScope, type Viewer } from "@/server/access";
 import { ChatError, isUniqueViolation } from "@/server/errors";
 import { findForeignIdentifiers } from "@/lib/tally/mapping";
 import { handleClientText } from "@/server/desk-flow";
+import { handleCustomerText } from "@/server/customer-flow";
 import { recordWhatsappRegister } from "@/server/registers";
 import { recordWhatsappStatement } from "@/server/statements";
 
@@ -522,15 +523,29 @@ async function touchClient(clientId: string, at: Date, unreadDelta: number, name
   });
 }
 
-async function holdUnapproved(workspaceId: string, phone: string, waMessageId: string, body: string): Promise<void> {
+async function holdUnapproved(
+  workspaceId: string,
+  phone: string,
+  waMessageId: string,
+  body: string,
+  profileName: string | null,
+): Promise<void> {
+  const blocked = await prisma.phoneApproval.findFirst({
+    where: { phone, status: "BLOCKED", workspace: { customerPhone: null } },
+  });
+  if (blocked) {
+    return;
+  }
   const existing = await prisma.heldMessage.findFirst({ where: { workspaceId, waMessageId } });
   if (existing) {
     return;
   }
-  await prisma.heldMessage.create({ data: { workspaceId, phone, body, waMessageId } });
+  await prisma.heldMessage.create({ data: { workspaceId, phone, body, waMessageId, profileName: profileName ?? "" } });
   const approval = await prisma.phoneApproval.findUnique({ where: { workspaceId_phone: { workspaceId, phone } } });
   if (!approval) {
-    await prisma.phoneApproval.create({ data: { workspaceId, phone, status: "PENDING" } });
+    await prisma.phoneApproval.create({ data: { workspaceId, phone, status: "PENDING", profileName: profileName ?? "" } });
+  } else if (profileName && approval.profileName !== profileName) {
+    await prisma.phoneApproval.update({ where: { id: approval.id }, data: { profileName } });
   }
 }
 
@@ -575,13 +590,13 @@ export async function storeInbound(workspaceId: string, inbound: InboundMessage)
   });
   const profileName = inbound.profileName?.trim() || null;
   if (!client) {
-    await holdUnapproved(workspaceId, phone, inbound.waMessageId, inbound.content.body);
+    await holdUnapproved(workspaceId, phone, inbound.waMessageId, inbound.content.body, profileName);
     return;
   }
   const approval = await prisma.phoneApproval.findUnique({ where: { workspaceId_phone: { workspaceId, phone } } });
   const expired = Boolean(approval?.expiresAt && approval.expiresAt.getTime() < Date.now());
   if (!approval || approval.status !== "APPROVED" || expired) {
-    await holdUnapproved(workspaceId, phone, inbound.waMessageId, inbound.content.body);
+    await holdUnapproved(workspaceId, phone, inbound.waMessageId, inbound.content.body, profileName);
     return;
   }
   const rename =
@@ -621,7 +636,12 @@ export async function storeInbound(workspaceId: string, inbound: InboundMessage)
   await touchClient(client.id, inbound.timestamp, 1, rename);
   if (inbound.content.kind === "text") {
     try {
-      await handleClientText(workspaceId, client.id, inbound.content.body);
+      const workspace = await prisma.workspace.findUnique({ where: { id: workspaceId }, select: { customerPhone: true } });
+      if (workspace?.customerPhone === phone) {
+        await handleCustomerText(workspaceId, client.id, inbound.content.body);
+      } else {
+        await handleClientText(workspaceId, client.id, inbound.content.body);
+      }
     } catch (error) {
       console.error("Client text was stored but the desk reply failed");
       if (error instanceof Error && error.message) {
@@ -633,10 +653,13 @@ export async function storeInbound(workspaceId: string, inbound: InboundMessage)
   }
 }
 
-export async function applyStatus(workspaceId: string, update: StatusUpdate): Promise<void> {
-  const current = await prisma.message.findUnique({
-    where: { workspaceId_waMessageId: { workspaceId, waMessageId: update.waMessageId } },
-  });
+export async function applyStatus(workspaceId: string | null, update: StatusUpdate): Promise<void> {
+  // Customer accounts each have their own workspace, so a status may belong to any of them.
+  const current = workspaceId
+    ? await prisma.message.findUnique({
+        where: { workspaceId_waMessageId: { workspaceId, waMessageId: update.waMessageId } },
+      })
+    : await prisma.message.findFirst({ where: { waMessageId: update.waMessageId, direction: MessageDirection.OUTBOUND } });
   if (!current || !shouldApplyStatus(current.status, update.status)) {
     return;
   }
@@ -720,7 +743,17 @@ export async function resolveWhatsappWorkspace() {
     }
     return workspace;
   }
+  // Unknown numbers wait in the Super Admin's own desk. Customer accounts are never the landing desk.
+  const owner = await prisma.membership.findFirst({
+    where: { role: "SUPER_ADMIN" },
+    orderBy: { createdAt: "asc" },
+    include: { workspace: true },
+  });
+  if (owner) {
+    return owner.workspace;
+  }
   const workspaces = await prisma.workspace.findMany({
+    where: { customerPhone: null },
     take: 2,
     orderBy: { createdAt: "asc" },
   });
