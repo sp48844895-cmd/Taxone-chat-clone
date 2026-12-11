@@ -21,6 +21,7 @@ import { matchParty, partyUpdates, pickParty, wantsOverwrite, type PartyRecord }
 import { formatPhone, normalizePhone } from "@/lib/phone";
 import { botReply } from "@/server/bot-reply";
 import { cancelOpenIntake, continueOpenIntake, postIntake, sendSelfServiceReport } from "@/server/desk-flow";
+import { answerBooksQuestion } from "@/server/books-question";
 
 type CustomerClient = NonNullable<Awaited<ReturnType<typeof loadClient>>>;
 
@@ -122,6 +123,11 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
       wantsOverwrite(body),
     );
     return;
+  }
+  if (!draft) {
+    if (await answerBooksQuestion(client, body)) {
+      return;
+    }
   }
   if (intent === "report") {
     await sendReport(client, body, extraction);

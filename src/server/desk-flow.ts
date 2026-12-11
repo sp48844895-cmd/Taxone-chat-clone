@@ -12,6 +12,7 @@ import { postingKey } from "@/lib/tally/posting";
 import { deliverDocument } from "@/lib/whatsapp/send";
 import { resolveCompany, voucherTypeName } from "@/server/autopost";
 import { botReply, isCollectingReplies } from "@/server/bot-reply";
+import { sendVoucherInvoice } from "@/server/books-question";
 
 const INTAKE_MS = 2 * 60 * 60 * 1000;
 
@@ -322,7 +323,8 @@ export async function postIntake(
     data: { workspaceId: client.workspaceId, clientId: client.id, voucherId: voucher.id, status: "QUEUED", message: "Waiting for the Tally connector." },
   });
   await prisma.intake.update({ where: { id: intakeId }, data: { status: "POSTED", parsed: draft } });
-  await reply(client, `Entry queue ho gayi. Invoice ${draft.invoiceNo}. PDF tab aayega jab Tally post kar dega.`);
+  await reply(client, `Entry save ho gayi. Invoice ${draft.invoiceNo}. Invoice PDF neeche hai.`);
+  await sendVoucherInvoice(client, voucher.id);
 }
 
 async function replySelfService(
