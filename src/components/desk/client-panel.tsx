@@ -30,7 +30,7 @@ export function ClientPanel({
   const [assigned, setAssigned] = useState(client.assignees.map((person) => person.id));
 
   useEffect(() => {
-    if (session.user.role !== "ADMIN") {
+    if (session.user.role !== "ADMIN" && session.user.role !== "SUPER_ADMIN") {
       return;
     }
     const timer = window.setTimeout(() => {
@@ -161,7 +161,7 @@ export function ClientPanel({
       </div>
       <div>
         <p className="text-xs tracking-wide text-muted-foreground uppercase">Assigned staff</p>
-        {session.user.role === "ADMIN" ? (
+        {session.user.role === "ADMIN" || session.user.role === "SUPER_ADMIN" ? (
           <form
             className="mt-2 grid gap-2"
             onSubmit={(event) => {

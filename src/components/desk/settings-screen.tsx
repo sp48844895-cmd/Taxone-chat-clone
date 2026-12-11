@@ -47,7 +47,7 @@ export function SettingsScreen() {
   }, []);
 
   useEffect(() => {
-    if (session.user.role !== "ADMIN") {
+    if (session.user.role !== "ADMIN" && session.user.role !== "SUPER_ADMIN") {
       return;
     }
     const timer = window.setTimeout(() => {
@@ -166,7 +166,7 @@ export function SettingsScreen() {
                 </li>
               ))}
             </ul>
-            {session.user.role === "ADMIN" ? (
+            {session.user.role === "ADMIN" || session.user.role === "SUPER_ADMIN" ? (
               <form onSubmit={(event) => void addStaff(event)} className="grid gap-3 sm:grid-cols-2">
                 <div className="grid gap-1.5 sm:col-span-2">
                   <Label htmlFor="staff-name">New staff member</Label>
@@ -183,7 +183,7 @@ export function SettingsScreen() {
             )}
           </CardContent>
         </Card>
-        {session.user.role === "ADMIN" ? (
+        {session.user.role === "ADMIN" || session.user.role === "SUPER_ADMIN" ? (
           <Card>
             <CardHeader>
               <CardTitle>Tally connector</CardTitle>

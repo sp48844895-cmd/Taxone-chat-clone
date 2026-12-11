@@ -301,7 +301,7 @@ export async function updateClient(
 }
 
 export async function deleteClient(workspaceId: string, clientId: string, viewer: Viewer): Promise<void> {
-  if (viewer.role !== "ADMIN") {
+  if (viewer.role !== "ADMIN" && viewer.role !== "SUPER_ADMIN") {
     throw new ChatError("Only an admin can remove a client.", 403);
   }
   const existing = await prisma.client.findFirst({ where: { id: clientId, workspaceId } });

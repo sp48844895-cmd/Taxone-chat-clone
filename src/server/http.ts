@@ -31,7 +31,7 @@ export async function requireAdmin(): Promise<
   if (!auth.ok) {
     return auth;
   }
-  if (auth.ctx.role !== "ADMIN") {
+  if (auth.ctx.role !== "ADMIN" && auth.ctx.role !== "SUPER_ADMIN") {
     return { ok: false, response: jsonError("Only an admin can do that.", 403) };
   }
   return auth;
