@@ -8,7 +8,7 @@
     "start": "next start --hostname 0.0.0.0 --port 4317",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test src/lib/pure.test.ts src/lib/tally/mapping.test.ts src/lib/tally/posting.test.ts src/lib/tally/summary.test.ts src/lib/phase.test.ts src/lib/desk/customer-commands.test.ts src/lib/desk/nlu.test.ts src/lib/desk/party-match.test.ts src/lib/desk/party-ledger.test.ts src/lib/bank/parse.test.ts src/lib/excel/extract.test.ts connector/tally.test.mjs",
+    "test": "node --import tsx --test src/lib/pure.test.ts src/lib/tally/mapping.test.ts src/lib/tally/posting.test.ts src/lib/tally/summary.test.ts src/lib/phase.test.ts src/lib/desk/customer-commands.test.ts src/lib/desk/nlu.test.ts src/lib/desk/party-match.test.ts src/lib/desk/party-ledger.test.ts src/lib/desk/doc-extract.test.ts src/lib/bank/parse.test.ts src/lib/excel/extract.test.ts connector/tally.test.mjs",
     "db:migrate": "prisma migrate dev",
     "db:seed": "ALLOW_DEMO_SEED=1 tsx prisma/seed.ts",
     "postinstall": "prisma generate"

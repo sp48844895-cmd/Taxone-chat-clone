@@ -47,8 +47,9 @@ export const templateMessageSchema = z.object({
 
 export const mockInboundSchema = z.object({
   clientId: z.string().min(1),
-  kind: z.enum(["text", "document"]),
+  kind: z.enum(["text", "document", "image"]),
   body: z.string().trim().max(4096).optional().default(""),
+  file: z.object({ name: z.string().max(120), mime: z.string().max(100), data: z.string().max(14_000_000) }).optional(),
 });
 
 export const staffSchema = z.object({

@@ -22,6 +22,7 @@ import { formatPhone, normalizePhone } from "@/lib/phone";
 import { botReply } from "@/server/bot-reply";
 import { cancelOpenIntake, continueOpenIntake, postIntake, sendSelfServiceReport } from "@/server/desk-flow";
 import { answerBooksQuestion } from "@/server/books-question";
+import { handleBatchText, isBatchIntake } from "@/server/media-flow";
 
 type CustomerClient = NonNullable<Awaited<ReturnType<typeof loadClient>>>;
 
@@ -71,6 +72,10 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
   }
   const intake = await openIntake(client.id);
   const draft = intake ? readEntryDraft(intake.parsed) : null;
+  if (intake && isBatchIntake(intake.parsed)) {
+    await handleBatchText(client, intake, body);
+    return;
+  }
   if (intake && !draft) {
     // An entry started before this change: let the old question flow finish it.
     if (/^\s*(cancel|ruko|stop)\s*$/i.test(body)) {
@@ -178,7 +183,7 @@ function hasEntryFields(extraction: Extraction): boolean {
 }
 
 /** Asks the next missing thing, finds the customer's existing party, or shows the summary and waits for haan. */
-async function ask(client: CustomerClient, intakeId: string, draft: EntryDraft) {
+async function ask(client: CustomerClient, intakeId: string, draft: EntryDraft, preface = "") {
   let question = nextQuestion(draft);
   const next: EntryDraft = { ...draft, asking: question?.field ?? "" };
   if (!question && next.party && next.partyFor !== partyLookupKey(next)) {
@@ -206,7 +211,21 @@ async function ask(client: CustomerClient, intakeId: string, draft: EntryDraft) 
     where: { id: intakeId },
     data: { parsed: next, status: question ? "ASKING" : "CONFIRM", missingField: question?.field ?? "", expiresAt: new Date(Date.now() + INTAKE_MS) },
   });
-  await botReply(client, question ? question.text : confirmationText(next, { ownGstin: client.gstin ?? "" }), false);
+  const text = question ? question.text : confirmationText(next, { ownGstin: client.gstin ?? "" });
+  await botReply(client, (preface ? preface + "\n\n" : "") + text, false);
+}
+
+/** Starts an entry that was read from a photo, PDF or sheet: asks what is missing, else shows the summary. */
+export async function startDraftEntry(workspaceId: string, clientId: string, draft: EntryDraft, preface: string): Promise<void> {
+  const client = await loadClient(workspaceId, clientId);
+  if (!client) {
+    return;
+  }
+  await prisma.intake.updateMany({ where: { clientId: client.id, status: { in: ["CONFIRM", "ASKING"] } }, data: { status: "CANCELLED" } });
+  const created = await prisma.intake.create({
+    data: { workspaceId: client.workspaceId, clientId: client.id, raw: draft.raw.slice(0, 500), parsed: draft, status: "ASKING", expiresAt: new Date(Date.now() + INTAKE_MS) },
+  });
+  await ask(client, created.id, draft, preface);
 }
 
 async function listParties(client: CustomerClient): Promise<PartyRecord[]> {

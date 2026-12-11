@@ -24,6 +24,9 @@ import { ChatError, isUniqueViolation } from "@/server/errors";
 import { findForeignIdentifiers } from "@/lib/tally/mapping";
 import { handleClientText } from "@/server/desk-flow";
 import { handleCustomerText } from "@/server/customer-flow";
+import { botReply } from "@/server/bot-reply";
+import { handleCustomerMedia, looksLikeStatement } from "@/server/media-flow";
+import { putMockMedia } from "@/lib/whatsapp/media";
 import { recordWhatsappRegister } from "@/server/registers";
 import { recordWhatsappStatement } from "@/server/statements";
 
@@ -602,6 +605,11 @@ export async function storeInbound(workspaceId: string, inbound: InboundMessage)
   const rename =
     profileName && isPlaceholderName(client.name, client.phone) ? profileName : undefined;
   const media = "media" in inbound.content ? inbound.content.media : null;
+  const ownerWorkspace = await prisma.workspace.findUnique({ where: { id: workspaceId }, select: { customerPhone: true } });
+  const customerAccount = ownerWorkspace?.customerPhone === phone;
+  const statementLike = looksLikeStatement(media?.filename ?? null);
+  // On a customer's own account a photo, PDF or sheet is a bill to read, not a register or bank statement.
+  const readAsEntry = customerAccount && !statementLike && (inbound.content.kind === "image" || inbound.content.kind === "document");
   try {
     const message = await prisma.message.create({
       data: {
@@ -619,7 +627,7 @@ export async function storeInbound(workspaceId: string, inbound: InboundMessage)
         createdAt: inbound.timestamp,
       },
     });
-    if (inbound.content.kind === "document") {
+    if (inbound.content.kind === "document" && !readAsEntry) {
       const filename = inbound.content.media.filename;
       if (filename && /\.(xlsx|xls|csv)$/i.test(filename) && !/statement|passbook/i.test(filename)) {
         await recordWhatsappRegister(workspaceId, client.id, message.id, filename);
@@ -634,6 +642,20 @@ export async function storeInbound(workspaceId: string, inbound: InboundMessage)
     throw error;
   }
   await touchClient(client.id, inbound.timestamp, 1, rename);
+  if (readAsEntry && media && (inbound.content.kind === "image" || inbound.content.kind === "document")) {
+    try {
+      await handleCustomerMedia(workspaceId, client.id, {
+        kind: inbound.content.kind,
+        id: media.id,
+        mime: media.mime,
+        filename: media.filename,
+        caption: [media.filename, "Image", "Document"].includes(inbound.content.body) ? "" : inbound.content.body,
+      });
+    } catch (error) {
+      console.error("Customer file was stored but reading it failed:", error instanceof Error ? error.message : "unknown");
+      await botReply(client, "File padhne me dikkat aayi. Thodi der baad dobara bhej dijiye, ya entry seedha likh dijiye.", false).catch(() => undefined);
+    }
+  }
   if (inbound.content.kind === "text") {
     try {
       const workspace = await prisma.workspace.findUnique({ where: { id: workspaceId }, select: { customerPhone: true } });
@@ -675,9 +697,10 @@ export async function applyStatus(workspaceId: string | null, update: StatusUpda
 export async function simulateInbound(
   workspaceId: string,
   clientId: string,
-  kind: "text" | "document",
+  kind: "text" | "document" | "image",
   body: string,
   viewer: Viewer,
+  file?: { name: string; mime: string; data: string },
 ): Promise<void> {
   if (whatsappMode() !== "mock") {
     throw new ChatError("Inbound simulation is only available when WHATSAPP_MODE=mock.", 403);
@@ -693,6 +716,19 @@ export async function simulateInbound(
       profileName: null,
       timestamp: new Date(),
       content: { kind: "text", body },
+    });
+    return;
+  }
+  if (file) {
+    const bytes = Buffer.from(file.data, "base64");
+    const id = `media.mock.${randomUUID()}`;
+    putMockMedia(id, { bytes, mime: file.mime });
+    await storeInbound(workspaceId, {
+      waMessageId: `wamid.mock.in.${randomUUID()}`,
+      from: client.phone,
+      profileName: null,
+      timestamp: new Date(),
+      content: kind === "image" ? { kind: "image", body: body || "Image", media: { id, mime: file.mime, filename: null, sha256: null } } : { kind: "document", body: body || file.name, media: { id, mime: file.mime, filename: file.name, sha256: null } },
     });
     return;
   }

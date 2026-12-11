@@ -232,7 +232,8 @@ export async function postIntake(
   intakeId: string,
   draft: IntakeDraft,
   exact?: { taxable: string; tax: string },
-) {
+  options: { quiet?: boolean } = {},
+): Promise<"saved" | "duplicate"> {
   const kind = draft.kind || "SALES";
   const rate = Number(draft.gstRate || "0");
   const total = Number(draft.amount || "0");
@@ -249,9 +250,11 @@ export async function postIntake(
   const dedupeKey = postingKey([draft.invoiceNo, draft.date, draft.party, draft.amount]);
   const existing = await prisma.voucherDraft.findFirst({ where: { workspaceId: client.workspaceId, dedupeKey } });
   if (existing && (existing.status === "PUSHED" || existing.status === "QUEUED")) {
-    await prisma.intake.update({ where: { id: intakeId }, data: { status: "POSTED", parsed: draft } });
-    await reply(client, `Yeh bill pehle se Tally queue me hai: ${existing.voucherNumber}.`);
-    return;
+    if (!options.quiet) {
+      await prisma.intake.update({ where: { id: intakeId }, data: { status: "POSTED", parsed: draft } });
+      await reply(client, `Yeh bill pehle se Tally queue me hai: ${existing.voucherNumber}.`);
+    }
+    return "duplicate";
   }
   const voucher = existing
     ? await prisma.voucherDraft.update({ where: { id: existing.id }, data: { status: "QUEUED", error: null, source: "PASTE" } })
@@ -323,9 +326,13 @@ export async function postIntake(
   await prisma.syncLog.create({
     data: { workspaceId: client.workspaceId, clientId: client.id, voucherId: voucher.id, status: "QUEUED", message: "Waiting for the Tally connector." },
   });
+  if (options.quiet) {
+    return "saved";
+  }
   await prisma.intake.update({ where: { id: intakeId }, data: { status: "POSTED", parsed: draft } });
   await reply(client, `Entry save ho gayi. Invoice ${draft.invoiceNo}. Invoice PDF neeche hai.`);
   await sendVoucherInvoice(client, voucher.id);
+  return "saved";
 }
 
 async function replySelfService(

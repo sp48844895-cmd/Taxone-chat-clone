@@ -21,6 +21,7 @@ export async function POST(request: Request) {
       parsed.data.kind,
       parsed.data.body,
       viewerFrom(auth.ctx),
+      parsed.data.file,
     );
     return NextResponse.json({ ok: true }, { status: 201 });
   });
