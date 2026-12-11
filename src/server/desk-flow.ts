@@ -44,7 +44,7 @@ export async function continueOpenIntake(client: DeskClient, body: string): Prom
     where: { clientId: client.id, status: { in: ["CONFIRM", "ASKING"] }, expiresAt: { gt: new Date() } },
     orderBy: { createdAt: "desc" },
   });
-  if (!intake) {
+  if (!intake || isV2Draft(intake.parsed)) {
     return false;
   }
   await continueIntake(client, intake.id, readDraft(intake.parsed), intake.status, body);
@@ -83,8 +83,11 @@ async function expireIntakes(workspaceId: string, clientId: string) {
     where: { clientId, status: { in: ["CONFIRM", "ASKING"] }, expiresAt: { lt: new Date() } },
   });
   for (const intake of stale) {
-    const draft = readDraft(intake.parsed);
     await prisma.intake.update({ where: { id: intake.id }, data: { status: "REVIEW" } });
+    if (isV2Draft(intake.parsed)) {
+      continue;
+    }
+    const draft = readDraft(intake.parsed);
     if (draft.party || draft.amount) {
       await prisma.voucherDraft.create({
         data: {
@@ -222,19 +225,23 @@ async function advance(
   await postIntake(client, intakeId, draft);
 }
 
-async function postIntake(
-  client: { id: string; workspaceId: string; phone: string; name: string },
+export async function postIntake(
+  client: { id: string; workspaceId: string; phone: string; name: string; gstin?: string | null },
   intakeId: string,
   draft: IntakeDraft,
+  exact?: { taxable: string; tax: string },
 ) {
   const kind = draft.kind || "SALES";
   const rate = Number(draft.gstRate || "0");
   const total = Number(draft.amount || "0");
-  const taxable = rate > 0 ? (total / (1 + rate / 100)).toFixed(2) : draft.amount;
-  const tax = (total - Number(taxable || "0")).toFixed(2);
-  const sameState = draft.gstin.length >= 2 && client.name.length > 0 && draft.gstin !== "UNREGISTERED";
+  const taxable = exact?.taxable ?? (rate > 0 ? (total / (1 + rate / 100)).toFixed(2) : draft.amount);
+  const tax = exact?.tax ?? (total - Number(taxable || "0")).toFixed(2);
+  // CGST + SGST inside one state, IGST across states. An unregistered party or an unknown state counts as local.
+  const partyState = /^\d{2}/.test(draft.gstin) ? draft.gstin.slice(0, 2) : "";
+  const ownState = /^\d{2}/.test(client.gstin ?? "") ? (client.gstin ?? "").slice(0, 2) : "";
+  const sameState = !partyState || !ownState || partyState === ownState;
   const cgst = sameState ? (Number(tax) / 2).toFixed(2) : "";
-  const sgst = sameState ? (Number(tax) / 2).toFixed(2) : "";
+  const sgst = sameState ? (Number(tax) - Number(cgst)).toFixed(2) : "";
   const igst = sameState ? "" : tax;
   const company = await resolveCompany(client.workspaceId, client);
   const dedupeKey = postingKey([draft.invoiceNo, draft.date, draft.party, draft.amount]);
@@ -402,6 +409,10 @@ function readDraft(value: unknown): IntakeDraft {
     kind: record.kind === "PURCHASE" ? "PURCHASE" : record.kind === "SALES" ? "SALES" : "",
     payment: stringOf(record.payment),
   };
+}
+
+function isV2Draft(value: unknown): boolean {
+  return Boolean(value && typeof value === "object" && (value as { v?: unknown }).v === 2);
 }
 
 function readConflict(value: unknown): string {

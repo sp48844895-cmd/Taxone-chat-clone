@@ -2,28 +2,13 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
 import { api } from "./api";
-
-const DEMO = [
-  {
-    name: "Ananya Shah",
-    role: "Admin",
-    email: "ananya@sharma-associates.example",
-    password: "desk-admin",
-  },
-  {
-    name: "Rohan Iyer",
-    role: "Staff",
-    email: "rohan@sharma-associates.example",
-    password: "desk-staff",
-  },
-];
 
 export function LoginScreen() {
   return (
@@ -33,34 +18,13 @@ export function LoginScreen() {
   );
 }
 
-function addressForPage(email: string, reveal: boolean): string {
-  if (reveal) {
-    return email;
-  }
-  const at = email.indexOf("@");
-  if (at < 0) {
-    return email;
-  }
-  return `${email.slice(0, at)} at ${email.slice(at + 1)}`;
-}
-
 function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [revealAddresses, setRevealAddresses] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      setEmail(DEMO[0]?.email ?? "");
-      setPassword(DEMO[0]?.password ?? "");
-      setRevealAddresses(true);
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, []);
 
   async function signIn(nextEmail: string, nextPassword: string) {
     setPending(true);
@@ -101,9 +65,7 @@ function LoginForm() {
         <div className="w-full max-w-sm">
           <p className="font-display text-4xl lg:hidden">Practiq</p>
           <h2 className="font-display text-3xl">Sign in</h2>
-          <p className="mt-2 text-sm text-muted-foreground">
-            Sharma & Associates is seeded locally. Those passwords are public demo credentials.
-          </p>
+          <p className="mt-2 text-sm text-muted-foreground">Use the login your admin gave you.</p>
           <form
             className="mt-6 grid gap-3"
             onSubmit={(event) => {
@@ -138,27 +100,6 @@ function LoginForm() {
               {pending ? "Signing in…" : "Open the desk"}
             </Button>
           </form>
-          <div className="mt-6 grid gap-2">
-            <p className="text-xs tracking-wide text-muted-foreground uppercase">Seeded accounts</p>
-            {DEMO.map((account) => (
-              <button
-                key={account.email}
-                type="button"
-                className="rounded-lg border bg-card px-3 py-2 text-left hover:bg-accent"
-                onClick={() => {
-                  setEmail(account.email);
-                  setPassword(account.password);
-                  void signIn(account.email, account.password);
-                }}
-                disabled={pending}
-              >
-                <span className="block text-sm font-medium">{account.name}</span>
-                <span className="block text-xs text-muted-foreground">
-                  {account.role} · {addressForPage(account.email, revealAddresses)}
-                </span>
-              </button>
-            ))}
-          </div>
           <p className="mt-6 text-sm text-muted-foreground">
             New firm? <Link href="/register" className="text-primary underline-offset-4 hover:underline">Create a workspace</Link>
           </p>

@@ -242,6 +242,11 @@ async function ensureDemoAccess(workspaceId: string) {
 }
 
 async function main() {
+  // Demo data with public passwords. Never on a live server.
+  if (process.env.NODE_ENV === "production" || process.env.ALLOW_DEMO_SEED !== "1") {
+    console.log("Seed skipped: demo data only loads locally with ALLOW_DEMO_SEED=1.");
+    return;
+  }
   const existing = await prisma.workspace.findUnique({ where: { slug: WORKSPACE_SLUG } });
   if (existing) {
     await ensureDemoAccess(existing.id);

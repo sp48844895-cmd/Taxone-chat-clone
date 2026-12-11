@@ -38,6 +38,8 @@ export const HELP_TEXT = [
   "• Naya client/party: client add Ramesh Traders 9876543210 GSTIN 22AAAAA0000A1Z5",
   "• Report: sales report, purchase report nov",
   "",
+  "Apni bhasha me seedha bhi likh sakte ho, jaise: Ayush Enterprises se 1 lac aaya +18% GST kal",
+  "",
   "Kuch detail chhoot gayi to main puch lunga. Chalti entry rokni ho to cancel likho.",
 ].join("\n");
 

@@ -95,7 +95,7 @@ Keep the UI and the API in this one Next.js app. Splitting them means the sessio
 - `DATABASE_URL`: the pooler URI (port 6543) with `?pgbouncer=true&connection_limit=1`.
 - `DIRECT_URL`: the direct URI (port 5432). Prisma uses it for migrations. Locally, set both to the same URL.
 - Push this repo to GitHub and import it on Vercel’s hobby plan. Set every variable from `.env.example`. `SESSION_SECRET` should be a long random string. `WHATSAPP_MODE=mock` until the webhook is verified.
-- Run `npx prisma migrate deploy` once against `DIRECT_URL` (Vercel does not run migrations for you). Skip `db:seed` on a public URL, or change the seed passwords first.
+- Run `npx prisma migrate deploy` once against `DIRECT_URL` (Vercel does not run migrations for you). Never run `db:seed` against a live database: it only loads demo data with `ALLOW_DEMO_SEED=1` and refuses when `NODE_ENV=production`.
 - Callback URL: `https://<your-app>.vercel.app/api/webhooks/whatsapp`.
 
 **One small VPS, if you would rather not use Vercel.**

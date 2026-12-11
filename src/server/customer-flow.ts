@@ -1,107 +1,304 @@
 import "server-only";
 
 import { prisma } from "@/lib/db";
+import { HELP_TEXT, type LedgerEntry, type PartyDetails } from "@/lib/desk/customer-commands";
+import { emptyDraft, type IntakeDraft } from "@/lib/desk/fields";
 import {
-  classifyCustomerText,
-  HELP_TEXT,
-  UNCLEAR_TEXT,
-  type LedgerEntry,
-  type PartyDetails,
-} from "@/lib/desk/customer-commands";
-import { formatPhone } from "@/lib/phone";
+  applyExtraction,
+  confirmationText,
+  defaultMode,
+  emptyEntryDraft,
+  nextQuestion,
+  partyChoiceText,
+  partyLookupKey,
+  readEntryDraft,
+  totals,
+  type EntryDraft,
+  type Extraction,
+} from "@/lib/desk/nlu";
+import { understandMessage } from "@/lib/desk/nlu-ai";
+import { matchParty, partyUpdates, pickParty, wantsOverwrite, type PartyRecord } from "@/lib/desk/party-match";
+import { formatPhone, normalizePhone } from "@/lib/phone";
 import { botReply } from "@/server/bot-reply";
-import { cancelOpenIntake, continueOpenIntake, sendSelfServiceReport, startEntry } from "@/server/desk-flow";
+import { cancelOpenIntake, continueOpenIntake, postIntake, sendSelfServiceReport } from "@/server/desk-flow";
 
 type CustomerClient = NonNullable<Awaited<ReturnType<typeof loadClient>>>;
+
+const INTAKE_MS = 2 * 60 * 60 * 1000;
+const ENTRY_INTENTS = new Set(["sale", "purchase", "payment", "receipt", "clarify_reply"]);
+
+const UNSURE_TEXT = [
+  "Maaf kijiye, ye samajh nahi aaya, kuch save nahi kiya.",
+  "Seedha likh sakte ho, jaise: Ayush Enterprises se 1 lac aaya +18% GST kal",
+  "ya: sale to Ramesh Traders rs 11800 18% cash. Saare tarike: help",
+].join("\n");
 
 async function loadClient(workspaceId: string, clientId: string) {
   return prisma.client.findFirst({ where: { id: clientId, workspaceId } });
 }
 
+async function openIntake(clientId: string) {
+  return prisma.intake.findFirst({
+    where: { clientId, status: { in: ["CONFIRM", "ASKING"] }, expiresAt: { gt: new Date() } },
+    orderBy: { createdAt: "desc" },
+  });
+}
+
+async function recentHistory(client: CustomerClient) {
+  const rows = await prisma.message.findMany({
+    where: { clientId: client.id, type: "TEXT" },
+    orderBy: { createdAt: "desc" },
+    take: 7,
+    select: { direction: true, body: true },
+  });
+  // The newest row is the message being handled; the model gets it separately.
+  return rows
+    .slice(1)
+    .reverse()
+    .map((row) => ({ from: row.direction === "INBOUND" ? ("customer" as const) : ("bot" as const), text: row.body }));
+}
+
 /**
- * Text from a customer on their own account: they are entering their own books.
- * Order: help and cancel, an open entry, party and ledger commands, sales or purchase
- * entries, reports, greetings, and a clarifying question for anything else.
+ * Text from a customer on their own account. The message and the pending entry go to the
+ * extractor (AI when AI_MODE=live and a key is set, rules otherwise). Entries always end in a
+ * summary and are saved only on "haan".
  */
 export async function handleCustomerText(workspaceId: string, clientId: string, body: string): Promise<void> {
   const client = await loadClient(workspaceId, clientId);
   if (!client) {
     return;
   }
-  const intent = classifyCustomerText(body);
-  if (intent.kind === "help") {
+  const intake = await openIntake(client.id);
+  const draft = intake ? readEntryDraft(intake.parsed) : null;
+  if (intake && !draft) {
+    // An entry started before this change: let the old question flow finish it.
+    if (/^\s*(cancel|ruko|stop)\s*$/i.test(body)) {
+      await cancelOpenIntake(client);
+      await botReply(client, "Theek hai, chalti entry cancel kar di.", true);
+      return;
+    }
+    if (await continueOpenIntake(client, body)) {
+      return;
+    }
+  }
+  if (intake && draft?.asking === "partyChoice") {
+    const picked = pickParty(body, draft.partyChoices);
+    if (picked) {
+      const chosen = draft.partyChoices.find((choice) => choice.id === picked);
+      const next: EntryDraft = chosen
+        ? { ...draft, partyId: chosen.id, party: chosen.name, partyStatus: "existing", partyChoices: [] }
+        : { ...draft, partyId: "", partyStatus: "new", partyChoices: [] };
+      next.partyFor = partyLookupKey(next);
+      await ask(client, intake.id, next);
+      return;
+    }
+  }
+  const now = new Date();
+  const understood = await understandMessage(body, { draft, history: await recentHistory(client), now });
+  if (understood.error) {
+    console.warn("[nlu] fell back to rules:", understood.error);
+  }
+  const extraction = understood.extraction;
+  const intent = extraction.intent;
+
+  if (intent === "help") {
     await botReply(client, HELP_TEXT, false);
     return;
   }
-  if (intent.kind === "cancel") {
+  if (intent === "cancel") {
     const cancelled = await cancelOpenIntake(client);
-    await botReply(client, cancelled ? "Theek hai, chalti entry cancel kar di." : "Abhi koi entry chal nahi rahi thi.", cancelled);
+    await botReply(client, cancelled ? "Theek hai, chalti entry cancel kar di. Kuch save nahi hua." : "Abhi koi entry chal nahi rahi thi.", cancelled);
     return;
   }
-  const command = intent.kind === "party" || (intent.kind === "ledger" && Boolean(intent.entry.amount && intent.entry.party));
-  if (!command && intent.kind !== "greeting" && (await continueOpenIntake(client, body))) {
+  if (intent === "add_client") {
+    await saveParty(
+      client,
+      {
+        name: extraction.party ?? "",
+        gstin: (extraction.gstin ?? "").toUpperCase(),
+        phone: normalizePhone(extraction.phone ?? "") ?? "",
+        email: extraction.email ?? "",
+      },
+      wantsOverwrite(body),
+    );
     return;
   }
-  if (intent.kind === "party") {
-    await saveParty(client, intent.party);
+  if (intent === "report") {
+    await sendReport(client, body, extraction);
     return;
   }
-  if (intent.kind === "ledger") {
-    await saveLedger(client, intent.entry, body);
+  if (draft && intake) {
+    if (intent === "confirm") {
+      if (intake.status === "CONFIRM" && !nextQuestion(draft)) {
+        await saveEntry(client, intake.id, draft);
+        return;
+      }
+      await ask(client, intake.id, draft);
+      return;
+    }
+    if (intent === "deny") {
+      await botReply(client, "Theek hai, save nahi kiya. Kya badalna hai likh dijiye (jaise: amount 1 lac, date 10-12-2026, purchase hai), ya cancel likhiye.", false);
+      return;
+    }
+    if (ENTRY_INTENTS.has(intent) || hasEntryFields(extraction)) {
+      await ask(client, intake.id, applyExtraction(draft, extraction, now));
+      return;
+    }
+    if (intent === "greeting") {
+      await ask(client, intake.id, draft);
+      return;
+    }
+    const question = nextQuestion(draft);
+    await botReply(client, "Samjha nahi. " + (question ? question.text : confirmationText(draft, { ownGstin: client.gstin ?? "" })) + "\n(Entry chhodni ho to cancel likhiye.)", false);
     return;
   }
-  if (/(report|summary|hisab|hisaab|statement|total|kitna|kitni)/i.test(body) && (await sendSelfServiceReport(client, body))) {
+  if (intent === "greeting" || intent === "confirm") {
+    await botReply(client, "Namaste " + client.name + "! Entry seedhe likh dijiye, jaise: Ayush Enterprises se 1 lac aaya +18% GST. Examples ke liye help.", false);
     return;
   }
-  if (intent.kind === "greeting") {
-    await botReply(client, "Namaste " + client.name + "! Entry bhejiye, ya examples ke liye help likhiye.", false);
+  if ((ENTRY_INTENTS.has(intent) && intent !== "clarify_reply") || (hasEntryFields(extraction) && extraction.amount)) {
+    const next = applyExtraction(emptyEntryDraft(body.slice(0, 500)), extraction, now);
+    const created = await prisma.intake.create({
+      data: { workspaceId: client.workspaceId, clientId: client.id, raw: body, parsed: next, status: "ASKING", expiresAt: new Date(Date.now() + INTAKE_MS) },
+    });
+    await ask(client, created.id, next);
     return;
   }
-  if (await startEntry(client, body, { needAmount: true })) {
+  await botReply(client, UNSURE_TEXT, false);
+}
+
+function hasEntryFields(extraction: Extraction): boolean {
+  return Boolean(extraction.amount || extraction.party || extraction.gst_rate != null || extraction.amount_includes_gst != null || extraction.date || extraction.payment_mode || extraction.invoice_no);
+}
+
+/** Asks the next missing thing, finds the customer's existing party, or shows the summary and waits for haan. */
+async function ask(client: CustomerClient, intakeId: string, draft: EntryDraft) {
+  let question = nextQuestion(draft);
+  const next: EntryDraft = { ...draft, asking: question?.field ?? "" };
+  if (!question && next.party && next.partyFor !== partyLookupKey(next)) {
+    const found = matchParty(await listParties(client), { name: next.party, gstin: next.gstin, phone: next.phone });
+    next.partyFor = partyLookupKey(next);
+    next.partyChoices = [];
+    if (found.kind === "existing") {
+      next.partyId = found.party.id;
+      next.partyStatus = "existing";
+      next.party = found.party.name;
+      next.gstin = next.gstin || found.party.gstin;
+      next.partyFor = partyLookupKey(next);
+    } else if (found.kind === "choose") {
+      next.partyId = "";
+      next.partyStatus = "";
+      next.partyChoices = found.parties.map((party) => ({ id: party.id, name: party.name }));
+      next.asking = "partyChoice";
+      question = { field: "partyChoice", text: partyChoiceText(next) };
+    } else {
+      next.partyId = "";
+      next.partyStatus = "new";
+    }
+  }
+  await prisma.intake.update({
+    where: { id: intakeId },
+    data: { parsed: next, status: question ? "ASKING" : "CONFIRM", missingField: question?.field ?? "", expiresAt: new Date(Date.now() + INTAKE_MS) },
+  });
+  await botReply(client, question ? question.text : confirmationText(next, { ownGstin: client.gstin ?? "" }), false);
+}
+
+async function listParties(client: CustomerClient): Promise<PartyRecord[]> {
+  return prisma.party.findMany({
+    where: { clientId: client.id },
+    select: { id: true, name: true, gstin: true, phone: true, email: true },
+    orderBy: { createdAt: "asc" },
+  });
+}
+
+/** The party the entry belongs to: the matched one (filling in missing details) or a new one. Returns its name. */
+async function ensureParty(client: CustomerClient, draft: EntryDraft): Promise<string> {
+  const parties = await listParties(client);
+  const chosen = draft.partyId ? parties.find((party) => party.id === draft.partyId) : undefined;
+  const found = chosen ? { kind: "existing" as const, party: chosen } : matchParty(parties, { name: draft.party, gstin: draft.gstin, phone: draft.phone });
+  const gstin = draft.gstin === "UNREGISTERED" ? "" : draft.gstin;
+  if (found.kind === "existing") {
+    const updates = partyUpdates(found.party, { gstin, phone: draft.phone });
+    if (Object.keys(updates).length) {
+      await prisma.party.update({ where: { id: found.party.id }, data: updates });
+    }
+    return found.party.name;
+  }
+  await prisma.party.create({
+    data: { workspaceId: client.workspaceId, clientId: client.id, name: draft.party, gstin, phone: draft.phone, state: gstin ? gstin.slice(0, 2) : "" },
+  });
+  return draft.party;
+}
+
+async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryDraft) {
+  const mode = draft.mode || defaultMode(draft.kind);
+  const party = await ensureParty(client, draft);
+  if (draft.kind === "payment" || draft.kind === "receipt") {
+    await prisma.intake.update({ where: { id: intakeId }, data: { status: "POSTED" } });
+    await saveLedger(
+      client,
+      { kind: draft.kind === "payment" ? "PAYMENT" : "RECEIPT", party, amount: totals(draft).total.toFixed(2), mode: mode === "Credit" ? "" : mode, date: draft.date },
+      draft.raw || "WhatsApp entry",
+    );
     return;
   }
+  const kind = draft.kind === "purchase" ? "PURCHASE" : "SALES";
+  const t = totals(draft);
+  const count = await prisma.voucherDraft.count({ where: { clientId: client.id, kind } });
+  const legacy: IntakeDraft = {
+    ...emptyDraft(),
+    party,
+    gstin: draft.gstin || "UNREGISTERED",
+    partyKnown: true,
+    date: draft.date,
+    amount: t.total.toFixed(2),
+    gstRate: String(draft.gstRate ?? 0),
+    invoiceNo: draft.invoiceNo || (kind === "PURCHASE" ? "PUR-" : "SAL-") + String(count + 1).padStart(4, "0"),
+    kind,
+    payment: mode,
+  };
+  await postIntake(client, intakeId, legacy, { taxable: t.taxable.toFixed(2), tax: t.gst.toFixed(2) });
+}
+
+async function sendReport(client: CustomerClient, body: string, extraction: Extraction) {
   if (await sendSelfServiceReport(client, body)) {
     return;
   }
-  await botReply(client, UNCLEAR_TEXT, false);
+  if (extraction.report_kind && (await sendSelfServiceReport(client, extraction.report_kind + " " + body))) {
+    return;
+  }
+  await botReply(client, "Kaunsi report chahiye? sales, purchase, outstanding, bank ya gst (jaise: sales report nov)", false);
 }
 
-async function saveParty(client: CustomerClient, details: PartyDetails) {
+/** "client add ...": adds a party, or fills in details on the matching existing one. */
+async function saveParty(client: CustomerClient, details: PartyDetails, overwrite = false) {
   if (!details.name || details.name.length < 2) {
     await botReply(client, "Client/party ka naam bhi likhiye, jaise: client add Ramesh Traders 9876543210 GSTIN 22AAAAA0000A1Z5", false);
     return;
   }
-  const existing = await prisma.party.findFirst({
-    where: { clientId: client.id, name: { equals: details.name, mode: "insensitive" } },
-  });
   const lines = [
     details.gstin ? "GSTIN: " + details.gstin : "",
     details.phone ? "Phone: " + formatPhone(details.phone) : "",
     details.email ? "Email: " + details.email : "",
   ].filter(Boolean);
-  if (existing) {
-    await prisma.party.update({
-      where: { id: existing.id },
-      data: {
-        gstin: details.gstin || existing.gstin,
-        phone: details.phone || existing.phone,
-        email: details.email || existing.email,
-        state: details.gstin ? details.gstin.slice(0, 2) : existing.state,
-      },
-    });
-    await botReply(client, ["✅ " + existing.name + " pehle se list me hai, details update kar di.", ...lines].join("\n"));
+  const found = matchParty(await listParties(client), { name: details.name, gstin: details.gstin, phone: details.phone });
+  if (found.kind === "choose") {
+    await botReply(client, ["Is naam se milte-julte party pehle se hain:", ...found.parties.map((party, index) => index + 1 + ". " + party.name), "Poora sahi naam ya GSTIN ke saath dobara bhejiye."].join("\n"), false);
     return;
   }
-  const duplicate = details.gstin || details.phone
-    ? await prisma.party.findFirst({
-        where: {
-          clientId: client.id,
-          OR: [details.gstin ? { gstin: details.gstin } : null, details.phone ? { phone: details.phone } : null].filter(
-            (item): item is { gstin: string } | { phone: string } => item !== null,
-          ),
-        },
-      })
-    : null;
+  if (found.kind === "existing") {
+    const updates = partyUpdates(found.party, details, overwrite);
+    if (Object.keys(updates).length) {
+      await prisma.party.update({ where: { id: found.party.id }, data: updates });
+    }
+    const kept = !overwrite && (["gstin", "phone", "email"] as const).some((field) => details[field] && found.party[field] && found.party[field] !== details[field]);
+    await botReply(
+      client,
+      ["✅ " + found.party.name + " pehle se list me hai (existing party). " + (Object.keys(updates).length ? "Nayi details jod di." : "Koi nayi detail nahi thi."), ...lines].join("\n") +
+        (kept ? "\nPurani details nahi badli. Badalni ho to 'update' likh ke bhejiye." : ""),
+    );
+    return;
+  }
   await prisma.party.create({
     data: {
       workspaceId: client.workspaceId,
@@ -111,12 +308,9 @@ async function saveParty(client: CustomerClient, details: PartyDetails) {
       phone: details.phone,
       email: details.email,
       state: details.gstin ? details.gstin.slice(0, 2) : "",
-      possibleDuplicate: Boolean(duplicate),
-      duplicateOfId: duplicate?.id ?? null,
     },
   });
-  const note = duplicate ? "\nDhyan dein: yahi GSTIN/phone " + duplicate.name + " par bhi hai." : "";
-  await botReply(client, ["✅ Naya client save ho gaya: " + details.name, ...lines].join("\n") + note);
+  await botReply(client, ["✅ Naya client save ho gaya (new party): " + details.name, ...lines].join("\n"));
 }
 
 async function saveLedger(client: CustomerClient, entry: LedgerEntry, raw: string) {
