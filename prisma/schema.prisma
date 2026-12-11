@@ -79,6 +79,10 @@ model Workspace {
   slug          String                @unique
   /// WhatsApp number of the customer who owns this account. Null for the platform's own desk.
   customerPhone String?               @unique
+  bankName      String                @default("")
+  bankAccount   String                @default("")
+  bankIfsc      String                @default("")
+  upiId         String                @default("")
   disabledAt    DateTime?
   createdAt     DateTime              @default(now())
   updatedAt     DateTime              @updatedAt
@@ -519,6 +523,8 @@ model VoucherDraft {
   cgst           String         @default("")
   sgst           String         @default("")
   igst           String         @default("")
+  dueDate        String         @default("")
+  shipTo         String         @default("")
   status         VoucherStatus @default(DRAFT)
   tallyVoucherId String?
   error          String?

@@ -79,7 +79,7 @@ test("the voucher PDF carries the firm, invoice, party, taxes, and total", () =>
   assert.match(text, /INV-102/);
   assert.match(text, /Mehta Traders/);
   assert.match(text, /27AABCM1234R1ZV/);
-  assert.match(text, /11800.00/);
+  assert.match(text, /11,800.00/);
   assert.match(text, /Sharma & Associates/);
 });
 

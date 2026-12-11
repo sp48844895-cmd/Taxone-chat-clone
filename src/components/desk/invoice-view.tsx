@@ -34,6 +34,7 @@ export function InvoiceView({ invoice }: { invoice: InvoiceModel }) {
             <dl className="grid grid-cols-[auto_auto] gap-x-4 gap-y-1 text-[12px]">
               <dt className="text-[#404941]">Invoice No.</dt><dd className="text-right font-mono font-medium">{invoice.number}</dd>
               <dt className="text-[#404941]">Invoice Date</dt><dd className="text-right font-mono">{displayInvoiceDate(invoice.date)}</dd>
+              {invoice.dueDate ? <><dt className="text-[#404941]">Due Date</dt><dd className="text-right font-mono">{displayInvoiceDate(invoice.dueDate)}</dd></> : null}
               {invoice.placeOfSupply ? <><dt className="text-[#404941]">Place of Supply</dt><dd className="text-right font-bold">{invoice.placeOfSupply}</dd></> : null}
             </dl>
             {invoice.statusLabel ? <span className="rounded-full bg-[#DCFCE7] px-2.5 py-0.5 text-[11px] font-bold text-[#14532D]">{invoice.statusLabel}</span> : null}
@@ -48,6 +49,12 @@ export function InvoiceView({ invoice }: { invoice: InvoiceModel }) {
             <p className="font-mono text-[11px]">{invoice.buyer.gstin ? "GSTIN: " + invoice.buyer.gstin + (invoice.buyer.stateCode ? " | State Code: " + invoice.buyer.stateCode : "") : "GSTIN: Unregistered"}</p>
             {buyerContact ? <p>{buyerContact}</p> : null}
           </div>
+          {invoice.shipTo ? (
+            <div className="rounded-lg border border-[#C0C9BE] bg-[#F8FAF4] p-4 text-[12px] leading-5 text-[#404941]">
+              <p className="text-[11px] font-bold tracking-[0.3px] uppercase">Ship To</p>
+              <p className="mt-1 whitespace-pre-line text-[13px] text-[#191C19]">{invoice.shipTo}</p>
+            </div>
+          ) : null}
         </section>
 
         <div className="overflow-x-auto rounded-lg border border-[#C0C9BE]">
@@ -93,6 +100,25 @@ export function InvoiceView({ invoice }: { invoice: InvoiceModel }) {
               <p className="text-[11px] font-bold tracking-[0.3px] text-[#404941] uppercase">Amount in words</p>
               <p className="mt-1 font-display text-[17px] font-bold">{invoice.amountInWords}</p>
             </div>
+            {invoice.bank ? (
+              <div className="flex flex-wrap items-start gap-4 rounded-lg border border-[#C0C9BE] p-4">
+                <div className="min-w-0 flex-1 text-[12px] leading-5">
+                  <p className="text-[11px] font-bold tracking-[0.3px] text-[#404941] uppercase">Bank &amp; Payment Details</p>
+                  <dl className="mt-1 grid grid-cols-[auto_1fr] gap-x-4">
+                    {invoice.bank.bankName ? <><dt className="text-[#404941]">Bank</dt><dd className="font-bold">{invoice.bank.bankName}</dd></> : null}
+                    {invoice.bank.bankAccount ? <><dt className="text-[#404941]">A/c No.</dt><dd className="font-mono">{invoice.bank.bankAccount}</dd></> : null}
+                    {invoice.bank.bankIfsc ? <><dt className="text-[#404941]">IFSC</dt><dd className="font-mono">{invoice.bank.bankIfsc}</dd></> : null}
+                    {invoice.bank.upiId ? <><dt className="text-[#404941]">UPI ID</dt><dd className="font-mono">{invoice.bank.upiId}</dd></> : null}
+                  </dl>
+                </div>
+                {invoice.upiQr ? (
+                  <div className="grid justify-items-center gap-1">
+                    <Qr modules={invoice.upiQr} />
+                    <span className="text-[10px] text-[#404941]">Scan to pay via UPI</span>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
           </div>
           <div className="space-y-4 md:col-span-5">
             <div className="space-y-2 rounded-lg border border-[#C0C9BE] bg-[#F2F4EE] p-4 text-[12px] tabular-nums">
@@ -125,6 +151,16 @@ export function InvoiceView({ invoice }: { invoice: InvoiceModel }) {
         {invoice.generatedFromWhatsapp ? <span className="font-mono text-[11px] text-[#404941]">Generated from WhatsApp chat</span> : null}
       </footer>
     </article>
+  );
+}
+
+function Qr({ modules }: { modules: boolean[][] }) {
+  const size = modules.length;
+  const quiet = 2;
+  return (
+    <svg viewBox={"0 0 " + (size + quiet * 2) + " " + (size + quiet * 2)} className="size-24 rounded border border-[#C0C9BE] bg-white" shapeRendering="crispEdges" role="img" aria-label="UPI payment QR code">
+      {modules.flatMap((row, y) => row.map((dark, x) => (dark ? <rect key={x + "-" + y} x={x + quiet} y={y + quiet} width={1} height={1} fill="#191C19" /> : null)))}
+    </svg>
   );
 }
 

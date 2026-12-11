@@ -100,6 +100,7 @@ export function taxInvoicePdf(model: InvoiceModel): Buffer {
   const meta: [string, string][] = [
     ["Invoice No.", model.number],
     ["Invoice Date", displayInvoiceDate(model.date)],
+    ["Due Date", model.dueDate ? displayInvoiceDate(model.dueDate) : ""],
     ["Place of Supply", model.placeOfSupply],
   ];
   for (const [label, value] of meta) {
@@ -127,6 +128,12 @@ export function taxInvoicePdf(model: InvoiceModel): Buffer {
   c.text(L + 10, top + 13, "BILL TO", 7, "F2", C.muted);
   c.text(L + 10, top + 27, model.buyer.name, 11, "F2", C.text);
   buyerLines.forEach((row, index) => c.text(L + 10, top + 40 + index * 11, row, 8, "F1", C.muted));
+  if (model.shipTo) {
+    const shipLines = wrap(model.shipTo.replace(/\n/g, " "), 52).slice(0, 4);
+    c.rect(L + 272, top, R - L - 272, Math.max(boxH, 30 + shipLines.length * 11), C.low, C.outline);
+    c.text(L + 282, top + 13, "SHIP TO", 7, "F2", C.muted);
+    shipLines.forEach((row, index) => c.text(L + 282, top + 27 + index * 11, row, 8.5, index === 0 ? "F2" : "F1", C.text));
+  }
 
   // Items
   const inter = model.interState;
@@ -175,6 +182,30 @@ export function taxInvoicePdf(model: InvoiceModel): Buffer {
   const split = L + (R - L) * (7 / 12);
   c.text(L, ty, "AMOUNT IN WORDS", 7, "F2", C.muted);
   wrap(model.amountInWords, 60).forEach((row, index) => c.text(L, ty + 14 + index * 12, row, 9.5, "F3", C.text));
+  if (model.bank) {
+    let by = ty + 44;
+    c.text(L, by, "BANK & PAYMENT DETAILS", 7, "F2", C.muted);
+    by += 13;
+    const bankRows: [string, string][] = [["Bank", model.bank.bankName], ["A/c No.", model.bank.bankAccount], ["IFSC", model.bank.bankIfsc], ["UPI ID", model.bank.upiId]];
+    for (const [label, value] of bankRows) {
+      if (!value) continue;
+      c.text(L, by, label, 8, "F1", C.muted);
+      c.text(L + 44, by, value, 8, "F4", C.text);
+      by += 11;
+    }
+    if (model.upiQr) {
+      const size = model.upiQr.length;
+      const side = 62;
+      const cell = side / size;
+      const qx = split - side - 8;
+      const qy = ty + 40;
+      c.rect(qx - 3, qy - 3, side + 6, side + 6, C.white, C.outline);
+      model.upiQr.forEach((row, r) => row.forEach((dark, col) => {
+        if (dark) c.rect(qx + col * cell, qy + r * cell, cell + 0.05, cell + 0.05, C.text);
+      }));
+      c.text(qx + side / 2, qy + side + 11, "Scan to pay via UPI", 6, "F1", C.muted, "center");
+    }
+  }
   const tx = split + 12;
   const tw = R - tx;
   const rows: [string, number][] = [["Taxable Value", model.totals.taxable]];

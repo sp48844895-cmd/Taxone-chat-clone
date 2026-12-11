@@ -18,6 +18,8 @@ import { useSession } from "./shell";
 export function SettingsScreen() {
   const session = useSession();
   const [members, setMembers] = useState<TeamMember[]>([]);
+  const [bank, setBank] = useState({ bankName: "", bankAccount: "", bankIfsc: "", upiId: "" });
+  const [bankSaved, setBankSaved] = useState(false);
   const [templates, setTemplates] = useState<TemplateView[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [name, setName] = useState("");
@@ -34,10 +36,12 @@ export function SettingsScreen() {
       Promise.all([
       api<{ members: TeamMember[] }>("/api/team"),
       api<{ templates: TemplateView[] }>("/api/templates"),
+      api<{ bankName: string; bankAccount: string; bankIfsc: string; upiId: string } | null>("/api/settings/invoice").catch(() => null),
     ])
-      .then(([team, templatePayload]) => {
+      .then(([team, templatePayload, invoiceBank]) => {
         setMembers(team.members);
         setTemplates(templatePayload.templates);
+        if (invoiceBank) setBank(invoiceBank);
       })
       .catch((caught: unknown) => {
         setError(caught instanceof Error ? caught.message : "Could not load settings.");
@@ -147,6 +151,43 @@ export function SettingsScreen() {
                 {whatsapp.workspaceSlug ? ` Inbound traffic is filed under ${whatsapp.workspaceSlug}.` : " Set WHATSAPP_WORKSPACE_SLUG when more than one firm exists."}
               </p>
             </div>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader>
+            <CardTitle>Invoice bank &amp; UPI details</CardTitle>
+            <CardDescription>Printed on the GST tax invoice with a UPI QR code. Leave everything empty to hide this section.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <form
+              className="grid gap-3 sm:grid-cols-2"
+              onSubmit={async (event) => {
+                event.preventDefault();
+                try {
+                  setBank(await api<typeof bank>("/api/settings/invoice", { method: "PUT", body: JSON.stringify(bank) }));
+                  setBankSaved(true);
+                  toast.success("Invoice details saved.");
+                } catch (caught) {
+                  toast.error(caught instanceof Error ? caught.message : "Could not save.");
+                }
+              }}
+            >
+              {([["bankName", "Bank name"], ["bankAccount", "Account number"], ["bankIfsc", "IFSC"], ["upiId", "UPI ID"]] as const).map(([key, label]) => (
+                <label key={key} className="grid gap-1 text-xs font-bold text-muted-foreground">
+                  {label}
+                  <input
+                    className="h-9 rounded-lg border bg-card px-3 text-sm font-normal text-foreground"
+                    value={bank[key]}
+                    onChange={(event) => { setBankSaved(false); setBank({ ...bank, [key]: event.target.value }); }}
+                    placeholder={key === "upiId" ? "name@bank" : key === "bankIfsc" ? "HDFC0001234" : ""}
+                  />
+                </label>
+              ))}
+              <div className="flex items-center gap-3 sm:col-span-2">
+                <Button type="submit">Save invoice details</Button>
+                {bankSaved ? <span className="text-xs text-muted-foreground">Saved</span> : null}
+              </div>
+            </form>
           </CardContent>
         </Card>
         <Card>

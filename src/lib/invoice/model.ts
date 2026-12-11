@@ -17,10 +17,13 @@ export type InvoiceInput = {
     status: string;
     source: string;
     accountLedger: string;
+    dueDate?: string;
+    shipTo?: string;
   };
   lines: { description: string; hsn: string; quantity: string; rate: string; amount: string; gstRate: string }[];
   seller: InvoiceParty;
   buyer: InvoiceParty | null;
+  bank?: { bankName: string; bankAccount: string; bankIfsc: string; upiId: string } | null;
 };
 
 export type InvoiceItem = { index: number; description: string; hsn: string; quantity: string; rate: string; taxable: number; cgst: number; sgst: number; igst: number; amount: number };
@@ -40,6 +43,12 @@ export type InvoiceModel = {
   amountInWords: string;
   statusLabel: string;
   generatedFromWhatsapp: boolean;
+  dueDate: string;
+  shipTo: string;
+  bank: { bankName: string; bankAccount: string; bankIfsc: string; upiId: string } | null;
+  /** UPI QR modules (true = dark), set on the server when a UPI id exists. */
+  upiQr: boolean[][] | null;
+  upiLink: string;
 };
 
 const STATES: Record<string, string> = {
@@ -157,7 +166,24 @@ export function buildInvoice(input: InvoiceInput): InvoiceModel {
     amountInWords: amountInWords(grand),
     statusLabel: STATUS[voucher.status] ?? voucher.status,
     generatedFromWhatsapp: voucher.source === "WHATSAPP" || voucher.source === "PASTE",
+    dueDate: voucher.dueDate ?? "",
+    shipTo: (voucher.shipTo ?? "").trim(),
+    bank: bankOf(input.bank),
+    upiQr: null,
+    upiLink: "",
   };
+}
+
+export function bankOf(bank: InvoiceInput["bank"]): InvoiceModel["bank"] {
+  if (!bank) return null;
+  const clean = { bankName: bank.bankName.trim(), bankAccount: bank.bankAccount.trim(), bankIfsc: bank.bankIfsc.trim().toUpperCase(), upiId: bank.upiId.trim() };
+  return clean.bankName || clean.bankAccount || clean.bankIfsc || clean.upiId ? clean : null;
+}
+
+/** upi://pay link for the QR: payee VPA, payee name, exact amount and invoice number. */
+export function upiLink(upiId: string, payee: string, amount: number, number: string): string {
+  const params = new URLSearchParams({ pa: upiId, pn: payee, am: amount.toFixed(2), cu: "INR", tn: "Invoice " + number });
+  return "upi://pay?" + params.toString();
 }
 
 export function formatInr(value: number): string {

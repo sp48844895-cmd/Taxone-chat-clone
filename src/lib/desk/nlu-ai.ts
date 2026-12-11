@@ -94,6 +94,7 @@ export function systemPrompt(context: NluContext): string {
     "- When there is a pending entry and the message answers the bot's question or corrects a value (e.g. 'amount to 1 lac bola bhai', 'sale hai', 'milake', 'pehle wala'), use clarify_reply (or the entry type if they name it) and fill only the fields the message gives.",
     "- When the message names or answers the entry type (sale hai, payment tha, purchase), set intent to that type with kind_certain=true instead of clarify_reply.",
     "- Never invent values. Leave fields null when not said.",
+    "- Keep the full party name exactly as written, including words like Party, Customer, Supplier, Traders (e.g. 'sale to Test Party' -> party 'Test Party').",
   ].join("\n") +
     "\n\nPending entry: " + describeDraft(context.draft);
 }
@@ -147,6 +148,13 @@ function reconcile(ai: Extraction, rules: Extraction): Extraction {
   if (result.intent === "clarify_reply" && entry.includes(rules.intent) && rules.kind_certain === true) {
     result.intent = rules.intent;
     result.kind_certain = true;
+  }
+  // "sale to Test Party": keep the full name when the model drops a trailing Party/Customer/Supplier word.
+  if (result.party && rules.party && rules.party.toLowerCase().startsWith(result.party.trim().toLowerCase() + " ")) {
+    const rest = rules.party.slice(result.party.trim().length).trim().toLowerCase();
+    if (/^(party|customer|supplier)$/.test(rest)) {
+      result.party = rules.party;
+    }
   }
   if (entry.includes(result.intent) && result.kind_certain == null) {
     result.kind_certain = true;

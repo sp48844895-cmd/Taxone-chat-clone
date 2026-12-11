@@ -221,6 +221,9 @@ const FILLER = new Set([
   "customer", "supplier", "from", "please", "pls", "plz", "hai", "tha", "mr", "shri",
 ]);
 
+/** Words that are filler at the start of a name ("party Ramesh") but part of the name at the end ("Test Party"). */
+const LEADING_ONLY = new Set(["party", "customer", "supplier"]);
+
 function titleCase(value: string): string {
   return value.replace(/\b([a-z])([\w'&.-]*)/g, (_m, first: string, rest: string) => first.toUpperCase() + rest);
 }
@@ -228,7 +231,8 @@ function titleCase(value: string): string {
 function cleanParty(words: string[]): string {
   const kept = [...words];
   while (kept.length && FILLER.has(kept[0]!.toLowerCase())) kept.shift();
-  while (kept.length && FILLER.has(kept[kept.length - 1]!.toLowerCase())) kept.pop();
+  while (kept.length > 1 && FILLER.has(kept[kept.length - 1]!.toLowerCase()) && !LEADING_ONLY.has(kept[kept.length - 1]!.toLowerCase())) kept.pop();
+  while (kept.length === 1 && FILLER.has(kept[0]!.toLowerCase())) kept.pop();
   const name = kept.slice(-5).join(" ").trim();
   if (!name || /^\d/.test(name) || name.length < 2) {
     return "";
@@ -238,7 +242,8 @@ function cleanParty(words: string[]): string {
 
 export function parseParty(text: string): string {
   const named = text.match(/\b(?:from|to|party|customer|supplier)\s+([A-Za-z][\w .&'-]*?)(?=\s+(?:rs|inr|on|inv|invoice|gst|cash|bank|upi|credit|ko|se|ka|ki|ke|aur|and|plus|sale|purchase|payment|receipt|bill|dated)\b|\s*\d|[.,;!?]|\s*$)/i);
-  if (named?.[1]) {
+  const NOT_A_NAME = new Set(["se", "ko", "ne", "ka", "ki", "ke", "hai", "tha"]);
+  if (named?.[1] && !NOT_A_NAME.has(named[1].trim().toLowerCase())) {
     const name = cleanParty(named[1].trim().split(/\s+/));
     if (name) return name;
   }

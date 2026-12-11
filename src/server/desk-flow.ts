@@ -6,7 +6,7 @@ import { prisma } from "@/lib/db";
 import { classifySelfService, selfServiceTitle, type SelfServiceKind } from "@/lib/desk/self-service";
 import { fieldQuestion, nextMissingField, type IntakeDraft, type IntakeField } from "@/lib/desk/fields";
 import { confirmWord, parseAnswer, parseEntry } from "@/lib/desk/parse-entry";
-import { invoicePdf } from "@/lib/pdf/invoice";
+import { inrPdf, reportPdf } from "@/lib/pdf/report-pdf";
 import { checkGstin } from "@/lib/identity";
 import { postingKey } from "@/lib/tally/posting";
 import { deliverDocument } from "@/lib/whatsapp/send";
@@ -357,19 +357,7 @@ async function replySelfService(
   const book = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(book, sheet, "Summary");
   const xlsx = XLSX.write(book, { type: "buffer", bookType: "xlsx" }) as Buffer;
-  const pdf = invoicePdf({
-    firm: client.name,
-    company: "",
-    title,
-    number: from,
-    date: to,
-    party: client.name,
-    gstin: client.gstin ?? "",
-    lines: rows.slice(0, 12).map((row) => ({ description: String(row[2] || row[1] || ""), hsn: "", quantity: "", amount: String(row[4] || row[2] || "") })),
-    taxes: [],
-    total: total.toFixed(2),
-    narration: text,
-  });
+  const pdf = summaryReportPdf(client, kind, from, to, vouchers, bank);
   await deliverDocument(client.phone, `${kind}-${from}.pdf`, text, pdf);
   await storeFile(client.workspaceId, client.id, `${kind}-${from}.pdf`, "application/pdf", pdf, text);
   await storeFile(client.workspaceId, client.id, `${kind}-${from}.xlsx`, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", xlsx, `${title} workbook`);
@@ -430,4 +418,91 @@ function stringOf(value: unknown): string {
 
 async function reply(client: { id: string; workspaceId: string; phone: string }, body: string) {
   await botReply(client, body);
+}
+
+
+type ReportVoucher = { kind: string; voucherDate: string; voucherNumber: string; partyLedger: string; amount: string; taxable: string; cgst: string; sgst: string; igst: string };
+
+/** Summary PDF in the Practiq style: KPI cards, bordered table, party-wise outstanding. */
+function summaryReportPdf(
+  client: { name: string; gstin: string | null; summaryLanguage: "HINGLISH" | "HINDI" | "ENGLISH" },
+  kind: SelfServiceKind,
+  from: string,
+  to: string,
+  vouchers: ReportVoucher[],
+  bank: { postedOn: string; narration: string; debit: string; credit: string }[],
+): Buffer {
+  const amt = (value: number | string) => inrPdf(value).replace(/^Rs\. /, "");
+  const num = (value: unknown) => Number(String(value ?? "").replace(/,/g, "")) || 0;
+  const gstOf = (v: ReportVoucher) => num(v.cgst) + num(v.sgst) + num(v.igst);
+  const period = "Period: " + from + " to " + to;
+  const title = selfServiceTitle(kind, "ENGLISH");
+  if (kind === "bank") {
+    const debit = bank.reduce((sum, t) => sum + num(t.debit), 0);
+    const credit = bank.reduce((sum, t) => sum + num(t.credit), 0);
+    return reportPdf({
+      firm: client.name, gstin: client.gstin ?? "", title: "Bank Statement", period,
+      kpis: [{ label: "Money out", value: inrPdf(debit) }, { label: "Money in", value: inrPdf(credit) }, { label: "Entries", value: String(bank.length) }],
+      columns: [{ label: "Date", width: 70, mono: true }, { label: "Narration", width: 250 }, { label: "Debit", width: 100, align: "right" }, { label: "Credit", width: 100, align: "right" }],
+      rows: bank.map((t) => [t.postedOn, t.narration, num(t.debit) ? amt(t.debit) : "-", num(t.credit) ? amt(t.credit) : "-"]),
+      totals: ["", "Total", amt(debit), amt(credit)],
+      note: "Only your own books.",
+    });
+  }
+  if (kind === "outstanding") {
+    const byParty = new Map<string, { sales: number; receipts: number; purchases: number; payments: number }>();
+    for (const v of vouchers) {
+      const key = v.partyLedger || "Unknown";
+      const item = byParty.get(key) ?? { sales: 0, receipts: 0, purchases: 0, payments: 0 };
+      if (v.kind === "SALES") item.sales += num(v.amount);
+      if (v.kind === "RECEIPT") item.receipts += num(v.amount);
+      if (v.kind === "PURCHASE") item.purchases += num(v.amount);
+      if (v.kind === "PAYMENT") item.payments += num(v.amount);
+      byParty.set(key, item);
+    }
+    const receivable: string[][] = [];
+    const payable: string[][] = [];
+    let totalR = 0;
+    let totalP = 0;
+    for (const [name, item] of [...byParty].sort((a, b) => a[0].localeCompare(b[0]))) {
+      const r = item.sales - item.receipts;
+      const p = item.purchases - item.payments;
+      if (item.sales || item.receipts) {
+        receivable.push([name, amt(item.sales), amt(item.receipts), r < 0 ? "Advance " + amt(-r) : amt(r)]);
+        if (r > 0) totalR += r;
+      }
+      if (item.purchases || item.payments) {
+        payable.push([name, amt(item.purchases), amt(item.payments), p < 0 ? "Advance " + amt(-p) : amt(p)]);
+        if (p > 0) totalP += p;
+      }
+    }
+    const cols = (third: string) => [{ label: "Party", width: 220 }, { label: third, width: 100, align: "right" as const }, { label: third === "Sales" ? "Received" : "Paid", width: 100, align: "right" as const }, { label: "Balance", width: 110, align: "right" as const }];
+    return reportPdf({
+      firm: client.name, gstin: client.gstin ?? "", title: "Outstanding", period,
+      kpis: [{ label: "To receive (customers)", value: inrPdf(totalR), note: receivable.length + " parties" }, { label: "To pay (suppliers)", value: inrPdf(totalP), note: payable.length + " parties" }],
+      columns: cols("Sales"), rows: receivable, totals: ["Total to receive", "", "", amt(totalR)],
+      sections: [{ title: "To pay (suppliers)", columns: cols("Purchases"), rows: payable, totals: ["Total to pay", "", "", amt(totalP)] }],
+      note: "Balance = bills minus payments/receipts recorded in your books. Only your own books.",
+    });
+  }
+  const list = vouchers.filter((v) => kind === "sales" ? v.kind === "SALES" : kind === "purchases" ? v.kind === "PURCHASE" : true);
+  const taxable = list.reduce((sum, v) => sum + (num(v.taxable) || num(v.amount) - gstOf(v)), 0);
+  const gst = list.reduce((sum, v) => sum + gstOf(v), 0);
+  const grand = list.reduce((sum, v) => sum + num(v.amount), 0);
+  const label = (k: string) => k === "SALES" ? "Sale" : k === "PURCHASE" ? "Purchase" : k === "RECEIPT" ? "Receipt" : k === "PAYMENT" ? "Payment" : k;
+  return reportPdf({
+    firm: client.name, gstin: client.gstin ?? "", title, period,
+    kpis: [
+      { label: "Taxable value", value: inrPdf(taxable) },
+      { label: "GST", value: inrPdf(gst) },
+      { label: "Grand total", value: inrPdf(grand), note: list.length + (list.length === 1 ? " entry" : " entries") },
+    ],
+    columns: [
+      { label: "Date", width: 64, mono: true }, { label: "Number", width: 58, mono: true }, { label: "Party", width: 118 }, { label: "Type", width: 50 },
+      { label: "Taxable", width: 74, align: "right" }, { label: "CGST", width: 60, align: "right" }, { label: "SGST", width: 60, align: "right" }, { label: "IGST", width: 56, align: "right" }, { label: "Amount", width: 78, align: "right" },
+    ],
+    rows: list.map((v) => [v.voucherDate, v.voucherNumber, v.partyLedger, label(v.kind), amt(num(v.taxable) || num(v.amount) - gstOf(v)), num(v.cgst) ? amt(v.cgst) : "-", num(v.sgst) ? amt(v.sgst) : "-", num(v.igst) ? amt(v.igst) : "-", amt(v.amount)]),
+    totals: ["", "", "Total", "", amt(taxable), "", "", "", amt(grand)],
+    note: "Only your own books.",
+  });
 }

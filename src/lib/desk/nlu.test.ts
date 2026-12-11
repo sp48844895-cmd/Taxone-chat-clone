@@ -1,3 +1,4 @@
+import { parseParty } from "./nlu";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -278,4 +279,24 @@ test("ai: full conversation with the model mocked ends in a summary", async () =
   assert.match(replies[0]!, /Total: ₹1,18,000/);
   assert.equal(draft.kind, "sale");
   assert.match(replies[1]!, /Total: ₹1,18,000/);
+});
+
+test("multi-word party names keep a trailing Party, Customer or Supplier", () => {
+  assert.equal(parseParty("sale to Test Party rs 1180 18%"), "Test Party");
+  assert.equal(parseParty("purchase from Sharma Steel Party rs 500"), "Sharma Steel Party");
+  assert.equal(parseParty("payment 500 to Gupta Kirana Customer cash"), "Gupta Kirana Customer");
+  assert.equal(parseParty("sale to Krishna Agricare Supplier rs 10"), "Krishna Agricare Supplier");
+  assert.equal(parseParty("Test Party se 1 lac aaya + 18% gst"), "Test Party");
+  assert.equal(parseParty("Ramesh Traders party se 5000 aaya"), "Ramesh Traders Party");
+  assert.equal(parseParty("sale to party Ramesh Traders rs 100"), "Ramesh Traders");
+  assert.equal(parseParty("okay ayush enterprises se mujhe 1 lac aaya. hai plus 18 percent gst"), "Ayush Enterprises");
+});
+
+test("ai: a party name ending in Party is kept in the entry summary", async () => {
+  const rules = await converse(["sale to Test Party rs 1180 18%"], OFF);
+  assert.equal(rules.draft.party, "Test Party");
+  const fake = fakeAnthropic([{ intent: "sale", kind_certain: true, party: "Test", amount: 1180, gst_rate: 18 }]);
+  const ai = await converse(["sale to Test Party rs 1180 18%"], LIVE, fake.fetchImpl);
+  assert.equal(ai.draft.party, "Test Party");
+  assert.match(ai.replies[0]!, /Party: Test Party/);
 });
