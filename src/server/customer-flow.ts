@@ -21,7 +21,7 @@ import { matchParty, partyUpdates, pickParty, wantsOverwrite, type PartyRecord }
 import { formatPhone, normalizePhone } from "@/lib/phone";
 import { botReply } from "@/server/bot-reply";
 import { cancelOpenIntake, continueOpenIntake, postIntake, sendSelfServiceReport } from "@/server/desk-flow";
-import { answerBooksQuestion } from "@/server/books-question";
+import { answerBooksQuestion, handlePdfRequest, isPdfRequest } from "@/server/books-question";
 import { handleBatchText, isBatchIntake } from "@/server/media-flow";
 
 type CustomerClient = NonNullable<Awaited<ReturnType<typeof loadClient>>>;
@@ -98,6 +98,10 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
       await ask(client, intake.id, next);
       return;
     }
+  }
+  if (!draft && isPdfRequest(body)) {
+    await handlePdfRequest(client, body);
+    return;
   }
   const now = new Date();
   const understood = await understandMessage(body, { draft, history: await recentHistory(client), now });

@@ -8,6 +8,8 @@ import { botReply, isCollectingReplies } from "@/server/bot-reply";
 import { deliverDocument } from "@/lib/whatsapp/send";
 import { taxInvoicePdf } from "@/lib/pdf/tax-invoice";
 import { invoiceFor } from "@/server/invoice";
+import { requestedNumber } from "@/lib/desk/pdf-request";
+export { isPdfRequest } from "@/lib/desk/pdf-request";
 
 type Client = { id: string; workspaceId: string; phone: string; name: string };
 
@@ -98,7 +100,7 @@ export async function answerBooksQuestion(client: Client, body: string): Promise
   return false;
 }
 
-/** Sends the GST tax invoice PDF for a saved sale or purchase right away. */
+/** Sends the GST tax invoice PDF for a saved sale or purchase, when the customer asks for it. */
 export async function sendVoucherInvoice(client: Client, voucherId: string): Promise<void> {
   try {
     const invoice = await invoiceFor(voucherId);
@@ -127,4 +129,30 @@ export async function sendVoucherInvoice(client: Client, voucherId: string): Pro
   } catch (error) {
     console.warn("[invoice] could not send invoice PDF:", error instanceof Error ? error.message : error);
   }
+}
+
+/** Sends the PDF of the asked invoice, or of the last saved sale / purchase when no number is given. */
+export async function handlePdfRequest(client: Client, body: string): Promise<void> {
+  const number = requestedNumber(body);
+  const bills = await prisma.voucherDraft.findMany({
+    where: { clientId: client.id, kind: { in: ["SALES", "PURCHASE"] } },
+    orderBy: { createdAt: "desc" },
+    take: 200,
+    select: { id: true, voucherNumber: true },
+  });
+  const norm = (value: string) => value.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  let target: { id: string; voucherNumber: string } | undefined = bills[0];
+  if (number) {
+    const wanted = norm(number);
+    target = bills.find((bill) => norm(bill.voucherNumber) === wanted) ?? bills.find((bill) => /^\d+$/.test(wanted) && norm(bill.voucherNumber).replace(/^[A-Z]+/, "").replace(/^0+/, "") === wanted.replace(/^0+/, ""));
+    if (!target) {
+      await botReply(client, number + " number ka koi invoice nahi mila." + (bills[0] ? " Aakhri invoice: " + bills[0].voucherNumber + ". Uske liye 'pdf bhejo' likhiye." : ""), false);
+      return;
+    }
+  }
+  if (!target) {
+    await botReply(client, "Abhi koi sale ya purchase entry nahi hai, isliye PDF nahi bhej sakta.", false);
+    return;
+  }
+  await sendVoucherInvoice(client, target.id);
 }

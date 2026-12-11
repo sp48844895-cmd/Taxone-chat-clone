@@ -5,7 +5,7 @@ import { randomInt } from "crypto";
 import { prisma } from "@/lib/db";
 import { formatPhone, normalizePhone } from "@/lib/phone";
 import { hashPassword } from "@/server/auth";
-import { botReply, collectReplies, sendBotText } from "@/server/bot-reply";
+import { botReply, collectReplies, localizeForChat, rememberLanguage, sendBotText } from "@/server/bot-reply";
 import { slugifyFirm } from "@/server/chat";
 import { handleCustomerText } from "@/server/customer-flow";
 import { ChatError, isUniqueViolation } from "@/server/errors";
@@ -282,6 +282,7 @@ async function replayHeldMessages(workspaceId: string, clientId: string, phone: 
     if (!item.body.trim()) {
       continue;
     }
+    await rememberLanguage({ id: clientId }, item.body).catch(() => undefined);
     const { replies } = await collectReplies(() => handleCustomerText(workspaceId, clientId, item.body));
     important.push(...replies.filter((reply) => reply.important).map((reply) => reply.text));
   }
@@ -304,7 +305,7 @@ async function replayHeldMessages(workspaceId: string, clientId: string, phone: 
   if (recent.length > 0) {
     welcome.push("", "Aapke pehle bheje messages:", ...recent);
   }
-  await sendBotText(client, welcome.join("\n"));
+  await sendBotText(client, localizeForChat(clientId, welcome.join("\n")));
   const sent = await prisma.message.findFirst({
     where: { clientId, direction: "OUTBOUND" },
     orderBy: { createdAt: "desc" },

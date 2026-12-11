@@ -24,7 +24,7 @@ import { ChatError, isUniqueViolation } from "@/server/errors";
 import { findForeignIdentifiers } from "@/lib/tally/mapping";
 import { handleClientText } from "@/server/desk-flow";
 import { handleCustomerText } from "@/server/customer-flow";
-import { botReply } from "@/server/bot-reply";
+import { botReply, rememberLanguage } from "@/server/bot-reply";
 import { handleCustomerMedia, looksLikeStatement } from "@/server/media-flow";
 import { putMockMedia } from "@/lib/whatsapp/media";
 import { recordWhatsappRegister } from "@/server/registers";
@@ -642,6 +642,7 @@ export async function storeInbound(workspaceId: string, inbound: InboundMessage)
     throw error;
   }
   await touchClient(client.id, inbound.timestamp, 1, rename);
+  await rememberLanguage(client, inbound.content.body, { file: inbound.content.kind !== "text" && [media?.filename ?? "", "Image", "Document", ""].includes(inbound.content.body) });
   if (readAsEntry && media && (inbound.content.kind === "image" || inbound.content.kind === "document")) {
     try {
       await handleCustomerMedia(workspaceId, client.id, {

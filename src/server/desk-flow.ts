@@ -12,8 +12,7 @@ import { checkGstin } from "@/lib/identity";
 import { postingKey } from "@/lib/tally/posting";
 import { deliverDocument } from "@/lib/whatsapp/send";
 import { resolveCompany, voucherTypeName } from "@/server/autopost";
-import { botReply, isCollectingReplies } from "@/server/bot-reply";
-import { sendVoucherInvoice } from "@/server/books-question";
+import { botReply, isCollectingReplies, localizeForChat } from "@/server/bot-reply";
 
 const INTAKE_MS = 2 * 60 * 60 * 1000;
 
@@ -330,8 +329,8 @@ export async function postIntake(
     return "saved";
   }
   await prisma.intake.update({ where: { id: intakeId }, data: { status: "POSTED", parsed: draft } });
-  await reply(client, `Entry save ho gayi. Invoice ${draft.invoiceNo}. Invoice PDF neeche hai.`);
-  await sendVoucherInvoice(client, voucher.id);
+  const label = kind === "PURCHASE" ? "Purchase" : "Sale";
+  await reply(client, `✅ ${label} save ho gaya: ${draft.party}, ₹${Number(draft.amount || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}, ${voucher.voucherNumber}. PDF chahiye to 'pdf bhejo' likhiye.`);
   return "saved";
 }
 
@@ -370,8 +369,9 @@ async function replySelfService(
   XLSX.utils.book_append_sheet(book, sheet, "Summary");
   const xlsx = XLSX.write(book, { type: "buffer", bookType: "xlsx" }) as Buffer;
   const pdf = summaryReportPdf(client, kind, from, to, vouchers, bank);
-  await deliverDocument(client.phone, `${kind}-${from}.pdf`, text, pdf);
-  await storeFile(client.workspaceId, client.id, `${kind}-${from}.pdf`, "application/pdf", pdf, text);
+  const caption = localizeForChat(client.id, text);
+  await deliverDocument(client.phone, `${kind}-${from}.pdf`, caption, pdf);
+  await storeFile(client.workspaceId, client.id, `${kind}-${from}.pdf`, "application/pdf", pdf, caption);
   await storeFile(client.workspaceId, client.id, `${kind}-${from}.xlsx`, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", xlsx, `${title} workbook`);
 }
 
