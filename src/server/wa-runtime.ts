@@ -50,6 +50,6 @@ export function publicWhatsappView(runtime: WhatsappRuntime) {
     accessTokenSet: Boolean(runtime.accessToken),
     appSecretSet: Boolean(runtime.appSecret),
     source: runtime.source,
-    webhookPath: "/webhooks/whatsapp",
+    webhookPath: "/api/webhooks/whatsapp",
   };
 }

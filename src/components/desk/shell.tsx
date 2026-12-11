@@ -146,7 +146,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
               Sign out
             </Button>
           </div>
-          <div className="min-h-0 flex-1 pb-16 md:pb-0">{children}</div>
+          <div className="min-h-0 flex-1 overflow-y-auto pb-16 md:pb-0">{children}</div>
         </div>
         <nav className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-6 border-t bg-card md:hidden">
           {visibleNav.map((item) => {
