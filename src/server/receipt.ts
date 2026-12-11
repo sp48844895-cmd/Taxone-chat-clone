@@ -6,6 +6,8 @@ import { MessageStatus, MessageType, type VoucherKind } from "@prisma/client";
 
 import { prisma } from "@/lib/db";
 import { invoicePdf, type InvoiceDocument } from "@/lib/pdf/invoice";
+import { taxInvoicePdf } from "@/lib/pdf/tax-invoice";
+import { invoiceFor } from "@/server/invoice";
 import { findForeignIdentifiers } from "@/lib/tally/mapping";
 import {
   displayDate,
@@ -80,7 +82,8 @@ export async function notifyPostedJob(workspaceId: string, jobId: string): Promi
       continue;
     }
     const bill = toBill(source, draft, gstinByDraft.get(draft.id) ?? "");
-    const pdf = invoicePdf(toDocument(workspace.name, readString(payload, "companyName"), bill, source));
+    const invoice = draft.kind === "SALES" || draft.kind === "PURCHASE" ? await invoiceFor(draft.id) : null;
+    const pdf = invoice ? taxInvoicePdf(invoice) : invoicePdf(toDocument(workspace.name, readString(payload, "companyName"), bill, source));
     await sendNotice({
       workspaceId,
       jobId,

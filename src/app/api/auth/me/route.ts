@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 
+import { prisma } from "@/lib/db";
 import { toSessionView } from "@/server/auth";
 import { handle, requireAuth } from "@/server/http";
 
@@ -9,6 +10,8 @@ export async function GET() {
     if (!auth.ok) {
       return auth.response;
     }
-    return NextResponse.json(toSessionView(auth.ctx));
+    const view = toSessionView(auth.ctx);
+    const workspace = await prisma.workspace.findUnique({ where: { id: auth.ctx.workspace.id }, select: { customerPhone: true } });
+    return NextResponse.json({ ...view, workspace: { ...view.workspace, customer: Boolean(workspace?.customerPhone) } });
   });
 }

@@ -1,37 +1,28 @@
 import type { Metadata } from "next";
-import { Fraunces, Geist, Geist_Mono } from "next/font/google";
+import { Cormorant, Lato, Spline_Sans_Mono } from "next/font/google";
 
 import { Providers } from "@/components/providers";
 
 import "./globals.css";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
-});
+const lato = Lato({ variable: "--font-lato", subsets: ["latin"], weight: ["400", "700"] });
+const splineMono = Spline_Sans_Mono({ variable: "--font-spline-mono", subsets: ["latin"], weight: ["500"] });
+const cormorant = Cormorant({ variable: "--font-cormorant", subsets: ["latin"], weight: ["600", "700"] });
 
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-});
-
-const fraunces = Fraunces({
-  variable: "--font-fraunces",
-  subsets: ["latin"],
-});
+const THEME_SCRIPT = "try{if(localStorage.getItem('practiq-theme')==='dark')document.documentElement.classList.add('dark')}catch(e){}";
 
 export const metadata: Metadata = {
   title: "Practiq",
-  description: "Shared WhatsApp desk for chartered accountants and their clients.",
+  description: "WhatsApp-first accounting for Indian small businesses.",
   icons: { icon: "/favicon.svg" },
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html
-      lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} ${fraunces.variable} h-full antialiased`}
-    >
+    <html lang="en" className={[lato.variable, splineMono.variable, cormorant.variable, "h-full antialiased"].join(" ")} suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
+      </head>
       <body className="min-h-full bg-background text-foreground">
         <Providers>{children}</Providers>
       </body>

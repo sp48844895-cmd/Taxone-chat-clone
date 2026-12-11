@@ -7,6 +7,7 @@ import type { Prisma, VoucherKind, VoucherSource, VoucherStatus } from "@prisma/
 import { prisma } from "@/lib/db";
 import { clientScope, type Viewer } from "@/server/access";
 import { queueUndo } from "@/server/autopost";
+import { invoiceFor } from "@/server/invoice";
 import { ChatError } from "@/server/errors";
 import { pushVouchers } from "@/server/tally";
 
@@ -75,7 +76,8 @@ export async function bookDetail(workspaceId: string, voucherId: string, viewer:
     throw new ChatError("Voucher not found.", 404);
   }
   const logs = await prisma.syncLog.findMany({ where: { voucherId }, orderBy: { createdAt: "desc" } });
-  return { voucher, logs };
+  const invoice = await invoiceFor(voucher.id);
+  return { voucher, logs, invoice };
 }
 
 export async function retryVoucher(workspaceId: string, voucherId: string, viewer: Viewer) {

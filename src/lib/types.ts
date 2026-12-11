@@ -120,6 +120,8 @@ export type SessionView = {
     id: string;
     name: string;
     slug: string;
+    /** True for a customer's own account (their WhatsApp number owns it). */
+    customer?: boolean;
   };
   whatsapp: WhatsappStatus;
 };

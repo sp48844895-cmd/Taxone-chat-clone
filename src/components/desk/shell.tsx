@@ -1,14 +1,36 @@
 "use client";
 
-import { Building2, Inbox, Landmark, LogOut, ScrollText, Settings, Table2, Users } from "lucide-react";
+import {
+  BookOpen,
+  Building2,
+  FileSpreadsheet,
+  Inbox,
+  LayoutDashboard,
+  Landmark,
+  LogOut,
+  Mail,
+  Menu,
+  MessageCircle,
+  Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  ReceiptText,
+  ScrollText,
+  Settings,
+  Sun,
+  UserCheck,
+  Users,
+  Wallet,
+  X,
+  type LucideIcon,
+} from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { createContext, useContext, useEffect, useState } from "react";
 
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { initials, roleLabel } from "@/lib/format";
 import type { SessionView } from "@/lib/types";
+import { cn } from "cn";
 
 import { api } from "./api";
 
@@ -22,48 +44,112 @@ export function useSession(): SessionView {
   return session;
 }
 
-const NAV = [
-  { href: "/inbox", label: "Inbox", icon: Inbox, roles: ["SUPER_ADMIN", "ADMIN", "STAFF"] },
-  { href: "/clients", label: "Clients", icon: Users, roles: ["SUPER_ADMIN", "ADMIN", "STAFF"] },
-  { href: "/books", label: "Books", icon: Landmark, roles: ["SUPER_ADMIN", "ADMIN", "STAFF"] },
-  { href: "/parties", label: "Parties", icon: Users, roles: ["SUPER_ADMIN", "ADMIN", "STAFF"] },
-  { href: "/customers", label: "Customers", icon: Building2, roles: ["SUPER_ADMIN"] },
-  { href: "/approvals", label: "Approvals", icon: ScrollText, roles: ["SUPER_ADMIN"] },
-  { href: "/tally", label: "Tally", icon: Landmark, roles: ["SUPER_ADMIN", "ADMIN", "STAFF"] },
-  { href: "/statements", label: "Statements", icon: ScrollText, roles: ["SUPER_ADMIN", "ADMIN", "STAFF"] },
-  { href: "/registers", label: "Registers", icon: Table2, roles: ["SUPER_ADMIN", "ADMIN", "STAFF"] },
-  { href: "/whatsapp", label: "WhatsApp", icon: Settings, roles: ["SUPER_ADMIN"] },
-  { href: "/outbox", label: "Outbox", icon: ScrollText, roles: ["SUPER_ADMIN", "ADMIN"] },
-  { href: "/settings", label: "Settings", icon: Settings, roles: ["SUPER_ADMIN", "ADMIN"] },
-  { href: "/portal", label: "Portal", icon: Inbox, roles: ["CLIENT"] },
-];
+type NavItem = { href: string; label: string; icon: LucideIcon; badge?: number };
+type NavGroup = { title?: string; items: NavItem[] };
+
+const ITEMS: Record<string, NavItem> = {
+  dashboard: { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
+  approvals: { href: "/approvals", label: "Approvals", icon: UserCheck },
+  customers: { href: "/customers", label: "Customers", icon: Building2 },
+  whatsapp: { href: "/whatsapp", label: "WhatsApp Settings", icon: MessageCircle },
+  settings: { href: "/settings", label: "Settings", icon: Settings },
+  inbox: { href: "/inbox", label: "Inbox", icon: Inbox },
+  clients: { href: "/clients", label: "Clients", icon: Users },
+  books: { href: "/books", label: "Books", icon: BookOpen },
+  parties: { href: "/parties", label: "Parties", icon: Users },
+  tally: { href: "/tally", label: "Tally Sync", icon: Landmark },
+  statements: { href: "/statements", label: "Statements", icon: ScrollText },
+  registers: { href: "/registers", label: "Reports", icon: FileSpreadsheet },
+  outbox: { href: "/outbox", label: "Outbox", icon: Mail },
+  portal: { href: "/portal", label: "Portal", icon: ReceiptText },
+};
+
+const TITLES: Record<string, string> = {
+  "/dashboard": "Dashboard",
+  "/approvals": "WhatsApp Approvals",
+  "/customers": "Customers",
+  "/whatsapp": "WhatsApp Settings",
+  "/settings": "Settings",
+  "/inbox": "WhatsApp Inbox",
+  "/clients": "Clients",
+  "/books": "Books & Vouchers",
+  "/parties": "Parties",
+  "/tally": "Tally Sync",
+  "/statements": "Statements",
+  "/registers": "Reports & Registers",
+  "/outbox": "Outbox",
+  "/portal": "My Books",
+};
+
+function navFor(session: SessionView, pending: number): NavGroup[] {
+  const role = session.user.role;
+  const pick = (...keys: string[]) => keys.map((key) => ITEMS[key]!);
+  if (role === "CLIENT") return [{ items: pick("portal") }];
+  if (role === "SUPER_ADMIN") {
+    const main = pick("dashboard", "approvals", "customers", "whatsapp", "settings").map((item) =>
+      item.href === "/approvals" && pending > 0 ? { ...item, badge: pending } : item,
+    );
+    return [
+      { items: main },
+      { title: "Own desk", items: pick("inbox", "clients", "books", "parties", "tally", "statements", "registers", "outbox") },
+    ];
+  }
+  if (session.workspace.customer) {
+    return [
+      { items: pick("dashboard", "inbox", "books", "parties", "registers", "statements") },
+      { title: "More", items: role === "ADMIN" ? pick("tally", "settings") : pick("tally") },
+    ];
+  }
+  const items = pick("dashboard", "inbox", "clients", "books", "parties", "tally", "statements", "registers");
+  return [{ items: role === "ADMIN" ? [...items, ...pick("outbox", "settings")] : items }];
+}
+
+function titleFor(pathname: string): string {
+  const key = Object.keys(TITLES).find((path) => pathname === path || pathname.startsWith(path + "/"));
+  return key ? TITLES[key]! : "Practiq";
+}
 
 export function Shell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
   const [session, setSession] = useState<SessionView | null>(null);
-  const visibleNav = NAV.filter((item) => !session || item.roles.includes(session.user.role));
+  const [pending, setPending] = useState(0);
+  const [collapsed, setCollapsed] = useState(false);
+  const [drawer, setDrawer] = useState(false);
+  const [dark, setDark] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
+    const timer = window.setTimeout(() => {
+      setCollapsed(window.localStorage.getItem("practiq-sidebar") === "collapsed");
+      setDark(document.documentElement.classList.contains("dark"));
+    }, 0);
     api<SessionView>("/api/auth/me")
       .then((next) => {
-        if (!cancelled) {
-          setSession(next);
-          if (next.user.role === "CLIENT" && !window.location.pathname.startsWith("/portal")) {
-            router.replace("/portal");
-          }
+        if (cancelled) return;
+        setSession(next);
+        if (next.user.role === "CLIENT" && !window.location.pathname.startsWith("/portal")) {
+          router.replace("/portal");
+        }
+        if (next.user.role === "SUPER_ADMIN") {
+          api<{ pending: unknown[] }>("/api/approvals")
+            .then((queue) => !cancelled && setPending(queue.pending.length))
+            .catch(() => undefined);
         }
       })
       .catch(() => {
-        if (!cancelled) {
-          router.replace("/login");
-        }
+        if (!cancelled) router.replace("/login");
       });
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
   }, [router]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDrawer(false), 0);
+    return () => window.clearTimeout(timer);
+  }, [pathname]);
 
   async function logout() {
     await api("/api/auth/logout", { method: "POST" }).catch(() => undefined);
@@ -71,99 +157,133 @@ export function Shell({ children }: { children: React.ReactNode }) {
     router.refresh();
   }
 
+  function toggleCollapsed() {
+    setCollapsed((current) => {
+      window.localStorage.setItem("practiq-sidebar", current ? "open" : "collapsed");
+      return !current;
+    });
+  }
+
+  function toggleDark() {
+    const next = !dark;
+    document.documentElement.classList.toggle("dark", next);
+    window.localStorage.setItem("practiq-theme", next ? "dark" : "light");
+    setDark(next);
+  }
+
   if (!session) {
     return (
       <div className="grid h-dvh place-items-center bg-background">
         <div className="text-center">
-          <p className="font-display text-3xl text-foreground">Practiq</p>
-          <p className="mt-2 text-sm text-muted-foreground">Opening the desk…</p>
+          <p className="font-display text-4xl font-bold text-foreground">Practiq</p>
+          <p className="mt-2 text-sm text-muted-foreground">Opening your books…</p>
         </div>
       </div>
     );
   }
 
+  const groups = navFor(session, pending);
+  const live = session.whatsapp.mode === "live";
+  const narrow = collapsed && !drawer;
+
   return (
     <SessionContext.Provider value={session}>
-      <div className="flex h-dvh overflow-hidden bg-background">
-        <aside className="hidden w-60 shrink-0 flex-col bg-sidebar text-sidebar-foreground md:flex">
-          <div className="px-5 pt-6 pb-4">
-            <p className="font-display text-3xl leading-none">Practiq</p>
-            <p className="mt-3 text-sm text-sidebar-foreground/75">{session.workspace.name}</p>
-            <p className="mt-1 text-xs tracking-wide text-sidebar-primary uppercase">
-              {session.whatsapp.mode === "mock" ? "Mock WhatsApp" : "WhatsApp Cloud API"}
-            </p>
+      <div className="flex h-dvh overflow-hidden bg-background print:block print:h-auto print:overflow-visible print:bg-white">
+        {drawer ? <button type="button" aria-label="Close menu" className="fixed inset-0 z-30 bg-black/40 lg:hidden" onClick={() => setDrawer(false)} /> : null}
+        <aside
+          className={cn(
+            "fixed inset-y-0 left-0 z-40 flex w-64 print:hidden flex-col justify-between border-r border-sidebar-border bg-sidebar text-sidebar-foreground transition-[transform,width] duration-200 ease-[cubic-bezier(0.2,0,0,1)] lg:static lg:translate-x-0",
+            drawer ? "translate-x-0" : "-translate-x-full",
+            collapsed ? "lg:w-[72px]" : "lg:w-64",
+          )}
+        >
+          <div className="flex min-h-0 flex-1 flex-col gap-4 p-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-primary text-primary-foreground">
+                  <Wallet className="size-5" />
+                </span>
+                <div className={cn("min-w-0", narrow && "lg:hidden")}>
+                  <p className="font-display text-xl font-semibold leading-tight">Practiq</p>
+                  <p className="truncate text-xs text-muted-foreground">
+                    {session.user.role === "SUPER_ADMIN" ? "Platform Console" : session.workspace.name}
+                  </p>
+                </div>
+              </div>
+              <button type="button" aria-label="Collapse sidebar" onClick={toggleCollapsed} className={cn("hidden rounded-lg p-1.5 text-muted-foreground hover:bg-sidebar-accent lg:inline-flex", narrow && "lg:hidden")}>
+                <PanelLeftClose className="size-4" />
+              </button>
+              <button type="button" aria-label="Close menu" onClick={() => setDrawer(false)} className="rounded-lg p-1.5 text-muted-foreground hover:bg-sidebar-accent lg:hidden">
+                <X className="size-4" />
+              </button>
+            </div>
+            {narrow ? (
+              <button type="button" aria-label="Expand sidebar" onClick={toggleCollapsed} className="hidden rounded-lg p-2 text-muted-foreground hover:bg-sidebar-accent lg:inline-flex lg:justify-center">
+                <PanelLeftOpen className="size-4" />
+              </button>
+            ) : null}
+            <div className={cn("flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-bold tracking-[0.3px]", live ? "bg-whatsapp-container text-on-whatsapp-container" : "bg-warning-container text-on-warning-container", narrow && "lg:hidden")}>
+              <span className={cn("size-2 shrink-0 rounded-full", live ? "bg-whatsapp" : "bg-warning")} />
+              {live ? "WhatsApp Cloud API: Live" : "WhatsApp: Mock mode"}
+            </div>
+            <nav aria-label="Main navigation" className="-mx-1 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-1">
+              {groups.map((group, index) => (
+                <div key={group.title ?? index} className="flex flex-col gap-1">
+                  {group.title ? <p className={cn("px-2 pb-1 text-[11px] font-bold tracking-[0.3px] text-muted-foreground uppercase", narrow && "lg:hidden")}>{group.title}</p> : null}
+                  {group.items.map((item) => {
+                    const active = pathname === item.href || pathname.startsWith(item.href + "/");
+                    const Icon = item.icon;
+                    return (
+                      <Link
+                        key={item.href}
+                        href={item.href}
+                        title={item.label}
+                        aria-current={active ? "page" : undefined}
+                        className={cn(
+                          "flex items-center gap-2 rounded-lg px-2 py-2 text-sm font-bold transition-colors duration-100",
+                          active ? "bg-sidebar-primary text-sidebar-primary-foreground" : "text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground",
+                          narrow && "lg:justify-center",
+                        )}
+                      >
+                        <Icon className="size-[18px] shrink-0" />
+                        <span className={cn("flex-1 truncate", narrow && "lg:hidden")}>{item.label}</span>
+                        {item.badge ? (
+                          <span className={cn("rounded-full px-1.5 text-[11px] font-bold", active ? "bg-primary-foreground text-primary" : "bg-primary text-primary-foreground", narrow && "lg:hidden")}>{item.badge}</span>
+                        ) : null}
+                      </Link>
+                    );
+                  })}
+                </div>
+              ))}
+            </nav>
           </div>
-          <nav className="flex flex-1 flex-col gap-1 px-3">
-            {visibleNav.map((item) => {
-              const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
-              const Icon = item.icon;
-              return (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  aria-current={active ? "page" : undefined}
-                  className={`flex items-center gap-2 rounded-lg px-3 py-2 text-sm ${
-                    active
-                      ? "bg-sidebar-accent text-sidebar-accent-foreground"
-                      : "text-sidebar-foreground/80 hover:bg-sidebar-accent/80"
-                  }`}
-                >
-                  <Icon className="size-4" />
-                  {item.label}
-                </Link>
-              );
-            })}
-          </nav>
           <div className="border-t border-sidebar-border p-4">
-            <div className="flex items-center gap-3">
-              <span className="grid size-9 place-items-center rounded-full bg-sidebar-accent text-xs font-medium">
-                {initials(session.user.name)}
-              </span>
-              <div className="min-w-0">
-                <p className="truncate text-sm">{session.user.name}</p>
-                <Badge variant="outline" className="mt-1 border-sidebar-border text-sidebar-foreground">
-                  {roleLabel(session.user.role)}
-                </Badge>
+            <div className={cn("flex items-center gap-3", narrow && "lg:justify-center")}>
+              <span className="grid size-9 shrink-0 place-items-center rounded-full bg-secondary text-xs font-bold text-secondary-foreground">{initials(session.user.name)}</span>
+              <div className={cn("min-w-0", narrow && "lg:hidden")}>
+                <p className="truncate text-sm font-bold">{session.user.name}</p>
+                <p className="text-xs text-muted-foreground">{roleLabel(session.user.role)}</p>
               </div>
             </div>
-            <Button
-              variant="ghost"
-              className="mt-3 w-full justify-start text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground"
-              onClick={() => void logout()}
-            >
-              <LogOut />
-              Sign out
-            </Button>
+            <button type="button" onClick={() => void logout()} title="Sign out" className={cn("mt-3 flex w-full items-center gap-2 rounded-lg px-2 py-2 text-sm font-bold text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground", narrow && "lg:justify-center")}>
+              <LogOut className="size-4" />
+              <span className={cn(narrow && "lg:hidden")}>Sign out</span>
+            </button>
           </div>
         </aside>
-        <div className="flex min-w-0 flex-1 flex-col">
-          <div className="flex items-center justify-between border-b bg-card px-4 py-3 md:hidden">
-            <div>
-              <p className="font-display text-xl leading-none">Practiq</p>
-              <p className="text-xs text-muted-foreground">{session.workspace.name}</p>
-            </div>
-            <Button variant="outline" size="sm" onClick={() => void logout()}>
-              Sign out
-            </Button>
-          </div>
-          <div className="min-h-0 flex-1 overflow-y-auto pb-16 md:pb-0">{children}</div>
+        <div className="flex min-w-0 flex-1 flex-col print:block">
+          <header className="sticky top-0 z-20 flex h-16 print:hidden shrink-0 items-center gap-3 border-b bg-background/95 px-4 backdrop-blur md:px-6">
+            <button type="button" aria-label="Open menu" className="rounded-lg p-2 text-muted-foreground hover:bg-muted lg:hidden" onClick={() => setDrawer(true)}>
+              <Menu className="size-5" />
+            </button>
+            <h1 className="min-w-0 flex-1 truncate font-display text-2xl font-bold">{titleFor(pathname)}</h1>
+            <span className="hidden max-w-56 truncate rounded-lg border bg-card px-3 py-1.5 text-xs font-bold text-muted-foreground sm:inline">{session.workspace.name}</span>
+            <button type="button" aria-label={dark ? "Light mode" : "Dark mode"} onClick={toggleDark} className="rounded-lg p-2 text-muted-foreground hover:bg-muted">
+              {dark ? <Sun className="size-5" /> : <Moon className="size-5" />}
+            </button>
+          </header>
+          <main className="min-h-0 flex-1 overflow-y-auto print:overflow-visible">{children}</main>
         </div>
-        <nav className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-6 border-t bg-card md:hidden">
-          {visibleNav.map((item) => {
-            const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
-            const Icon = item.icon;
-            return (
-              <Link
-                key={item.href}
-                href={item.href}
-                className={`flex flex-col items-center gap-1 py-2 text-xs ${active ? "text-primary" : "text-muted-foreground"}`}
-              >
-                <Icon className="size-4" />
-                {item.label}
-              </Link>
-            );
-          })}
-        </nav>
       </div>
     </SessionContext.Provider>
   );

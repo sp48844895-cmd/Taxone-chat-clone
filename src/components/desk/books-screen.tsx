@@ -1,13 +1,16 @@
 "use client";
 
+import { ArrowLeft, Download, FileDown, Printer, RotateCcw, Undo2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import type { InvoiceModel } from "@/lib/invoice/model";
 
 import { api } from "./api";
+import { InvoiceView } from "./invoice-view";
+import { Page, StatusBadge, inr, kindLabel, shortDate } from "./ui-kit";
 
 type Row = {
   id: string;
@@ -49,6 +52,7 @@ type Detail = {
     client: { name: string };
   };
   logs: { id: string; status: string; message: string }[];
+  invoice: InvoiceModel | null;
 };
 
 export function BooksScreen() {
@@ -69,7 +73,7 @@ export function BooksScreen() {
     if (status) query.set("status", status);
     if (source) query.set("source", source);
     const timer = window.setTimeout(() => {
-      api<Payload>(`/api/books?${query.toString()}`)
+      api<Payload>("/api/books?" + query.toString())
         .then(setData)
         .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : "Could not load books."));
     }, 0);
@@ -81,7 +85,7 @@ export function BooksScreen() {
       return;
     }
     const timer = window.setTimeout(() => {
-      api<Detail>(`/api/books/${voucherId}`).then(setDetail).catch((caught: unknown) => {
+      api<Detail>("/api/books/" + voucherId).then(setDetail).catch((caught: unknown) => {
         setError(caught instanceof Error ? caught.message : "Could not load the voucher.");
       });
     }, 0);
@@ -91,80 +95,109 @@ export function BooksScreen() {
   async function act(action: "retry" | "undo") {
     if (!voucherId) return;
     try {
-      setDetail(await api<Detail>(`/api/books/${voucherId}`, { method: "POST", body: JSON.stringify({ action }) }));
+      setDetail(await api<Detail>("/api/books/" + voucherId, { method: "POST", body: JSON.stringify({ action }) }));
       toast.success(action === "retry" ? "Retry queued." : "Undo queued.");
     } catch (caught) {
       toast.error(caught instanceof Error ? caught.message : "Request failed.");
     }
   }
 
-  if (error) return <p className="p-6 text-sm text-destructive">{error}</p>;
+  if (error) return <Page><p className="text-sm text-destructive">{error}</p></Page>;
   if (detail && voucherId) {
     const voucher = detail.voucher;
     return (
-      <div className="mx-auto grid max-w-3xl gap-4 px-4 py-6">
-        <button type="button" className="text-left text-sm underline" onClick={() => { setDetail(null); router.push("/books"); }}>Back to books</button>
-        <h1 className="font-display text-3xl">{voucher.voucherNumber}</h1>
-        <p className="text-sm text-muted-foreground">{voucher.client.name} · {voucher.voucherDate} · {voucher.kind} · {voucher.source} · {voucher.status}</p>
-        <p className="text-sm">Party {voucher.partyLedger} · GSTIN {voucher.gstin || "—"} · Taxable {voucher.taxable || "—"} · CGST {voucher.cgst || "—"} · SGST {voucher.sgst || "—"} · IGST {voucher.igst || "—"} · Total ₹{voucher.amount}</p>
-        {voucher.error ? <p className="text-sm text-destructive">{voucher.error}</p> : null}
-        <ul className="text-sm">{voucher.lines.map((line) => <li key={line.id}>{line.description} {line.hsn ? `HSN ${line.hsn}` : ""} {line.quantity} · {line.amount}</li>)}</ul>
-        <div className="flex gap-2">
-          <Button onClick={() => void act("retry")}>Retry</Button>
-          <Button variant="outline" onClick={() => void act("undo")}>Undo</Button>
+      <div className="mx-auto grid w-full max-w-5xl gap-5 px-4 py-6 md:px-6 print:block print:max-w-none print:p-0">
+        <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
+          <Button variant="outline" onClick={() => { setDetail(null); router.push("/books"); }}><ArrowLeft />Back to books</Button>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" onClick={() => window.print()}><Printer />Print</Button>
+            <Button variant="outline" render={<a href={"/api/books/" + voucherId + "/pdf"} target="_blank" rel="noreferrer" />}><FileDown />PDF</Button>
+            <Button variant="outline" onClick={() => void act("undo")}><Undo2 />Undo</Button>
+            <Button onClick={() => void act("retry")}><RotateCcw />Sync to Tally</Button>
+          </div>
         </div>
-        <h2 className="font-medium">Sync log</h2>
-        <ul className="text-sm">{detail.logs.map((log) => <li key={log.id}>{log.status}: {log.message}</li>)}{detail.logs.length === 0 ? <li>No sync events yet.</li> : null}</ul>
+        {voucher.error ? <p className="rounded-lg bg-error-container px-3 py-2 text-sm text-on-error-container print:hidden">{voucher.error}</p> : null}
+        {detail.invoice ? <InvoiceView invoice={detail.invoice} /> : null}
+        <section className="rounded-xl border bg-card print:hidden">
+          <header className="border-b px-5 py-3"><h2 className="font-display text-xl font-semibold">Tally sync log</h2></header>
+          <ul className="divide-y text-sm">
+            {detail.logs.map((log) => <li key={log.id} className="flex gap-3 px-5 py-2.5"><StatusBadge status={log.status} /><span>{log.message}</span></li>)}
+            {detail.logs.length === 0 ? <li className="px-5 py-3 text-muted-foreground">No sync events yet.</li> : null}
+          </ul>
+        </section>
       </div>
     );
   }
+  const exportQuery = clientId ? "&clientId=" + clientId : "";
   return (
-    <div className="mx-auto grid max-w-6xl gap-4 px-4 py-6">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="font-display text-3xl">Books</h1>
-          <p className="text-sm text-muted-foreground">Vouchers mirrored from Tally, with the source and sync state.</p>
+    <Page wide>
+      <section className="flex flex-wrap items-end gap-3 rounded-xl border bg-card p-4">
+        <Field label="Voucher Type"><Select value={kind} onChange={setKind} options={[["", "All Types"], ["SALES", "Sales"], ["PURCHASE", "Purchase"], ["PAYMENT", "Payment"], ["RECEIPT", "Receipt"], ["CONTRA", "Contra"]]} /></Field>
+        {(data?.clients.length ?? 0) > 1 ? <Field label="Client"><Select value={clientId} onChange={setClientId} options={[["", "All clients"], ...(data?.clients ?? []).map((client) => [client.id, client.name] as [string, string])]} /></Field> : null}
+        <Field label="Status"><Select value={status} onChange={setStatus} options={[["", "All statuses"], ["DRAFT", "Draft"], ["QUEUED", "Queued"], ["PUSHED", "Synced"], ["FAILED", "Failed"]]} /></Field>
+        <Field label="Source"><Select value={source} onChange={setSource} options={[["", "All sources"], ["WHATSAPP", "WhatsApp"], ["EXCEL", "Excel"], ["BANK", "Bank"], ["PASTE", "Chat entry"], ["MANUAL", "Manual"]]} /></Field>
+        <div className="ml-auto flex gap-2">
+          <Button variant="outline" render={<a href={"/api/books?format=csv" + exportQuery} />}><Download />CSV</Button>
+          <Button render={<a href={"/api/books?format=xlsx" + exportQuery} />}><Download />Export Excel</Button>
         </div>
-        <div className="flex gap-2 text-sm">
-          <a className="underline" href={`/api/books?format=csv${clientId ? `&clientId=${clientId}` : ""}`}>CSV</a>
-          <a className="underline" href={`/api/books?format=xlsx${clientId ? `&clientId=${clientId}` : ""}`}>Excel</a>
-        </div>
-      </div>
-      <div className="flex flex-wrap gap-2">
-        <Select value={clientId} onChange={setClientId} options={[["", "All clients"], ...(data?.clients ?? []).map((client) => [client.id, client.name] as [string, string])]} />
-        <Select value={kind} onChange={setKind} options={[["", "All types"], ["SALES", "Sales"], ["PURCHASE", "Purchase"], ["PAYMENT", "Payment"], ["RECEIPT", "Receipt"], ["CONTRA", "Contra"]]} />
-        <Select value={status} onChange={setStatus} options={[["", "All statuses"], ["DRAFT", "Draft"], ["QUEUED", "Queued"], ["PUSHED", "Pushed"], ["FAILED", "Failed"]]} />
-        <Select value={source} onChange={setSource} options={[["", "All sources"], ["WHATSAPP", "WhatsApp"], ["EXCEL", "Excel"], ["BANK", "Bank"], ["PASTE", "Paste"], ["MANUAL", "Manual"]]} />
-      </div>
-      {data?.summary ? <p className="text-sm">{data.summary.count} vouchers · ₹{data.summary.total} · {data.summary.queued} waiting for Tally</p> : null}
-      <div className="overflow-x-auto rounded-xl border">
-        <table className="w-full text-left text-sm">
-          <thead className="border-b text-xs uppercase text-muted-foreground"><tr><th className="px-3 py-2">Voucher</th><th>Party</th><th>GST</th><th>Status</th></tr></thead>
-          <tbody>
-            {data?.vouchers.map((row) => (
-              <tr key={row.id} className="border-b">
-                <td className="px-3 py-2"><button type="button" className="font-medium underline" onClick={() => router.push(`/books?voucher=${row.id}`)}>{row.number}</button><p className="text-xs text-muted-foreground">{row.date} · {row.kind} · {row.source} · {row.clientName}</p></td>
-                <td>{row.party}<p className="text-xs">₹{row.amount}</p></td>
-                <td className="text-xs">{row.cgst ? `C ${row.cgst}` : ""} {row.sgst ? `S ${row.sgst}` : ""} {row.igst ? `I ${row.igst}` : ""}</td>
-                <td><Badge variant={row.status === "FAILED" ? "destructive" : "secondary"}>{row.status}</Badge></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <section>
-        <h2 className="font-medium">Masters</h2>
-        <p className="text-xs text-muted-foreground">Groups: {data?.masters.groups.slice(0, 8).join(", ") || "none yet"}</p>
-        <p className="text-xs text-muted-foreground">Ledgers: {data?.masters.ledgers.slice(0, 8).map((ledger) => ledger.name).join(", ") || "none yet"}</p>
-        <p className="text-xs text-muted-foreground">Stock: {data?.masters.stock.map((item) => `${item.kind} ${item.name}`).join(", ") || "none yet"}</p>
       </section>
-    </div>
+      <section className="overflow-hidden rounded-xl border bg-card">
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[820px] text-left text-sm">
+            <thead className="bg-surface-low text-xs font-bold text-muted-foreground">
+              <tr>
+                <th className="px-5 py-3">Date</th>
+                <th className="px-3 py-3">Type</th>
+                <th className="px-3 py-3">Party</th>
+                <th className="px-3 py-3">Invoice No.</th>
+                <th className="px-3 py-3 text-right">Amount</th>
+                <th className="px-3 py-3 text-right">GST</th>
+                <th className="px-5 py-3">Status</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y">
+              {data?.vouchers.map((row) => {
+                const tax = (Number(row.cgst) || 0) + (Number(row.sgst) || 0) + (Number(row.igst) || 0);
+                return (
+                  <tr key={row.id} className="cursor-pointer hover:bg-surface-low" onClick={() => router.push("/books?voucher=" + row.id)}>
+                    <td className="num px-5 py-3 whitespace-nowrap">{shortDate(row.date)}</td>
+                    <td className="px-3 py-3">{kindLabel(row.kind)}</td>
+                    <td className="px-3 py-3 font-bold">{row.party}{(data?.clients.length ?? 0) > 1 ? <span className="block text-xs font-normal text-muted-foreground">{row.clientName}</span> : null}</td>
+                    <td className="px-3 py-3 font-mono text-[13px]">{row.number || "—"}</td>
+                    <td className="num px-3 py-3 text-right font-mono text-[13px]">{inr(row.amount, 2)}</td>
+                    <td className="num px-3 py-3 text-right font-mono text-[13px] text-muted-foreground">{tax ? inr(tax, 2) : "—"}</td>
+                    <td className="px-5 py-3"><StatusBadge status={row.status} /></td>
+                  </tr>
+                );
+              })}
+              {data && data.vouchers.length === 0 ? <tr><td colSpan={7} className="px-5 py-10 text-center text-muted-foreground">No vouchers yet.</td></tr> : null}
+              {!data ? <tr><td colSpan={7} className="px-5 py-10 text-center text-muted-foreground">Loading…</td></tr> : null}
+            </tbody>
+          </table>
+        </div>
+        {data?.summary ? (
+          <p className="border-t bg-surface-low px-5 py-3 text-xs text-muted-foreground">
+            Showing {data.summary.count} vouchers · Total <span className="num font-bold text-foreground">{inr(data.summary.total, 2)}</span> · {data.summary.queued} waiting for Tally
+          </p>
+        ) : null}
+      </section>
+      <section className="grid gap-1 rounded-xl border bg-card p-4 text-xs text-muted-foreground">
+        <h2 className="font-display text-lg font-semibold text-foreground">Tally masters</h2>
+        <p>Groups: {data?.masters.groups.slice(0, 8).join(", ") || "none yet"}</p>
+        <p>Ledgers: {data?.masters.ledgers.slice(0, 8).map((ledger) => ledger.name).join(", ") || "none yet"}</p>
+        <p>Stock: {data?.masters.stock.map((item) => item.kind + " " + item.name).join(", ") || "none yet"}</p>
+      </section>
+    </Page>
   );
+}
+
+function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  return <label className="grid gap-1 text-xs font-bold text-muted-foreground">{label}{children}</label>;
 }
 
 function Select({ value, onChange, options }: { value: string; onChange: (value: string) => void; options: [string, string][] }) {
   return (
-    <select className="h-9 rounded-lg border bg-background px-2 text-sm" value={value} onChange={(event) => onChange(event.target.value)}>
+    <select className="h-9 min-w-36 rounded-lg border bg-card px-2 text-sm font-normal text-foreground" value={value} onChange={(event) => onChange(event.target.value)}>
       {options.map(([id, label]) => <option key={id || label} value={id}>{label}</option>)}
     </select>
   );

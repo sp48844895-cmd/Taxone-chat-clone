@@ -3,14 +3,14 @@ import type { NextRequest } from "next/server";
 
 import { SESSION_COOKIE } from "@/lib/session";
 
-const PROTECTED = ["/inbox", "/clients", "/settings", "/tally", "/statements", "/registers", "/whatsapp", "/books", "/approvals", "/customers", "/parties", "/outbox", "/portal"];
+const PROTECTED = ["/dashboard", "/inbox", "/clients", "/settings", "/tally", "/statements", "/registers", "/whatsapp", "/books", "/approvals", "/customers", "/parties", "/outbox", "/portal"];
 
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const hasSession = Boolean(request.cookies.get(SESSION_COOKIE)?.value);
   if (pathname === "/") {
     const url = request.nextUrl.clone();
-    url.pathname = hasSession ? "/inbox" : "/login";
+    url.pathname = hasSession ? "/dashboard" : "/login";
     url.search = "";
     return NextResponse.redirect(url);
   }
@@ -23,7 +23,7 @@ export function proxy(request: NextRequest) {
   }
   if ((pathname === "/login" || pathname === "/register") && hasSession) {
     const url = request.nextUrl.clone();
-    url.pathname = "/inbox";
+    url.pathname = "/dashboard";
     url.search = "";
     return NextResponse.redirect(url);
   }
@@ -31,5 +31,5 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/", "/inbox/:path*", "/clients/:path*", "/settings/:path*", "/tally/:path*", "/statements/:path*", "/registers/:path*", "/whatsapp/:path*", "/books/:path*", "/approvals/:path*", "/customers/:path*", "/parties/:path*", "/outbox/:path*", "/portal/:path*", "/login", "/register", "/set-password", "/forgot"],
+  matcher: ["/", "/dashboard/:path*", "/inbox/:path*", "/clients/:path*", "/settings/:path*", "/tally/:path*", "/statements/:path*", "/registers/:path*", "/whatsapp/:path*", "/books/:path*", "/approvals/:path*", "/customers/:path*", "/parties/:path*", "/outbox/:path*", "/portal/:path*", "/login", "/register", "/set-password", "/forgot"],
 };
