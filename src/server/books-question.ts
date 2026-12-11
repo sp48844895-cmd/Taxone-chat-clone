@@ -1,6 +1,8 @@
 import "server-only";
 
 import { prisma } from "@/lib/db";
+import { balanceLabel, buildLedger, summarizeParties, type LedgerVoucher } from "@/lib/desk/party-ledger";
+import { outstandingText, summaryText } from "@/lib/desk/report-text";
 import { partyTokens } from "@/lib/desk/party-match";
 import { botReply, isCollectingReplies } from "@/server/bot-reply";
 import { deliverDocument } from "@/lib/whatsapp/send";
@@ -47,107 +49,53 @@ export async function answerBooksQuestion(client: Client, body: string): Promise
   const vouchers = await prisma.voucherDraft.findMany({
     where: { clientId: client.id },
     orderBy: { voucherDate: "asc" },
-    select: { kind: true, voucherDate: true, voucherNumber: true, partyLedger: true, amount: true, taxable: true, cgst: true, sgst: true, igst: true },
+    select: { id: true, status: true, createdAt: true, kind: true, voucherDate: true, voucherNumber: true, partyLedger: true, amount: true, taxable: true, cgst: true, sgst: true, igst: true },
   });
   const rows = party ? vouchers.filter((row) => row.partyLedger.toLowerCase() === party.toLowerCase() || mentions(row.partyLedger, party)) : vouchers;
-  const sum = (kind: string, field: "amount" | "taxable") => rows.filter((row) => row.kind === kind).reduce((total, row) => total + num(row[field] || row.amount), 0);
-  const count = (kind: string) => rows.filter((row) => row.kind === kind).length;
-  const sales = sum("SALES", "amount");
-  const purchases = sum("PURCHASE", "amount");
-  const receipts = sum("RECEIPT", "amount");
-  const payments = sum("PAYMENT", "amount");
   const lines: string[] = [];
 
   if (party) {
+    // Same figures as the Parties page ledger: Dr = lena hai, Cr = dena hai.
+    const ledger = buildLedger(rows as LedgerVoucher[]);
+    const summary = summarizeParties([{ id: "", name: party, gstin: "", phone: "", email: "" }], rows as LedgerVoucher[])[0]!;
     lines.push(party + " ka hisab:");
-    for (const row of rows) {
+    for (const row of ledger.rows) {
       const label = row.kind === "SALES" ? "Sale" : row.kind === "PURCHASE" ? "Purchase" : row.kind === "RECEIPT" ? "Receipt" : row.kind === "PAYMENT" ? "Payment" : row.kind;
-      lines.push("• " + row.voucherDate + " " + label + " " + row.voucherNumber + ": " + money(num(row.amount)));
+      lines.push("• " + row.date + " " + label + " " + row.number + ": " + money(row.debit || row.credit) + " (" + money(Math.abs(row.balance)) + (row.balance < -0.004 ? " Cr" : " Dr") + ")");
     }
-    if (rows.length === 0) {
+    if (ledger.rows.length === 0) {
       lines.push("Is party ki koi entry nahi hai.");
     }
-    if (count("SALES") || count("RECEIPT")) {
-      const net = sales - receipts;
-      lines.push("Sale " + money(sales) + ", Receipt " + money(receipts) + (net < 0 ? " → Customer ka advance: " + money(-net) : " → Lena (receivable): " + money(net)));
-    }
-    if (count("PURCHASE") || count("PAYMENT")) {
-      const net = purchases - payments;
-      lines.push("Purchase " + money(purchases) + ", Payment " + money(payments) + (net < 0 ? " → Supplier ko zyada diya (advance): " + money(-net) : " → Dena (payable): " + money(net)));
-    }
+    lines.push("Sale " + money(summary.sales) + " · Purchase " + money(summary.purchases) + " · Payment " + money(summary.payments) + " · Receipt " + money(summary.receipts) + " · Entries " + summary.entries);
+    const label = balanceLabel(ledger.closing);
+    lines.push(label === "Settled" ? "Balance: settled (koi lena-dena nahi)" : (label === "Lena hai" ? "Lena hai: " : "Dena hai: ") + money(Math.abs(ledger.closing)));
     await botReply(client, lines.join("\n"), false);
     return true;
   }
 
   if (asksOutstanding) {
-    const byParty = new Map<string, { sales: number; receipts: number; purchases: number; payments: number }>();
-    for (const row of vouchers) {
-      const key = row.partyLedger || "Unknown";
-      const item = byParty.get(key) ?? { sales: 0, receipts: 0, purchases: 0, payments: 0 };
-      if (row.kind === "SALES") item.sales += num(row.amount);
-      if (row.kind === "RECEIPT") item.receipts += num(row.amount);
-      if (row.kind === "PURCHASE") item.purchases += num(row.amount);
-      if (row.kind === "PAYMENT") item.payments += num(row.amount);
-      byParty.set(key, item);
-    }
-    const receivable: string[] = [];
-    const payable: string[] = [];
-    let totalR = 0;
-    let totalP = 0;
-    for (const [name, item] of byParty) {
-      const r = item.sales - item.receipts;
-      const p = item.purchases - item.payments;
-      if (r > 0.004) {
-        receivable.push("• " + name + ": " + money(r));
-        totalR += r;
-      } else if (r < -0.004) {
-        receivable.push("• " + name + ": advance " + money(-r));
-      }
-      if (p > 0.004) {
-        payable.push("• " + name + ": " + money(p));
-        totalP += p;
-      } else if (p < -0.004) {
-        payable.push("• " + name + ": advance diya " + money(-p));
-      }
-    }
-    lines.push("Outstanding:");
-    lines.push("Lena hai (customers se): " + money(totalR));
-    lines.push(...receivable);
-    lines.push("Dena hai (suppliers ko): " + money(totalP));
-    lines.push(...payable);
-    if (byParty.size === 0) {
-      lines.push("Koi outstanding nahi hai.");
-    }
-    await botReply(client, lines.join("\n"), false);
+    await botReply(client, outstandingText(vouchers as LedgerVoucher[], "0000-01-01", "9999-12-31").replace(" (01-01-0000 se 31-12-9999)", " (ab tak)"), false);
     return true;
   }
 
-  const gst = (kind: string) => rows.filter((row) => row.kind === kind).reduce((total, row) => total + num(row.cgst) + num(row.sgst) + num(row.igst), 0);
-  if (asksSale) {
-    lines.push("Total sale: " + money(sales) + " (" + count("SALES") + " bill, taxable " + money(sum("SALES", "taxable")) + " + GST " + money(gst("SALES")) + ")");
+  if (asksSale && asksPurchase) {
+    const a = summaryText("sales", vouchers as LedgerVoucher[], "0000-01-01", "9999-12-31").replace(" (01-01-0000 se 31-12-9999)", " (ab tak)");
+    const b = summaryText("purchases", vouchers as LedgerVoucher[], "0000-01-01", "9999-12-31").replace(" (01-01-0000 se 31-12-9999)", " (ab tak)");
+    await botReply(client, a + "\n\n" + b, false);
+    return true;
   }
-  if (asksPurchase) {
-    lines.push("Total purchase: " + money(purchases) + " (" + count("PURCHASE") + " bill, taxable " + money(sum("PURCHASE", "taxable")) + " + GST " + money(gst("PURCHASE")) + ")");
-  }
-  if (!asksSale && !asksPurchase && RECEIPT.test(text)) {
-    lines.push("Total receipt: " + money(receipts) + " (" + count("RECEIPT") + ")");
-  }
-  if (!asksSale && !asksPurchase && PAYMENT.test(text)) {
-    lines.push("Total payment: " + money(payments) + " (" + count("PAYMENT") + ")");
-  }
-  if (asksPurchase && !asksSale) {
-    for (const row of rows.filter((item) => item.kind === "PURCHASE")) {
-      lines.push("• " + row.voucherDate + " " + row.partyLedger + " " + row.voucherNumber + ": " + money(num(row.amount)));
+  if (asksSale || asksPurchase || RECEIPT.test(text) || PAYMENT.test(text)) {
+    if (!asksSale && !asksPurchase) {
+      const kind = RECEIPT.test(text) ? "RECEIPT" : "PAYMENT";
+      const list = vouchers.filter((row) => row.kind === kind);
+      const total = list.reduce((sum, row) => sum + num(row.amount), 0);
+      await botReply(client, "*" + (kind === "RECEIPT" ? "Total receipt" : "Total payment") + ":* " + money(total) + " (" + list.length + " entries)", false);
+      return true;
     }
+    await botReply(client, summaryText(asksSale ? "sales" : "purchases", vouchers as LedgerVoucher[], "0000-01-01", "9999-12-31").replace(" (01-01-0000 se 31-12-9999)", " (ab tak)"), false);
+    return true;
   }
-  if (asksSale && !asksPurchase) {
-    for (const row of rows.filter((item) => item.kind === "SALES")) {
-      lines.push("• " + row.voucherDate + " " + row.partyLedger + " " + row.voucherNumber + ": " + money(num(row.amount)));
-    }
-  }
-  lines.push("Party ka hisab dekhne ke liye party ka naam likhiye, jaise: Akash Trader ka hisab");
-  await botReply(client, lines.join("\n"), false);
-  return true;
+  return false;
 }
 
 /** Sends the GST tax invoice PDF for a saved sale or purchase right away. */

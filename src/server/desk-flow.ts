@@ -7,6 +7,7 @@ import { classifySelfService, selfServiceTitle, type SelfServiceKind } from "@/l
 import { fieldQuestion, nextMissingField, type IntakeDraft, type IntakeField } from "@/lib/desk/fields";
 import { confirmWord, parseAnswer, parseEntry } from "@/lib/desk/parse-entry";
 import { inrPdf, reportPdf } from "@/lib/pdf/report-pdf";
+import { bankText, outstandingText, summaryText } from "@/lib/desk/report-text";
 import { checkGstin } from "@/lib/identity";
 import { postingKey } from "@/lib/tally/posting";
 import { deliverDocument } from "@/lib/whatsapp/send";
@@ -345,9 +346,13 @@ async function replySelfService(
     : vouchers
         .filter((voucher) => kind === "sales" ? voucher.kind === "SALES" : kind === "purchases" ? voucher.kind === "PURCHASE" : true)
         .map((voucher) => [voucher.voucherDate, voucher.voucherNumber, voucher.partyLedger, voucher.kind, voucher.amount, voucher.cgst, voucher.sgst, voucher.igst]);
-  const total = rows.reduce((sum, row) => sum + Number(row[kind === "bank" ? 2 : 4] || row[3] || 0), 0);
   const title = selfServiceTitle(kind, client.summaryLanguage);
-  const text = `${title} ${from} se ${to}\nRows: ${rows.length}\nTotal: ₹${total.toFixed(2)}\nSirf aapke khud ke books. Excel aur PDF saath me hai.`;
+  const periodVouchers = vouchers.filter((voucher) => kind === "sales" ? voucher.kind === "SALES" : kind === "purchases" ? voucher.kind === "PURCHASE" : kind === "gst" ? voucher.kind === "SALES" || voucher.kind === "PURCHASE" : true);
+  const text = kind === "bank"
+    ? bankText(bank, from, to)
+    : kind === "outstanding"
+      ? outstandingText(periodVouchers, from, to)
+      : summaryText(kind, periodVouchers, from, to);
   if (isCollectingReplies()) {
     await botReply(client, text);
     return;

@@ -1,0 +1,673 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Parties — Shree Ganesh Hardware | Practiq</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'light-primary': '#247A4B',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#14532D',
+        'light-on-primary-container': '#B1F2BE',
+        'light-secondary': '#4D6451',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#CCE7CE',
+        'light-on-secondary-container': '#1F3525',
+        'light-tertiary': '#591D28',
+        'light-on-tertiary': '#FFFFFF',
+        'light-tertiary-container': '#FFD9DC',
+        'light-on-tertiary-container': '#3C0613',
+        'light-error': '#BA1A1A',
+        'light-on-error': '#FFFFFF',
+        'light-error-container': '#FFDAD6',
+        'light-on-error-container': '#93000A',
+        'light-success': '#247A4B',
+        'light-on-success': '#FFFFFF',
+        'light-success-container': '#DCFCE7',
+        'light-on-success-container': '#14532D',
+        'light-warning': '#92400E',
+        'light-on-warning': '#FFFFFF',
+        'light-warning-container': '#FEF3C7',
+        'light-on-warning-container': '#78350F',
+        'light-info': '#1E40AF',
+        'light-on-info': '#FFFFFF',
+        'light-info-container': '#DBEAFE',
+        'light-on-info-container': '#1E3A8A',
+        'light-whatsapp': '#15803D',
+        'light-on-whatsapp': '#FFFFFF',
+        'light-whatsapp-container': '#E7F8EE',
+        'light-on-whatsapp-container': '#0F5132',
+        'light-background': '#F8FAF4',
+        'light-on-background': '#191C19',
+        'light-surface': '#F8FAF4',
+        'light-surface-dim': '#D8DBD5',
+        'light-surface-bright': '#FFFFFF',
+        'light-surface-container-lowest': '#FFFFFF',
+        'light-surface-container-low': '#F2F4EE',
+        'light-surface-container': '#ECEFE9',
+        'light-surface-container-high': '#E7E9E3',
+        'light-surface-container-highest': '#E1E3DD',
+        'light-on-surface': '#191C19',
+        'light-surface-variant': '#DCE5DA',
+        'light-on-surface-variant': '#404941',
+        'light-outline': '#717970',
+        'light-outline-variant': '#C0C9BE',
+        'light-inverse-surface': '#2E312D',
+        'light-inverse-on-surface': '#EFF2EB',
+        'light-inverse-primary': '#96D5A3',
+        'dark-primary': '#96D5A3',
+        'dark-on-primary': '#00391A',
+        'dark-primary-container': '#14532D',
+        'dark-on-primary-container': '#C3FFCE',
+        'dark-secondary': '#B3CDB5',
+        'dark-on-secondary': '#1F3525',
+        'dark-secondary-container': '#354C3A',
+        'dark-on-secondary-container': '#CFE9D1',
+        'dark-tertiary': '#FFB2BB',
+        'dark-on-tertiary': '#571C27',
+        'dark-tertiary-container': '#73323D',
+        'dark-on-tertiary-container': '#FFD9DC',
+        'dark-error': '#FFB4AB',
+        'dark-on-error': '#690005',
+        'dark-error-container': '#93000A',
+        'dark-on-error-container': '#FFDAD6',
+        'dark-success': '#86EFAC',
+        'dark-on-success': '#00391A',
+        'dark-success-container': '#14532D',
+        'dark-on-success-container': '#DCFCE7',
+        'dark-warning': '#FCD34D',
+        'dark-on-warning': '#451A03',
+        'dark-warning-container': '#78350F',
+        'dark-on-warning-container': '#FEF3C7',
+        'dark-info': '#93C5FD',
+        'dark-on-info': '#1E3A8A',
+        'dark-info-container': '#1E3A8A',
+        'dark-on-info-container': '#DBEAFE',
+        'dark-whatsapp': '#4ADE80',
+        'dark-on-whatsapp': '#00391A',
+        'dark-whatsapp-container': '#0F3D24',
+        'dark-on-whatsapp-container': '#BBF7D0',
+        'dark-background': '#111411',
+        'dark-on-background': '#E1E3DD',
+        'dark-surface': '#111411',
+        'dark-surface-dim': '#0C0F0C',
+        'dark-surface-bright': '#373A36',
+        'dark-surface-container-lowest': '#0C0F0C',
+        'dark-surface-container-low': '#191C19',
+        'dark-surface-container': '#1D201D',
+        'dark-surface-container-high': '#272B27',
+        'dark-surface-container-highest': '#323632',
+        'dark-on-surface': '#E1E3DD',
+        'dark-surface-variant': '#404941',
+        'dark-on-surface-variant': '#C0C9BE',
+        'dark-outline': '#8A9389',
+        'dark-outline-variant': '#404941',
+        'dark-inverse-surface': '#E1E3DD',
+        'dark-inverse-on-surface': '#2E312D',
+        'dark-inverse-primary': '#2E6A41',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '20px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '32px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Cormorant"', 'sans-serif'],
+        'headline': ['"Cormorant"', 'sans-serif'],
+        'title': ['"Lato"', 'sans-serif'],
+        'body': ['"Lato"', 'sans-serif'],
+        'label': ['"Lato"', 'sans-serif'],
+        'mono': ['"Spline Sans Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['40px', { lineHeight: '46px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['30px', { lineHeight: '36px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-lg': ['30px', { lineHeight: '36px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-md': ['24px', { lineHeight: '30px', letterSpacing: '0px', fontWeight: '700' }],
+        'headline-sm': ['20px', { lineHeight: '26px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-lg': ['18px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '700' }],
+        'title-md': ['16px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '700' }],
+        'title-sm': ['14px', { lineHeight: '20px', letterSpacing: '0.1px', fontWeight: '700' }],
+        'body-lg': ['16px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.1px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0.1px', fontWeight: '700' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '700' }],
+        'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.3px', fontWeight: '700' }],
+        'mono-md': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '500' }],
+        'mono-sm': ['11px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'surface-enter': '220ms',
+        'surface-exit': '150ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant:wght@600;700&amp;family=Lato:wght@400;700&amp;family=Spline+Sans+Mono:wght@500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>.material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }</style>
+</head>
+<body class="bg-light-background text-light-on-background dark:bg-dark-background dark:text-dark-on-background font-body antialiased">
+  <div class="min-h-[1024px] flex" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+    <div id="sidebar-backdrop" class="hidden fixed inset-0 z-30 bg-black/40 lg:hidden"></div>
+
+    <!-- Collapsible Left Sidebar (Customer Admin Shell) -->
+    <aside id="sidebar" class="fixed lg:sticky top-0 left-0 z-40 min-h-[1024px] w-64 -translate-x-full lg:translate-x-0 bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-r border-light-outline-variant dark:border-dark-outline-variant flex flex-col justify-between transition-transform duration-surface-enter" data-stitch-vh="min-h-[1024px]===min-h-screen">
+      <div class="p-gutter-md flex flex-col gap-gutter-md">
+        <div class="flex items-center justify-between gap-gutter-sm">
+          <div class="flex items-center gap-gutter-sm min-w-0">
+            <div class="w-9 h-9 rounded-md bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary flex items-center justify-center shrink-0">
+              <span class="material-symbols-outlined text-[20px]">account_balance_wallet</span>
+            </div>
+            <div class="sidebar-label min-w-0">
+              <p data-design-text-token="headline-sm" class="font-headline text-headline-sm text-light-on-surface dark:text-dark-on-surface leading-tight">Practiq</p>
+              <p data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">Shree Ganesh Hardware</p>
+            </div>
+          </div>
+          <button id="collapse-btn" type="button" aria-label="Collapse sidebar" class="hidden lg:inline-flex p-1.5 rounded-DEFAULT text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container">
+            <span class="material-symbols-outlined text-[18px]">dock_to_left</span>
+          </button>
+        </div>
+
+        <div class="sidebar-label rounded-DEFAULT bg-light-whatsapp-container text-light-on-whatsapp-container dark:bg-dark-whatsapp-container dark:text-dark-on-whatsapp-container px-gutter-sm py-1.5 flex items-center gap-gutter-xs">
+          <span class="w-2 h-2 rounded-full bg-light-whatsapp dark:bg-dark-whatsapp shrink-0"></span>
+          <span data-design-text-token="label-sm" class="font-label text-label-sm">WhatsApp Bot: Active</span>
+        </div>
+
+        <nav aria-label="Customer Admin navigation" class="flex flex-col gap-1">
+          <a href="../customer-dashboard/CustomerDashboard.html" class="flex items-center gap-gutter-sm px-gutter-sm py-2 rounded-DEFAULT text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container">
+            <span class="material-symbols-outlined text-[20px] shrink-0">dashboard</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Dashboard</span>
+          </a>
+          <a href="../customer-inbox/CustomerInbox.html" class="flex items-center justify-between gap-gutter-sm px-gutter-sm py-2 rounded-DEFAULT text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container">
+            <span class="flex items-center gap-gutter-sm">
+              <span class="material-symbols-outlined text-[20px] shrink-0">chat</span>
+              <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Inbox</span>
+            </span>
+            <span data-component-id="badge-numeric" data-component-type="badge" data-component-variant="numeric" class="sidebar-label inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container">
+              <span data-design-text-token="label-sm" class="font-label text-label-sm tabular-nums">3</span>
+            </span>
+          </a>
+          <a href="../customer-books/CustomerBooks.html" class="flex items-center gap-gutter-sm px-gutter-sm py-2 rounded-DEFAULT text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container">
+            <span class="material-symbols-outlined text-[20px] shrink-0">menu_book</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Books</span>
+          </a>
+          <a href="#" aria-current="page" class="flex items-center gap-gutter-sm px-gutter-sm py-2 rounded-DEFAULT bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary">
+            <span class="material-symbols-outlined text-[20px] shrink-0">groups</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Parties</span>
+          </a>
+          <a href="#" class="flex items-center gap-gutter-sm px-gutter-sm py-2 rounded-DEFAULT text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container">
+            <span class="material-symbols-outlined text-[20px] shrink-0">receipt_long</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Statements</span>
+          </a>
+          <a href="#" class="flex items-center gap-gutter-sm px-gutter-sm py-2 rounded-DEFAULT text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container">
+            <span class="material-symbols-outlined text-[20px] shrink-0">sync</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Tally</span>
+          </a>
+          <a href="#" class="flex items-center gap-gutter-sm px-gutter-sm py-2 rounded-DEFAULT text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container">
+            <span class="material-symbols-outlined text-[20px] shrink-0">outbox</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Outbox</span>
+          </a>
+          <a href="#" class="flex items-center gap-gutter-sm px-gutter-sm py-2 rounded-DEFAULT text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container">
+            <span class="material-symbols-outlined text-[20px] shrink-0">settings</span>
+            <span data-design-text-token="label-lg" class="sidebar-label font-label text-label-lg">Settings</span>
+          </a>
+        </nav>
+      </div>
+
+      <div class="p-gutter-md border-t border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-gutter-sm">
+        <div class="flex items-center gap-gutter-sm">
+          <div class="w-9 h-9 rounded-full bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container flex items-center justify-center shrink-0">
+            <span data-design-text-token="label-md" class="font-label text-label-md">RG</span>
+          </div>
+          <div class="sidebar-label min-w-0 flex-1">
+            <p data-design-text-token="title-sm" class="font-title text-title-sm text-light-on-surface dark:text-dark-on-surface truncate">Rajesh Gupta</p>
+            <span data-design-text-token="label-sm" class="inline-block font-label text-label-sm px-1.5 py-0.5 rounded-sm bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container">Admin</span>
+          </div>
+        </div>
+        <a href="../login/Login.html" class="sidebar-label flex items-center gap-gutter-sm px-gutter-sm py-1.5 rounded-DEFAULT text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container">
+          <span class="material-symbols-outlined text-[18px]">logout</span>
+          <span data-design-text-token="label-md" class="font-label text-label-md">Sign out</span>
+        </a>
+      </div>
+    </aside>
+
+    <!-- Main Column -->
+    <div class="flex-1 min-w-0 flex flex-col">
+      <!-- Top Bar -->
+      <header class="sticky top-0 z-20 h-16 bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-b border-light-outline-variant dark:border-dark-outline-variant px-gutter-md lg:px-gutter-lg flex items-center justify-between gap-gutter-md">
+        <div class="flex items-center gap-gutter-sm">
+          <button id="mobile-menu-btn" type="button" aria-label="Open navigation" class="lg:hidden p-2 rounded-DEFAULT text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container dark:hover:bg-dark-surface-container">
+            <span class="material-symbols-outlined text-[22px]">menu</span>
+          </button>
+          <h1 data-design-text-token="headline-md" class="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">Parties</h1>
+        </div>
+
+        <div class="flex items-center gap-gutter-sm md:gap-gutter-md">
+          <div class="hidden md:flex relative w-64">
+            <span class="material-symbols-outlined text-[18px] absolute left-3 top-2.5 text-light-on-surface-variant dark:text-dark-on-surface-variant">search</span>
+            <input id="party-search" type="search" oninput="filterParties()" placeholder="Search party, GSTIN, phone..." class="w-full pl-9 pr-3 py-1.5 rounded-DEFAULT bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-body-md text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline">
+          </div>
+
+          <button id="theme-toggle" type="button" aria-label="Toggle dark mode" class="p-2 rounded-DEFAULT border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container">
+            <span class="material-symbols-outlined text-[20px]" id="theme-icon">dark_mode</span>
+          </button>
+
+          <button type="button" aria-label="Notifications" class="relative p-2 rounded-DEFAULT border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container">
+            <span class="material-symbols-outlined text-[20px]">notifications</span>
+            <span data-component-id="badge-dot" data-component-type="badge" data-component-variant="dot" class="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-light-whatsapp dark:bg-dark-whatsapp"></span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Main Scrollable Content -->
+      <main class="flex-1 overflow-y-auto p-gutter-md lg:p-gutter-lg flex flex-col gap-gutter-lg">
+
+        <!-- KPI Summary Strip -->
+        <section aria-label="Party summary" class="grid grid-cols-2 lg:grid-cols-4 gap-gutter-md">
+          <div class="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col gap-1">
+            <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Total Parties</span>
+            <p data-design-text-token="headline-md" class="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface tabular-nums">24</p>
+            <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">18 GST-registered · 6 unregistered</span>
+          </div>
+          <div class="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col gap-1">
+            <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Receivables (Debtors)</span>
+            <p data-design-text-token="headline-md" class="font-headline text-headline-md text-light-success dark:text-dark-success tabular-nums">₹4,15,800</p>
+            <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Across 11 active customers</span>
+          </div>
+          <div class="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col gap-1">
+            <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Payables (Creditors)</span>
+            <p data-design-text-token="headline-md" class="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface tabular-nums">₹2,08,450</p>
+            <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Across 7 suppliers</span>
+          </div>
+          <div class="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col gap-1">
+            <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Missing GSTIN / Phone</span>
+            <p data-design-text-token="headline-md" class="font-headline text-headline-md text-light-warning dark:text-dark-warning tabular-nums">3 parties</p>
+            <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Needs review before GSTR-1</span>
+          </div>
+        </section>
+
+        <!-- Main Workspace Grid: Directory (8 cols) + Add/Edit Party Form (4 cols) -->
+        <section class="grid grid-cols-1 xl:grid-cols-12 gap-gutter-lg items-start">
+
+          <!-- Left: Party Directory Card -->
+          <div class="xl:col-span-8 rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant overflow-hidden">
+            <!-- Toolbar -->
+            <div class="p-gutter-md border-b border-light-outline-variant dark:border-dark-outline-variant flex flex-wrap items-center justify-between gap-gutter-md">
+              <div class="flex flex-wrap items-center gap-gutter-xs" role="tablist" aria-label="Party filters">
+                <button type="button" onclick="setCategory(&#39;ALL&#39;, this)" class="cat-tab px-3 py-1.5 rounded-DEFAULT bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-md">All (6)</button>
+                <button type="button" onclick="setCategory(&#39;Debtor&#39;, this)" class="cat-tab px-3 py-1.5 rounded-DEFAULT text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container font-label text-label-md">Receivables</button>
+                <button type="button" onclick="setCategory(&#39;Creditor&#39;, this)" class="cat-tab px-3 py-1.5 rounded-DEFAULT text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container font-label text-label-md">Payables</button>
+                <button type="button" onclick="setCategory(&#39;Incomplete&#39;, this)" class="cat-tab px-3 py-1.5 rounded-DEFAULT text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container font-label text-label-md">Missing Info</button>
+              </div>
+
+              <div class="flex items-center gap-gutter-sm">
+                <button type="button" onclick="resetPartyForm()" class="inline-flex items-center gap-gutter-xs px-3 py-1.5 rounded-DEFAULT bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary hover:opacity-90">
+                  <span class="material-symbols-outlined text-[18px]">person_add</span>
+                  <span data-design-text-token="label-md" class="font-label text-label-md">Add Party</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Table -->
+            <div class="overflow-x-auto">
+              <table class="w-full text-left border-collapse">
+                <thead class="bg-light-surface-container-low dark:bg-dark-surface-container border-b border-light-outline-variant dark:border-dark-outline-variant">
+                  <tr>
+                    <th scope="col" class="px-3 py-2.5 font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Party</th>
+                    <th scope="col" class="px-3 py-2.5 font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">GSTIN</th>
+                    <th scope="col" class="px-3 py-2.5 font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Phone</th>
+                    <th scope="col" class="px-3 py-2.5 font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant text-right">Balance</th>
+                    <th scope="col" class="px-3 py-2.5 font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody id="party-rows" class="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
+                  <tr data-cat="Debtor" class="hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container">
+                    <td class="px-3 py-2.5">
+                      <div class="flex items-center gap-2.5">
+                        <div class="w-8 h-8 rounded-full bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container flex items-center justify-center shrink-0">
+                          <span class="font-label text-label-sm">VB</span>
+                        </div>
+                        <div class="min-w-0">
+                          <p data-design-text-token="title-sm" class="font-title text-title-sm text-light-on-surface dark:text-dark-on-surface">Verma Builders</p>
+                          <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Debtor · Pune</span>
+                        </div>
+                      </div>
+                    </td>
+                    <td class="px-3 py-2.5 font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface whitespace-nowrap">27AAACV8821K1Z9</td>
+                    <td class="px-3 py-2.5 font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap">+91 98114 30921</td>
+                    <td class="px-3 py-2.5 text-right whitespace-nowrap">
+                      <span class="font-mono text-mono-md text-light-success dark:text-dark-success tabular-nums">₹1,42,500</span>
+                      <span class="block font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Receivable</span>
+                    </td>
+                    <td class="px-3 py-2.5 text-right whitespace-nowrap">
+                      <button type="button" onclick="editParty(&#39;Verma Builders&#39;, &#39;27AAACV8821K1Z9&#39;, &#39;+91 98114 30921&#39;, &#39;accounts@vermabuilders.in&#39;, &#39;Debtor&#39;)" class="px-2.5 py-1 rounded-DEFAULT border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container dark:hover:bg-dark-surface-container font-label text-label-sm">Edit</button>
+                    </td>
+                  </tr>
+
+                  <tr data-cat="Debtor" class="hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container">
+                    <td class="px-3 py-2.5">
+                      <div class="flex items-center gap-2.5">
+                        <div class="w-8 h-8 rounded-full bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container flex items-center justify-center shrink-0">
+                          <span class="font-label text-label-sm">MT</span>
+                        </div>
+                        <div class="min-w-0">
+                          <p data-design-text-token="title-sm" class="font-title text-title-sm text-light-on-surface dark:text-dark-on-surface">Mehta Traders</p>
+                          <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Debtor · Mumbai</span>
+                        </div>
+                      </div>
+                    </td>
+                    <td class="px-3 py-2.5 font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface whitespace-nowrap">27AABCM4109F1Z2</td>
+                    <td class="px-3 py-2.5 font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap">+91 98201 77410</td>
+                    <td class="px-3 py-2.5 text-right whitespace-nowrap">
+                      <span class="font-mono text-mono-md text-light-success dark:text-dark-success tabular-nums">₹98,300</span>
+                      <span class="block font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Receivable</span>
+                    </td>
+                    <td class="px-3 py-2.5 text-right whitespace-nowrap">
+                      <button type="button" onclick="editParty(&#39;Mehta Traders&#39;, &#39;27AABCM4109F1Z2&#39;, &#39;+91 98201 77410&#39;, &#39;mehta.traders@gmail.com&#39;, &#39;Debtor&#39;)" class="px-2.5 py-1 rounded-DEFAULT border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container dark:hover:bg-dark-surface-container font-label text-label-sm">Edit</button>
+                    </td>
+                  </tr>
+
+                  <tr data-cat="Creditor" class="hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container">
+                    <td class="px-3 py-2.5">
+                      <div class="flex items-center gap-2.5">
+                        <div class="w-8 h-8 rounded-full bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container flex items-center justify-center shrink-0">
+                          <span class="font-label text-label-sm">JS</span>
+                        </div>
+                        <div class="min-w-0">
+                          <p data-design-text-token="title-sm" class="font-title text-title-sm text-light-on-surface dark:text-dark-on-surface">Jindal Steel Supply</p>
+                          <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Creditor · Raigad</span>
+                        </div>
+                      </div>
+                    </td>
+                    <td class="px-3 py-2.5 font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface whitespace-nowrap">27AAACJ1920P1Z8</td>
+                    <td class="px-3 py-2.5 font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap">+91 99200 18392</td>
+                    <td class="px-3 py-2.5 text-right whitespace-nowrap">
+                      <span class="font-mono text-mono-md text-light-warning dark:text-dark-warning tabular-nums">₹1,24,000</span>
+                      <span class="block font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Payable</span>
+                    </td>
+                    <td class="px-3 py-2.5 text-right whitespace-nowrap">
+                      <button type="button" onclick="editParty(&#39;Jindal Steel Supply&#39;, &#39;27AAACJ1920P1Z8&#39;, &#39;+91 99200 18392&#39;, &#39;dispatch@jindalsupply.in&#39;, &#39;Creditor&#39;)" class="px-2.5 py-1 rounded-DEFAULT border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container dark:hover:bg-dark-surface-container font-label text-label-sm">Edit</button>
+                    </td>
+                  </tr>
+
+                  <tr data-cat="Debtor" class="hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container">
+                    <td class="px-3 py-2.5">
+                      <div class="flex items-center gap-2.5">
+                        <div class="w-8 h-8 rounded-full bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container flex items-center justify-center shrink-0">
+                          <span class="font-label text-label-sm">KI</span>
+                        </div>
+                        <div class="min-w-0">
+                          <p data-design-text-token="title-sm" class="font-title text-title-sm text-light-on-surface dark:text-dark-on-surface">Kulkarni Interiors</p>
+                          <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Debtor · Nashik</span>
+                        </div>
+                      </div>
+                    </td>
+                    <td class="px-3 py-2.5 font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface whitespace-nowrap">27AADCK5532N1Z1</td>
+                    <td class="px-3 py-2.5 font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap">+91 97654 22190</td>
+                    <td class="px-3 py-2.5 text-right whitespace-nowrap">
+                      <span class="font-mono text-mono-md text-light-success dark:text-dark-success tabular-nums">₹84,960</span>
+                      <span class="block font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Receivable</span>
+                    </td>
+                    <td class="px-3 py-2.5 text-right whitespace-nowrap">
+                      <button type="button" onclick="editParty(&#39;Kulkarni Interiors&#39;, &#39;27AADCK5532N1Z1&#39;, &#39;+91 97654 22190&#39;, &#39;kulkarni.interiors@yahoo.in&#39;, &#39;Debtor&#39;)" class="px-2.5 py-1 rounded-DEFAULT border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container dark:hover:bg-dark-surface-container font-label text-label-sm">Edit</button>
+                    </td>
+                  </tr>
+
+                  <tr data-cat="Creditor" class="hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container">
+                    <td class="px-3 py-2.5">
+                      <div class="flex items-center gap-2.5">
+                        <div class="w-8 h-8 rounded-full bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container flex items-center justify-center shrink-0">
+                          <span class="font-label text-label-sm">AP</span>
+                        </div>
+                        <div class="min-w-0">
+                          <p data-design-text-token="title-sm" class="font-title text-title-sm text-light-on-surface dark:text-dark-on-surface">Asian Paints Depot</p>
+                          <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Creditor · Pune</span>
+                        </div>
+                      </div>
+                    </td>
+                    <td class="px-3 py-2.5 font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface whitespace-nowrap">27AAACA3622K1Z4</td>
+                    <td class="px-3 py-2.5 font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap">+91 98220 44105</td>
+                    <td class="px-3 py-2.5 text-right whitespace-nowrap">
+                      <span class="font-mono text-mono-md text-light-warning dark:text-dark-warning tabular-nums">₹45,000</span>
+                      <span class="block font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Payable</span>
+                    </td>
+                    <td class="px-3 py-2.5 text-right whitespace-nowrap">
+                      <button type="button" onclick="editParty(&#39;Asian Paints Depot&#39;, &#39;27AAACA3622K1Z4&#39;, &#39;+91 98220 44105&#39;, &#39;pune.depot@asianpaints.com&#39;, &#39;Creditor&#39;)" class="px-2.5 py-1 rounded-DEFAULT border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container dark:hover:bg-dark-surface-container font-label text-label-sm">Edit</button>
+                    </td>
+                  </tr>
+
+                  <tr data-cat="Incomplete" class="hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container">
+                    <td class="px-3 py-2.5">
+                      <div class="flex items-center gap-2.5">
+                        <div class="w-8 h-8 rounded-full bg-light-warning-container text-light-on-warning-container dark:bg-dark-warning-container dark:text-dark-on-warning-container flex items-center justify-center shrink-0">
+                          <span class="font-label text-label-sm">AB</span>
+                        </div>
+                        <div class="min-w-0">
+                          <p data-design-text-token="title-sm" class="font-title text-title-sm text-light-on-surface dark:text-dark-on-surface">AB Technologies</p>
+                          <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">From WhatsApp</span>
+                        </div>
+                      </div>
+                    </td>
+                    <td class="px-3 py-2.5 whitespace-nowrap">
+                      <span class="inline-flex items-center px-2 py-0.5 rounded-full bg-light-warning-container text-light-on-warning-container dark:bg-dark-warning-container dark:text-dark-on-warning-container font-label text-label-sm">No GSTIN</span>
+                    </td>
+                    <td class="px-3 py-2.5 font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap">No phone</td>
+                    <td class="px-3 py-2.5 text-right whitespace-nowrap">
+                      <span class="font-mono text-mono-md text-light-on-surface dark:text-dark-on-surface tabular-nums">₹18,500</span>
+                      <span class="block font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Receivable</span>
+                    </td>
+                    <td class="px-3 py-2.5 text-right whitespace-nowrap">
+                      <button type="button" onclick="editParty(&#39;AB Technologies&#39;, &#39;&#39;, &#39;&#39;, &#39;&#39;, &#39;Debtor&#39;)" class="px-2.5 py-1 rounded-DEFAULT bg-light-warning-container text-light-on-warning-container dark:bg-dark-warning-container dark:text-dark-on-warning-container font-label text-label-sm">Complete</button>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <!-- Pagination -->
+            <div class="px-gutter-md py-gutter-sm border-t border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between">
+              <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Showing 1–6 of 24 parties</span>
+              <div class="flex items-center gap-gutter-xs">
+                <button type="button" disabled class="px-3 py-1 rounded-DEFAULT border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant text-label-md cursor-not-allowed">Previous</button>
+                <button type="button" class="px-3 py-1 rounded-DEFAULT border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-light-on-surface dark:text-dark-on-surface text-label-md hover:bg-light-surface-container dark:hover:bg-dark-surface-container">Next</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right: Add / Edit Party Form + Duplicate Guard -->
+          <aside aria-label="Add or edit party" class="xl:col-span-4 rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg flex flex-col gap-gutter-md">
+            <div class="flex items-start justify-between gap-gutter-sm border-b border-light-outline-variant dark:border-dark-outline-variant pb-gutter-md">
+              <div>
+                <h2 id="form-heading" data-design-text-token="title-lg" class="font-title text-title-lg text-light-on-surface dark:text-dark-on-surface">Add / Edit Party</h2>
+                <p data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mt-1 text-pretty">Duplicate GSTIN, phone, or email asks before overwriting.</p>
+              </div>
+              <span id="form-mode-badge" class="inline-flex items-center px-2.5 py-0.5 rounded-full bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container font-label text-label-sm shrink-0">New</span>
+            </div>
+
+            <form id="party-form" onsubmit="handleSaveParty(event)" class="flex flex-col gap-gutter-md">
+              <label class="flex flex-col gap-gutter-xs">
+                <span data-design-text-token="label-md" class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Party Name</span>
+                <input id="input-name" type="text" required placeholder="e.g. Verma Builders" class="w-full rounded-DEFAULT bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant px-3 py-2 text-body-md text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline">
+              </label>
+
+              <label class="flex flex-col gap-gutter-xs">
+                <span data-design-text-token="label-md" class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">GSTIN or Unregistered</span>
+                <input id="input-gstin" type="text" placeholder="27AAACV8821K1Z9 or leave blank" class="w-full rounded-DEFAULT bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant px-3 py-2 font-mono text-mono-md text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline placeholder:normal-case uppercase">
+              </label>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-1 gap-gutter-md">
+                <label class="flex flex-col gap-gutter-xs">
+                  <span data-design-text-token="label-md" class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Phone Number</span>
+                  <input id="input-phone" type="tel" placeholder="+91 98114 30921" class="w-full rounded-DEFAULT bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant px-3 py-2 font-mono text-mono-md text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline">
+                </label>
+
+                <label class="flex flex-col gap-gutter-xs">
+                  <span data-design-text-token="label-md" class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Email Address</span>
+                  <input id="input-email" type="email" placeholder="accounts@party.in" class="w-full rounded-DEFAULT bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant px-3 py-2 text-body-md text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline">
+                </label>
+              </div>
+
+              <label class="flex flex-col gap-gutter-xs">
+                <span data-design-text-token="label-md" class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">Party Ledger Type</span>
+                <select id="input-type" class="w-full rounded-DEFAULT bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant px-3 py-2 text-body-md text-light-on-surface dark:text-dark-on-surface">
+                  <option value="Debtor">Sundry Debtor (Customer)</option>
+                  <option value="Creditor">Sundry Creditor (Supplier)</option>
+                </select>
+              </label>
+
+              <!-- Duplicate Detection Guard (progressive disclosure) -->
+              <div id="duplicate-guard" class="hidden rounded-DEFAULT bg-light-warning-container text-light-on-warning-container dark:bg-dark-warning-container dark:text-dark-on-warning-container p-gutter-md flex flex-col gap-gutter-sm">
+                <div class="flex items-start gap-gutter-sm">
+                  <span class="material-symbols-outlined text-[20px] shrink-0 mt-0.5">warning</span>
+                  <div>
+                    <p data-design-text-token="title-sm" class="font-title text-title-sm">Duplicate match detected</p>
+                    <p id="duplicate-msg" data-design-text-token="body-sm" class="font-body text-body-sm mt-0.5">An existing party already uses this GSTIN or phone. Choose how to proceed:</p>
+                  </div>
+                </div>
+                <div class="flex flex-wrap items-center gap-gutter-sm pt-1">
+                  <button type="button" onclick="resolveDuplicate(&#39;update&#39;)" class="px-3 py-1.5 rounded-DEFAULT bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-md">Update existing</button>
+                  <button type="button" onclick="resolveDuplicate(&#39;create&#39;)" class="px-3 py-1.5 rounded-DEFAULT bg-light-surface-container-lowest text-light-on-surface dark:bg-dark-surface-container-low dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-md">Create new</button>
+                </div>
+              </div>
+
+              <!-- Primary Form Actions -->
+              <div class="flex items-center justify-end gap-gutter-sm pt-gutter-sm border-t border-light-outline-variant dark:border-dark-outline-variant">
+                <button type="button" onclick="resetPartyForm()" class="px-gutter-md py-gutter-sm rounded-DEFAULT border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container dark:hover:bg-dark-surface-container">
+                  <span data-design-text-token="label-lg" class="font-label text-label-lg">Cancel</span>
+                </button>
+                <button type="submit" class="px-gutter-md py-gutter-sm rounded-DEFAULT bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary hover:opacity-90">
+                  <span data-design-text-token="label-lg" class="font-label text-label-lg">Save party</span>
+                </button>
+              </div>
+            </form>
+          </aside>
+
+        </section>
+
+      </main>
+    </div>
+  </div>
+
+  <script>
+    (function() {
+      const html = document.documentElement;
+      const toggleBtn = document.getElementById('theme-toggle');
+      const themeIcon = document.getElementById('theme-icon');
+      function applyTheme(dark) {
+        if (dark) { html.classList.add('dark'); themeIcon.textContent = 'light_mode'; }
+        else { html.classList.remove('dark'); themeIcon.textContent = 'dark_mode'; }
+      }
+      toggleBtn.addEventListener('click', function() {
+        const isDark = !html.classList.contains('dark');
+        applyTheme(isDark);
+        try { localStorage.setItem('practiq-theme', isDark ? 'dark' : 'light'); } catch (e) {}
+      });
+      try { if (localStorage.getItem('practiq-theme') === 'dark') applyTheme(true); } catch (e) {}
+
+      const sidebar = document.getElementById('sidebar');
+      const backdrop = document.getElementById('sidebar-backdrop');
+      document.getElementById('mobile-menu-btn').addEventListener('click', function() {
+        sidebar.classList.remove('-translate-x-full');
+        backdrop.classList.remove('hidden');
+      });
+      backdrop.addEventListener('click', function() {
+        sidebar.classList.add('-translate-x-full');
+        backdrop.classList.add('hidden');
+      });
+      document.getElementById('collapse-btn').addEventListener('click', function() {
+        const collapsed = sidebar.classList.toggle('w-64');
+        sidebar.classList.toggle('w-[72px]', !collapsed);
+        document.querySelectorAll('.sidebar-label').forEach(el => el.classList.toggle('hidden', !collapsed));
+      });
+
+      let activeCategory = 'ALL';
+      window.setCategory = function(cat, btn) {
+        activeCategory = cat;
+        document.querySelectorAll('.cat-tab').forEach(t => {
+          t.className = 'cat-tab px-3 py-1.5 rounded-DEFAULT text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container font-label text-label-md';
+        });
+        btn.className = 'cat-tab px-3 py-1.5 rounded-DEFAULT bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-md';
+        filterParties();
+      };
+
+      window.filterParties = function() {
+        const q = (document.getElementById('party-search').value || '').toLowerCase();
+        document.querySelectorAll('#party-rows tr').forEach(row => {
+          const matchesCat = activeCategory === 'ALL' || row.dataset.cat === activeCategory;
+          const matchesQuery = !q || row.textContent.toLowerCase().includes(q);
+          row.classList.toggle('hidden', !(matchesCat && matchesQuery));
+        });
+      };
+
+      window.editParty = function(name, gstin, phone, email, type) {
+        document.getElementById('form-heading').textContent = 'Edit Party';
+        document.getElementById('form-mode-badge').textContent = 'Editing';
+        document.getElementById('input-name').value = name;
+        document.getElementById('input-gstin').value = gstin;
+        document.getElementById('input-phone').value = phone;
+        document.getElementById('input-email').value = email;
+        document.getElementById('input-type').value = type;
+        document.getElementById('duplicate-guard').classList.add('hidden');
+      };
+
+      window.resetPartyForm = function() {
+        document.getElementById('party-form').reset();
+        document.getElementById('form-heading').textContent = 'Add / Edit Party';
+        document.getElementById('form-mode-badge').textContent = 'New';
+        document.getElementById('duplicate-guard').classList.add('hidden');
+      };
+
+      window.handleSaveParty = function(e) {
+        e.preventDefault();
+        const gstin = document.getElementById('input-gstin').value.trim().toUpperCase();
+        const phone = document.getElementById('input-phone').value.trim();
+        const knownGstins = ['27AAACV8821K1Z9', '27AABCM4109F1Z2', '27AAACJ1920P1Z8'];
+        if (document.getElementById('form-mode-badge').textContent === 'New' && (knownGstins.includes(gstin) || phone === '+91 98114 30921')) {
+          document.getElementById('duplicate-guard').classList.remove('hidden');
+          return;
+        }
+        resetPartyForm();
+      };
+
+      window.resolveDuplicate = function() {
+        document.getElementById('duplicate-guard').classList.add('hidden');
+        resetPartyForm();
+      };
+    })();
+  </script>
+
+
+</body></html>
