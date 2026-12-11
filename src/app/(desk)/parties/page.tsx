@@ -35,7 +35,10 @@ const PAGE_SIZE = 10;
 const missing = (row: Row) => !row.gstin || row.gstin === "UNREGISTERED" || !row.phone;
 const initials = (name: string) => name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase() ?? "").join("") || "?";
 const partyType = (row: Row) => (row.net < -0.004 || (!(row.net > 0.004) && row.purchases > row.sales) ? "Creditor" : "Debtor");
-const phoneLabel = (phone: string) => (/^\+91\d{10}$/.test(phone) ? "+91 " + phone.slice(3, 8) + " " + phone.slice(8) : phone);
+const phoneLabel = (phone: string) => {
+  const digits = phone.replace(/[^\d]/g, "");
+  return digits.length === 12 && digits.startsWith("91") ? "+91 " + digits.slice(2, 7) + " " + digits.slice(7) : phone;
+};
 
 const inputClass = "w-full rounded-lg bg-surface-low px-3 py-2 text-sm text-foreground ring-1 ring-border placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary";
 
@@ -190,7 +193,7 @@ export default function PartiesPage() {
             <div className="flex flex-wrap items-center gap-2">
               <span className="relative">
                 <Search className="pointer-events-none absolute left-2.5 top-2 size-4 text-muted-foreground" />
-                <input type="search" className="h-8 w-48 rounded-lg bg-surface-low pl-8 pr-2 text-sm ring-1 ring-border" placeholder="Search party, GSTIN, phone..." value={query} onChange={(event) => { setQuery(event.target.value); setPage(0); }} />
+                <input type="search" className="h-8 w-56 rounded-lg bg-surface-low pl-8 pr-2 text-sm ring-1 ring-border" placeholder="Search party, GSTIN, phone..." value={query} onChange={(event) => { setQuery(event.target.value); setPage(0); }} />
               </span>
               {multi ? (
                 <select aria-label="Client" className="h-8 rounded-lg bg-surface-low px-2 text-xs ring-1 ring-border" value={clientId} onChange={(event) => { setClientId(event.target.value); setPage(0); }}>
@@ -209,13 +212,13 @@ export default function PartiesPage() {
             <table className="w-full border-collapse text-left">
               <thead className="border-b bg-surface-low">
                 <tr className="text-xs font-bold text-muted-foreground">
-                  <th scope="col" className="px-3 py-2.5">Party</th>
-                  <th scope="col" className="px-3 py-2.5">GSTIN</th>
-                  <th scope="col" className="px-3 py-2.5">Phone</th>
-                  <th scope="col" className="px-3 py-2.5 text-right">Sale / Purchase</th>
-                  <th scope="col" className="px-3 py-2.5 text-right">Payment / Receipt</th>
-                  <th scope="col" className="px-3 py-2.5 text-right">Balance</th>
-                  <th scope="col" className="px-3 py-2.5 text-right">Action</th>
+                  <th scope="col" className="px-2 py-2.5">Party</th>
+                  <th scope="col" className="px-2 py-2.5">GSTIN</th>
+                  <th scope="col" className="px-2 py-2.5">Phone</th>
+                  <th scope="col" className="px-2 py-2.5 text-right">Sale / Purch.</th>
+                  <th scope="col" className="px-2 py-2.5 text-right">Pay. / Rcpt.</th>
+                  <th scope="col" className="px-2 py-2.5 text-right">Balance</th>
+                  <th scope="col" className="px-2 py-2.5 text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y">
@@ -224,7 +227,7 @@ export default function PartiesPage() {
                   const type = partyType(row);
                   return (
                     <tr key={row.clientId + row.name} className={"hover:bg-surface-low " + (editing && editing.clientId === row.clientId && editing.name === row.name ? "bg-surface-low" : "")}>
-                      <td className="px-3 py-2.5">
+                      <td className="px-2 py-2.5">
                         <div className="flex items-center gap-2.5">
                           <div className={"flex size-8 shrink-0 items-center justify-center rounded-full text-[11px] font-bold " + (incomplete ? "bg-warning-container text-on-warning-container" : "bg-secondary text-secondary-foreground")}>
                             {initials(row.name)}
@@ -237,33 +240,33 @@ export default function PartiesPage() {
                           </div>
                         </div>
                       </td>
-                      <td className="whitespace-nowrap px-3 py-2.5 font-mono text-xs">
+                      <td className="whitespace-nowrap px-2 py-2.5 font-mono text-[11px]">
                         {row.gstin && row.gstin !== "UNREGISTERED" ? row.gstin : <span className="inline-flex items-center rounded-full bg-warning-container px-2 py-0.5 font-sans text-[11px] font-bold text-on-warning-container">No GSTIN</span>}
                       </td>
-                      <td className="whitespace-nowrap px-3 py-2.5 font-mono text-xs text-muted-foreground">
+                      <td className="whitespace-nowrap px-2 py-2.5 font-mono text-[11px] text-muted-foreground">
                         {row.phone ? phoneLabel(row.phone) : <span className="font-sans">No phone</span>}
                       </td>
-                      <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono text-xs tabular-nums">
+                      <td className="whitespace-nowrap px-2 py-2.5 text-right font-mono text-xs tabular-nums">
                         <span className="block">{row.sales ? inr(row.sales) : "—"}</span>
                         <span className="block text-muted-foreground">{row.purchases ? inr(row.purchases) : "—"}</span>
                       </td>
-                      <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono text-xs tabular-nums">
+                      <td className="whitespace-nowrap px-2 py-2.5 text-right font-mono text-xs tabular-nums">
                         <span className="block">{row.payments ? inr(row.payments) : "—"}</span>
                         <span className="block text-muted-foreground">{row.receipts ? inr(row.receipts) : "—"}</span>
                       </td>
-                      <td className="whitespace-nowrap px-3 py-2.5 text-right">
+                      <td className="whitespace-nowrap px-2 py-2.5 text-right">
                         <span className={"font-mono text-[13px] tabular-nums " + (row.net > 0.004 ? (incomplete ? "" : "text-primary") : row.net < -0.004 ? "text-warning" : "")}>{inr(Math.abs(row.net))}</span>
                         <span className="block text-xs text-muted-foreground">{row.net > 0.004 ? "Receivable" : row.net < -0.004 ? "Payable" : "Settled"}</span>
                       </td>
-                      <td className="whitespace-nowrap px-3 py-2.5 text-right">
+                      <td className="whitespace-nowrap px-2 py-2.5 text-right">
                         <div className="inline-flex items-center gap-1.5">
-                          <Link href={partyHref(row)} title="History" className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-bold hover:bg-surface-container">
-                            <History className="size-3.5" />History
+                          <Link href={partyHref(row)} title="History" aria-label={"History of " + row.name} className="inline-flex items-center rounded-lg border px-2 py-1 hover:bg-surface-container">
+                            <History className="size-3.5" />
                           </Link>
                           <button
                             type="button"
                             onClick={() => startEdit(row)}
-                            className={"rounded-lg px-2.5 py-1 text-[11px] font-bold " + (incomplete ? "bg-warning-container text-on-warning-container" : "border hover:bg-surface-container")}
+                            className={"rounded-lg px-2 py-1 text-[11px] font-bold " + (incomplete ? "bg-warning-container text-on-warning-container" : "border hover:bg-surface-container")}
                           >
                             {incomplete ? "Complete" : "Edit"}
                           </button>
