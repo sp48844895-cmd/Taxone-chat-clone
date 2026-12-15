@@ -113,6 +113,8 @@ model Workspace {
   moneyEntries  MoneyEntry[]
   moneyCategories MoneyCategory[]
   moneyFiles    MoneyAttachment[]
+  stockItems    StockItem[]
+  stockMoves    StockMovement[]
 }
 
 model User {
@@ -187,6 +189,8 @@ model Client {
   moneyEntries  MoneyEntry[]
   moneyCategories MoneyCategory[]
   moneyFiles    MoneyAttachment[]
+  stockItems    StockItem[]
+  stockMoves    StockMovement[]
 
   @@unique([workspaceId, phone])
   @@index([workspaceId, lastMessageAt])
@@ -535,6 +539,7 @@ model VoucherDraft {
   tallyVoucherId String?
   error          String?
   lines          VoucherLine[]
+  stockMoves     StockMovement[]
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
   workspace      Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
@@ -781,4 +786,65 @@ model MoneyAttachment {
   client      Client      @relation(fields: [clientId], references: [id], onDelete: Cascade)
 
   @@index([clientId, createdAt])
+}
+
+enum StockMoveType {
+  PURCHASE
+  SALE
+  IN
+  OUT
+  ADJUST
+}
+
+/// An item the customer buys and sells. Current stock is openingStock plus the sum of its movements.
+model StockItem {
+  id            String          @id @default(cuid())
+  workspaceId   String
+  clientId      String
+  name          String
+  aliases       String[]        @default([])
+  unit          String          @default("pcs")
+  hsn           String          @default("")
+  gstRate       Decimal         @default(0) @db.Decimal(5, 2)
+  purchasePrice Decimal         @default(0) @db.Decimal(14, 2)
+  salePrice     Decimal         @default(0) @db.Decimal(14, 2)
+  openingStock  Decimal         @default(0) @db.Decimal(14, 3)
+  lowStock      Decimal         @default(0) @db.Decimal(14, 3)
+  sku           String          @default("")
+  category      String          @default("")
+  createdById   String?
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+  workspace     Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  client        Client          @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  moves         StockMovement[]
+
+  @@unique([clientId, name])
+  @@index([workspaceId])
+}
+
+/// One change to an item's stock: signed quantity, positive in and negative out.
+/// Movements from an invoice go away with the invoice, which reverses them.
+model StockMovement {
+  id          String        @id @default(cuid())
+  workspaceId String
+  clientId    String
+  itemId      String
+  type        StockMoveType
+  qty         Decimal       @db.Decimal(14, 3)
+  rate        Decimal       @default(0) @db.Decimal(14, 2)
+  moveDate    String
+  reason      String        @default("")
+  voucherId   String?
+  source      VoucherSource @default(MANUAL)
+  createdById String?
+  createdAt   DateTime      @default(now())
+  workspace   Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  client      Client        @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  item        StockItem     @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  voucher     VoucherDraft? @relation(fields: [voucherId], references: [id], onDelete: Cascade)
+
+  @@index([itemId, moveDate])
+  @@index([clientId, moveDate])
+  @@index([voucherId])
 }

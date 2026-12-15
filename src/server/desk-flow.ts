@@ -6,6 +6,7 @@ import { prisma } from "@/lib/db";
 import { classifySelfService, selfServiceTitle, type SelfServiceKind } from "@/lib/desk/self-service";
 import { fieldQuestion, nextMissingField, type IntakeDraft, type IntakeField } from "@/lib/desk/fields";
 import { confirmWord, parseAnswer, parseEntry } from "@/lib/desk/parse-entry";
+import type { DocItem } from "@/lib/desk/doc-extract";
 import { inrPdf, reportPdf } from "@/lib/pdf/report-pdf";
 import { bankText, outstandingText, summaryText } from "@/lib/desk/report-text";
 import { checkGstin } from "@/lib/identity";
@@ -13,6 +14,7 @@ import { postingKey } from "@/lib/tally/posting";
 import { deliverDocument } from "@/lib/whatsapp/send";
 import { resolveCompany, voucherTypeName } from "@/server/autopost";
 import { botReply, isCollectingReplies, localizeForChat } from "@/server/bot-reply";
+import { applyVoucherStock, offerNewItems, voucherLines } from "@/server/stock";
 
 const INTAKE_MS = 2 * 60 * 60 * 1000;
 
@@ -231,7 +233,7 @@ export async function postIntake(
   intakeId: string,
   draft: IntakeDraft,
   exact?: { taxable: string; tax: string },
-  options: { quiet?: boolean } = {},
+  options: { quiet?: boolean; items?: DocItem[]; raw?: string; stockNotes?: string[] } = {},
 ): Promise<"saved" | "duplicate"> {
   const kind = draft.kind || "SALES";
   const rate = Number(draft.gstRate || "0");
@@ -276,7 +278,7 @@ export async function postIntake(
           dedupeKey,
           status: "QUEUED",
           narration: `Pasted by ${client.name}`,
-          lines: { create: [{ description: draft.party, amount: taxable, gstRate: draft.gstRate }] },
+          lines: { create: voucherLines(options.items, { description: draft.party, amount: taxable, gstRate: draft.gstRate }) },
         },
       });
   if (draft.party) {
@@ -325,12 +327,15 @@ export async function postIntake(
   await prisma.syncLog.create({
     data: { workspaceId: client.workspaceId, clientId: client.id, voucherId: voucher.id, status: "QUEUED", message: "Waiting for the Tally connector." },
   });
+  const stock = existing ? { note: "", unmatched: [] } : await applyVoucherStock(client, voucher, { items: options.items, raw: options.raw });
   if (options.quiet) {
+    if (stock.note) options.stockNotes?.push(stock.note.trim());
     return "saved";
   }
   await prisma.intake.update({ where: { id: intakeId }, data: { status: "POSTED", parsed: draft } });
+  const ask = stock.unmatched.length ? await offerNewItems(client, voucher, stock.unmatched) : "";
   const label = kind === "PURCHASE" ? "Purchase" : "Sale";
-  await reply(client, `✅ ${label} save ho gaya: ${draft.party}, ₹${Number(draft.amount || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}, ${voucher.voucherNumber}. PDF chahiye to 'pdf bhejo' likhiye.`);
+  await reply(client, `✅ ${label} save ho gaya: ${draft.party}, ₹${Number(draft.amount || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}, ${voucher.voucherNumber}. PDF chahiye to 'pdf bhejo' likhiye.` + stock.note + ask);
   return "saved";
 }
 

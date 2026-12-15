@@ -212,6 +212,7 @@ async function saveBatch(client: Target, entries: DocEntry[]): Promise<string> {
   const done = new Map<string, { count: number; total: number }>();
   let duplicates = 0;
   let failed = 0;
+  const stockNotes: string[] = [];
   for (const entry of entries) {
     try {
       const found = matchParty(parties, { name: entry.party, gstin: entry.gstin, phone: "" });
@@ -258,7 +259,7 @@ async function saveBatch(client: Target, entries: DocEntry[]): Promise<string> {
           kind,
           payment: mode,
         } as Parameters<typeof postIntake>[2];
-        const outcome = await postIntake(client, "", legacy, { taxable: t.taxable.toFixed(2), tax: t.gst.toFixed(2) }, { quiet: true });
+        const outcome = await postIntake(client, "", legacy, { taxable: t.taxable.toFixed(2), tax: t.gst.toFixed(2) }, { quiet: true, items: entry.items, stockNotes });
         if (outcome === "duplicate") {
           duplicates += 1;
           continue;
@@ -283,5 +284,6 @@ async function saveBatch(client: Target, entries: DocEntry[]): Promise<string> {
   if (duplicates) lines.push(duplicates + " entries pehle se Tally queue me thi, dobara nahi daali.");
   if (failed) lines.push(failed + " entries save nahi ho payi, unhe dobara bhej dijiye.");
   lines.push("Books / Parties me dekh sakte ho. Sab Tally queue me hain.");
+  if (stockNotes.length) lines.push("", ...stockNotes.slice(0, 10));
   return lines.join("\n");
 }

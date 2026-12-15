@@ -1,0 +1,49 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+
+import { stockItemSchema } from "@/lib/stock/schema";
+import { fieldError } from "@/lib/validators";
+import { viewerFrom } from "@/server/access";
+import { handle, jsonError, requireAuth } from "@/server/http";
+import { createItem, exportStock, listStock } from "@/server/stock";
+
+const createSchema = stockItemSchema.extend({ clientId: z.string().min(1) });
+
+function filtersFrom(url: URL) {
+  const date = (value: string | null) => (value && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : undefined);
+  return {
+    clientId: url.searchParams.get("clientId") || undefined,
+    q: url.searchParams.get("q") || undefined,
+    category: url.searchParams.get("category") || undefined,
+    status: url.searchParams.get("status") || undefined,
+    from: date(url.searchParams.get("from")),
+    to: date(url.searchParams.get("to")),
+  };
+}
+
+/** Items with current stock, value and the movement report, or a CSV / Excel export with ?format=. */
+export async function GET(request: Request) {
+  return handle(async () => {
+    const auth = await requireAuth();
+    if (!auth.ok) return auth.response;
+    const url = new URL(request.url);
+    const viewer = viewerFrom(auth.ctx);
+    const format = url.searchParams.get("format");
+    if (format === "csv" || format === "xlsx") {
+      const file = await exportStock(auth.ctx.workspace.id, viewer, format, filtersFrom(url));
+      const body = typeof file.body === "string" ? file.body : new Uint8Array(file.body);
+      return new NextResponse(body, { headers: { "content-type": file.mime, "content-disposition": 'attachment; filename="' + file.filename + '"' } });
+    }
+    return NextResponse.json(await listStock(auth.ctx.workspace.id, viewer, filtersFrom(url)));
+  });
+}
+
+export async function POST(request: Request) {
+  return handle(async () => {
+    const auth = await requireAuth();
+    if (!auth.ok) return auth.response;
+    const parsed = createSchema.safeParse(await request.json().catch(() => null));
+    if (!parsed.success) return jsonError(fieldError(parsed.error), 400);
+    return NextResponse.json(await createItem(auth.ctx.workspace.id, viewerFrom(auth.ctx), parsed.data));
+  });
+}

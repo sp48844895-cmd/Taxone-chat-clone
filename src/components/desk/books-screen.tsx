@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, Download, FileDown, Printer, RotateCcw, Undo2 } from "lucide-react";
+import { ArrowLeft, Download, FileDown, Printer, RotateCcw, Trash2, Undo2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
@@ -102,6 +102,21 @@ export function BooksScreen() {
     }
   }
 
+  async function remove() {
+    if (!voucherId) return;
+    if (!window.confirm("Delete this voucher? Its stock entries will be reversed. This cannot be undone.")) return;
+    try {
+      await api<{ deleted: boolean }>("/api/books/" + voucherId, { method: "POST", body: JSON.stringify({ action: "delete" }) });
+      toast.success("Voucher deleted and stock reversed.");
+      const removed = voucherId;
+      setDetail(null);
+      setData((current) => (current ? { ...current, vouchers: current.vouchers.filter((row) => row.id !== removed) } : current));
+      router.push("/books");
+    } catch (caught) {
+      toast.error(caught instanceof Error ? caught.message : "Request failed.");
+    }
+  }
+
   if (error) return <Page><p className="text-sm text-destructive">{error}</p></Page>;
   if (detail && voucherId) {
     const voucher = detail.voucher;
@@ -113,6 +128,7 @@ export function BooksScreen() {
             <Button variant="outline" onClick={() => window.print()}><Printer />Print</Button>
             <Button variant="outline" render={<a href={"/api/books/" + voucherId + "/pdf"} target="_blank" rel="noreferrer" />}><FileDown />PDF</Button>
             <Button variant="outline" onClick={() => void act("undo")}><Undo2 />Undo</Button>
+            {voucher.status !== "PUSHED" ? <Button variant="outline" onClick={() => void remove()}><Trash2 />Delete</Button> : null}
             <Button onClick={() => void act("retry")}><RotateCcw />Sync to Tally</Button>
           </div>
         </div>

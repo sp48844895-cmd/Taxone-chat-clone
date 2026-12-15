@@ -1,0 +1,706 @@
+import "server-only";
+
+import * as XLSX from "xlsx";
+
+import type { Prisma, StockMoveType, VoucherSource } from "@prisma/client";
+
+import { prisma } from "@/lib/db";
+import type { DocItem } from "@/lib/desk/doc-extract";
+import { indiaDate } from "@/lib/desk/nlu";
+import { aiEnabled, aiSettingsFromEnv, type FetchLike } from "@/lib/desk/nlu-ai";
+import { dmy, readMoneyCommand } from "@/lib/money/parse";
+import { rupees } from "@/lib/money/report";
+import { matchLinesWithAi } from "@/lib/stock/ai";
+import { cleanItemName, itemsInText, matchItem, normalizeName, unitOf, UNIT_LIST, type StockItemLite } from "@/lib/stock/match";
+import { readStockCommand, type ItemField, type ItemSpec } from "@/lib/stock/parse";
+import {
+  isLow,
+  itemCard,
+  listText,
+  lowAlert,
+  lowText,
+  movementSummary,
+  movers,
+  qtyText,
+  reportText,
+  round2,
+  round3,
+  specText,
+  stockValue,
+  valueText,
+  type MovementRow,
+  type StockRow,
+} from "@/lib/stock/report";
+import { clientScope, type Viewer } from "@/server/access";
+import { botReply } from "@/server/bot-reply";
+import { ChatError } from "@/server/errors";
+
+type Target = { id: string; workspaceId: string; phone: string; name: string };
+
+type NewLine = { name: string; qty: number; unit: string; rate: number | null; gstRate: number | null };
+
+export type StockAction =
+  | { op: "add_item"; spec: ItemSpec }
+  | { op: "move"; itemId: string; name: string; dir: "IN" | "OUT"; qty: number; rate: number | null; reason: string; date: string }
+  | { op: "adjust"; itemId: string; name: string; target: number; reason: string; date: string }
+  | { op: "set"; itemId: string; name: string; field: ItemField; value: string | number | string[] }
+  | { op: "delete_item"; itemId: string; name: string }
+  | { op: "create_items"; voucherId: string; kind: "SALES" | "PURCHASE"; date: string; lines: NewLine[] };
+
+export type StockIntake = { v: "stock"; stock: true; action: StockAction };
+
+const INTAKE_MS = 2 * 60 * 60 * 1000;
+const CONFIRM = /^\s*(haan|han|ha|haa|haanji|haan ji|yes|y|ok|okay|ji|confirm|kar do|karo|save|save karo|save kar do|theek hai|thik hai|done|sahi hai|sahi|correct|bana do|add karo|add kar do)\s*[.!]*\s*$/i;
+const CANCEL = /^\s*(cancel|nahi|nahin|nhi|no|n|ruko|stop|mat karo|rehne do|chhod do|chod do|cancel karo|mat banao)\s*[.!]*\s*$/i;
+const ASK_SAVE = "\n\nSave karun? *haan* / *cancel*";
+
+export function isStockIntake(parsed: unknown): parsed is StockIntake {
+  return Boolean(parsed && typeof parsed === "object" && (parsed as { stock?: unknown }).stock === true && (parsed as { action?: unknown }).action);
+}
+
+type ItemRecord = Prisma.StockItemGetPayload<object>;
+
+function toRow(item: ItemRecord, moved: number): StockRow {
+  const current = round3(Number(item.openingStock) + moved);
+  const purchasePrice = Number(item.purchasePrice);
+  return {
+    id: item.id,
+    name: item.name,
+    unit: item.unit,
+    hsn: item.hsn,
+    gstRate: Number(item.gstRate),
+    sku: item.sku,
+    category: item.category,
+    aliases: item.aliases,
+    purchasePrice,
+    salePrice: Number(item.salePrice),
+    openingStock: Number(item.openingStock),
+    lowStock: Number(item.lowStock),
+    current,
+    value: round2(Math.max(current, 0) * purchasePrice),
+    low: isLow(current, Number(item.lowStock)),
+  };
+}
+
+async function loadRows(where: Prisma.StockItemWhereInput): Promise<(StockRow & { clientId: string })[]> {
+  const items = await prisma.stockItem.findMany({ where, orderBy: { name: "asc" }, take: 5000 });
+  if (!items.length) return [];
+  const sums = await prisma.stockMovement.groupBy({ by: ["itemId"], where: { itemId: { in: items.map((item) => item.id) } }, _sum: { qty: true } });
+  const moved = new Map(sums.map((row) => [row.itemId, Number(row._sum.qty ?? 0)]));
+  return items.map((item) => ({ ...toRow(item, moved.get(item.id) ?? 0), clientId: item.clientId }));
+}
+
+async function currentOf(itemId: string): Promise<number> {
+  const [item, sum] = await Promise.all([
+    prisma.stockItem.findUnique({ where: { id: itemId }, select: { openingStock: true } }),
+    prisma.stockMovement.aggregate({ where: { itemId }, _sum: { qty: true } }),
+  ]);
+  return round3(Number(item?.openingStock ?? 0) + Number(sum._sum.qty ?? 0));
+}
+
+const lite = (rows: StockRow[]): StockItemLite[] => rows.map((row) => ({ id: row.id, name: row.name, aliases: row.aliases, unit: row.unit }));
+
+// ---------- invoices ----------
+
+/** Invoice lines for the voucher: the bill's items when it had them, else one line for the whole amount. */
+export function voucherLines(items: DocItem[] | undefined, fallback: { description: string; amount: string; gstRate: string }) {
+  const usable = (items ?? []).filter((item) => item.name && (item.amount || (item.qty && item.rate)));
+  if (!usable.length) return [fallback];
+  return usable.slice(0, 200).map((item) => ({
+    description: item.name.slice(0, 120),
+    quantity: item.qty ? String(item.qty) : "",
+    rate: item.rate ? String(item.rate) : "",
+    amount: String(round2(item.amount ?? (item.qty ?? 0) * (item.rate ?? 0))),
+    gstRate: item.gstRate !== null && item.gstRate !== undefined ? String(item.gstRate) : fallback.gstRate,
+  }));
+}
+
+export type VoucherStock = { note: string; unmatched: NewLine[] };
+
+/**
+ * Moves stock for a new sale (out) or purchase (in) invoice. Bill items are matched to the
+ * customer's items by name (AI when the name is not close enough); a typed message only moves
+ * items it names with a quantity. Lines that match nothing come back so the customer can be
+ * asked whether to add them. Never throws: stock must not stop an invoice from saving.
+ */
+export async function applyVoucherStock(
+  client: { id: string; workspaceId: string },
+  voucher: { id: string; kind: string; voucherDate: string },
+  input: { items?: DocItem[]; raw?: string; source?: VoucherSource },
+  fetchImpl?: FetchLike,
+): Promise<VoucherStock> {
+  const empty = { note: "", unmatched: [] };
+  if (voucher.kind !== "SALES" && voucher.kind !== "PURCHASE") return empty;
+  try {
+    if (await prisma.stockMovement.count({ where: { voucherId: voucher.id } })) return empty;
+    const rows = await loadRows({ clientId: client.id });
+    const items = lite(rows);
+    const matched: { row: StockRow; qty: number; rate: number | null }[] = [];
+    const unmatched: NewLine[] = [];
+    const lines: NewLine[] = (input.items ?? [])
+      .map((item) => ({
+        name: cleanItemName(item.name ?? ""),
+        qty: item.qty && item.qty > 0 ? item.qty : item.rate && item.amount ? round3(item.amount / item.rate) : 0,
+        unit: unitOf(item.unit ?? "") || "pcs",
+        rate: item.rate ?? (item.qty && item.amount ? round2(item.amount / item.qty) : null),
+        gstRate: item.gstRate ?? null,
+      }))
+      .filter((line) => line.name.length >= 2 && line.qty > 0);
+    if (lines.length) {
+      const unsure: number[] = [];
+      lines.forEach((line, index) => {
+        const found = matchItem(line.name, items, 0.86);
+        if (found.kind === "match") matched.push({ row: rows.find((row) => row.id === found.item.id)!, qty: line.qty, rate: line.rate });
+        else unsure.push(index);
+      });
+      const settings = aiSettingsFromEnv();
+      const byAi = unsure.length && items.length && aiEnabled(settings)
+        ? await matchLinesWithAi(unsure.map((index) => lines[index]!.name), rows.map((row) => row.name), settings, fetchImpl ?? (globalThis.fetch as unknown as FetchLike))
+        : new Map<number, string>();
+      unsure.forEach((index, position) => {
+        const name = byAi.get(position);
+        const row = name ? rows.find((item) => item.name === name) : undefined;
+        if (row) matched.push({ row, qty: lines[index]!.qty, rate: lines[index]!.rate });
+        else unmatched.push(lines[index]!);
+      });
+    } else if (input.raw && items.length) {
+      for (const found of itemsInText(input.raw, items)) matched.push({ row: rows.find((row) => row.id === found.item.id)!, qty: found.qty, rate: found.rate });
+    }
+    // The same item twice on one bill is one movement.
+    const merged = new Map<string, { row: StockRow; qty: number; rate: number | null }>();
+    for (const line of matched) {
+      const seen = merged.get(line.row.id);
+      if (seen) seen.qty += line.qty;
+      else merged.set(line.row.id, { ...line });
+    }
+    if (!merged.size) return { note: "", unmatched };
+    const sale = voucher.kind === "SALES";
+    const parts: string[] = [];
+    const low: { name: string; current: number; unit: string; lowStock: number }[] = [];
+    for (const { row, qty, rate } of merged.values()) {
+      const price = rate ?? (sale ? row.salePrice : row.purchasePrice);
+      await prisma.stockMovement.create({
+        data: {
+          workspaceId: client.workspaceId,
+          clientId: client.id,
+          itemId: row.id,
+          type: sale ? "SALE" : "PURCHASE",
+          qty: sale ? -qty : qty,
+          rate: price || 0,
+          moveDate: voucher.voucherDate,
+          voucherId: voucher.id,
+          source: input.source ?? "WHATSAPP",
+        },
+      });
+      if (!sale && rate && !row.purchasePrice) await prisma.stockItem.update({ where: { id: row.id }, data: { purchasePrice: rate } });
+      if (sale && rate && !row.salePrice) await prisma.stockItem.update({ where: { id: row.id }, data: { salePrice: rate } });
+      const after = round3(row.current + (sale ? -qty : qty));
+      parts.push(row.name + " " + (sale ? "−" : "+") + round3(qty) + " → " + qtyText(after, row.unit));
+      if (sale && (isLow(after, row.lowStock) || after <= 0)) low.push({ name: row.name, current: after, unit: row.unit, lowStock: row.lowStock });
+    }
+    return { note: "\n📦 Stock: " + parts.join(", ") + lowAlert(low), unmatched };
+  } catch (error) {
+    console.warn("[stock] invoice stock skipped:", error instanceof Error ? error.message : String(error));
+    return empty;
+  }
+}
+
+/** Saves a question to add the bill's unknown items to stock and returns its text. */
+export async function offerNewItems(client: Target, voucher: { id: string; kind: string; voucherDate: string }, lines: NewLine[]): Promise<string> {
+  if (!lines.length || (voucher.kind !== "SALES" && voucher.kind !== "PURCHASE")) return "";
+  const shown = lines.slice(0, 15);
+  const action: StockAction = { op: "create_items", voucherId: voucher.id, kind: voucher.kind, date: voucher.voucherDate, lines: shown };
+  await startStockIntake(client, action, "bill items");
+  return [
+    "",
+    "",
+    "🆕 Ye items stock me nahi hain:",
+    ...shown.map((line) => "• " + line.name + " (" + qtyText(line.qty, line.unit) + (line.rate ? " @ " + rupees(line.rate) : "") + ")"),
+    "Inko stock items bana kar stock " + (voucher.kind === "SALES" ? "ghata" : "badha") + " dun? *haan* / *nahi*",
+  ].join("\n");
+}
+
+// ---------- WhatsApp ----------
+
+async function startStockIntake(client: Target, action: StockAction, raw: string) {
+  await prisma.intake.updateMany({ where: { clientId: client.id, status: { in: ["CONFIRM", "ASKING"] } }, data: { status: "CANCELLED" } });
+  const parsed: StockIntake = { v: "stock", stock: true, action };
+  await prisma.intake.create({
+    data: {
+      workspaceId: client.workspaceId,
+      clientId: client.id,
+      raw: raw.slice(0, 500),
+      parsed: JSON.parse(JSON.stringify(parsed)),
+      status: "CONFIRM",
+      expiresAt: new Date(Date.now() + INTAKE_MS),
+    },
+  });
+}
+
+async function ask(client: Target, action: StockAction, text: string, raw: string) {
+  await startStockIntake(client, action, raw);
+  await botReply(client, text + ASK_SAVE, false);
+}
+
+/** Finds the item a message names, or replies why not and returns null. */
+async function pick(client: Target, name: string, rows: StockRow[]): Promise<StockRow | null> {
+  const found = matchItem(name, lite(rows));
+  if (found.kind === "match") return rows.find((row) => row.id === found.item.id)!;
+  if (found.kind === "ambiguous") {
+    await botReply(client, "Kaunsa item? " + found.items.map((item) => "*" + item.name + "*").join(" / ") + "\nPoora naam likh kar dobara bhejiye.", false);
+    return null;
+  }
+  await botReply(client, "\"" + name + "\" naam ka item stock me nahi mila." + (rows.length ? "" : " Abhi koi item nahi hai.") + "\nNaya item: *item add " + cleanItemName(name) + " 12 rs 100 pcs*", false);
+  return null;
+}
+
+/** The newest manual stock change the customer made on WhatsApp: a movement or a new item. */
+async function lastStockChange(clientId: string) {
+  const [move, item] = await Promise.all([
+    prisma.stockMovement.findFirst({ where: { clientId, voucherId: null, source: "WHATSAPP" }, orderBy: { createdAt: "desc" }, include: { item: true } }),
+    prisma.stockItem.findFirst({ where: { clientId, createdById: null }, orderBy: { createdAt: "desc" } }),
+  ]);
+  if (move && (!item || move.createdAt >= item.createdAt)) return { kind: "move" as const, at: move.createdAt, move };
+  if (item) return { kind: "item" as const, at: item.createdAt, item };
+  return null;
+}
+
+async function undoStock(client: Target, explicit: boolean): Promise<boolean> {
+  const last = await lastStockChange(client.id);
+  if (!last) {
+    if (!explicit) return false;
+    await botReply(client, "Hatane ke liye koi stock entry nahi mili.", false);
+    return true;
+  }
+  if (!explicit) {
+    const money = await prisma.moneyEntry.findFirst({ where: { clientId: client.id }, orderBy: { createdAt: "desc" }, select: { createdAt: true } });
+    if (money && money.createdAt > last.at) return false;
+  }
+  if (last.kind === "move") {
+    await prisma.stockMovement.delete({ where: { id: last.move.id } });
+    const now = await currentOf(last.move.itemId);
+    await botReply(client, "🗑️ Pichli stock entry hata di: " + last.move.item.name + " " + (Number(last.move.qty) > 0 ? "+" : "") + round3(Number(last.move.qty)) + ". Ab stock: " + qtyText(now, last.move.item.unit));
+    return true;
+  }
+  const invoiceMoves = await prisma.stockMovement.count({ where: { itemId: last.item.id, voucherId: { not: null } } });
+  if (invoiceMoves) {
+    await botReply(client, last.item.name + " ke bills me entries hain, isliye undo se nahi hataya. Web par Stock page se hata sakte hain.", false);
+    return true;
+  }
+  await prisma.stockItem.delete({ where: { id: last.item.id } });
+  await botReply(client, "🗑️ Naya item hata diya: " + last.item.name);
+  return true;
+}
+
+/**
+ * Stock and item messages: item add, stock checks, lists, reports and manual in / out / adjust.
+ * Returns false when the message is not about stock, so the rest of the bot handles it.
+ */
+export async function handleStockText(client: Target, body: string, options: { now?: Date } = {}): Promise<boolean> {
+  const now = options.now ?? new Date();
+  const rows = await loadRows({ clientId: client.id });
+  const command = readStockCommand(body, lite(rows), now);
+  if (command?.kind === "undo") return undoStock(client, true);
+  if (!command) {
+    if (readMoneyCommand(body, now)?.kind === "undo") return undoStock(client, false);
+    return false;
+  }
+  const today = indiaDate(now);
+  switch (command.kind) {
+    case "list":
+      await botReply(client, listText(rows), false);
+      return true;
+    case "low":
+      await botReply(client, lowText(rows), false);
+      return true;
+    case "value":
+      await botReply(client, valueText(rows), false);
+      return true;
+    case "report": {
+      const moves = await prisma.stockMovement.findMany({ where: { clientId: client.id, moveDate: { lte: command.range.to } }, select: { itemId: true, type: true, qty: true, rate: true, moveDate: true } });
+      const summary = movementSummary(rows, moves.map(toMoveRow), command.range.from, command.range.to);
+      await botReply(client, rows.length ? reportText(command.range, summary) : listText(rows), false);
+      return true;
+    }
+    case "show": {
+      const row = await pick(client, command.name, rows);
+      if (!row) return true;
+      const recent = await prisma.stockMovement.findMany({ where: { itemId: row.id }, orderBy: [{ moveDate: "desc" }, { createdAt: "desc" }], take: 5, include: { voucher: { select: { voucherNumber: true, partyLedger: true } } } });
+      await botReply(client, itemCard(row, recent.map((move) => ({ date: move.moveDate, type: moveLabel(move.type), qty: Number(move.qty), note: move.voucher ? move.voucher.voucherNumber + " " + move.voucher.partyLedger : move.reason }))), false);
+      return true;
+    }
+    case "add_item": {
+      const same = rows.find((row) => normalizeName(row.name) === normalizeName(command.spec.name));
+      if (same) {
+        await botReply(client, same.name + " pehle se stock me hai.\n\n" + itemCard(same), false);
+        return true;
+      }
+      const near = matchItem(command.spec.name, lite(rows), 0.9);
+      const warn = near.kind === "match" ? "\n\n(Milta-julta item pehle se hai: " + near.item.name + ")" : "";
+      await ask(client, { op: "add_item", spec: command.spec }, specText(command.spec) + warn, body);
+      return true;
+    }
+    case "move": {
+      const row = await pick(client, command.name, rows);
+      if (!row) return true;
+      const unitNote = command.unit && command.unit !== row.unit ? "\n(Dhyan dein: item ki unit " + row.unit + " hai, " + command.unit + " nahi.)" : "";
+      const after = round3(row.current + (command.dir === "IN" ? command.qty : -command.qty));
+      const text = [
+        "📦 *" + row.name + "*: " + (command.dir === "IN" ? "+" : "−") + qtyText(command.qty, row.unit) + (command.dir === "IN" ? " aaya" : " gaya") + (command.reason ? " (" + command.reason + ")" : ""),
+        command.rate ? "Rate: " + rupees(command.rate) : "",
+        "Stock: " + qtyText(row.current, row.unit) + " → *" + qtyText(after, row.unit) + "*",
+      ].filter(Boolean).join("\n") + unitNote;
+      await ask(client, { op: "move", itemId: row.id, name: row.name, dir: command.dir, qty: command.qty, rate: command.rate, reason: command.reason, date: today }, text, body);
+      return true;
+    }
+    case "adjust": {
+      const row = await pick(client, command.name, rows);
+      if (!row) return true;
+      if (round3(command.qty) === row.current) {
+        await botReply(client, row.name + " ka stock pehle se " + qtyText(row.current, row.unit) + " hai.", false);
+        return true;
+      }
+      const diff = round3(command.qty - row.current);
+      await ask(
+        client,
+        { op: "adjust", itemId: row.id, name: row.name, target: command.qty, reason: command.reason, date: today },
+        "🔧 *" + row.name + "* stock sahi karna: " + qtyText(row.current, row.unit) + " → *" + qtyText(command.qty, row.unit) + "* (" + (diff > 0 ? "+" : "") + diff + ")\nReason: " + command.reason,
+        body,
+      );
+      return true;
+    }
+    case "set": {
+      const row = await pick(client, command.name, rows);
+      if (!row) return true;
+      await ask(client, { op: "set", itemId: row.id, name: row.name, field: command.field, value: command.value }, "✏️ *" + row.name + "*: " + fieldLabel(command.field) + " " + fieldValue(row, command.field) + " → *" + (Array.isArray(command.value) ? command.value.join(", ") : fieldText(command.field, command.value)) + "*", body);
+      return true;
+    }
+    case "delete_item": {
+      const row = await pick(client, command.name, rows);
+      if (!row) return true;
+      await ask(client, { op: "delete_item", itemId: row.id, name: row.name }, "🗑️ *" + row.name + "* item hatana hai? Iski stock history bhi hat jayegi (bills nahi hatenge).", body);
+      return true;
+    }
+  }
+}
+
+function toMoveRow(move: { itemId: string; type: StockMoveType; qty: Prisma.Decimal | number; rate: Prisma.Decimal | number; moveDate: string }): MovementRow {
+  return { itemId: move.itemId, type: move.type, qty: Number(move.qty), rate: Number(move.rate), date: move.moveDate };
+}
+
+export function moveLabel(type: StockMoveType | string): string {
+  return { PURCHASE: "Purchase", SALE: "Sale", IN: "Stock in", OUT: "Stock out", ADJUST: "Adjust" }[type as StockMoveType] ?? type;
+}
+
+const FIELD_LABEL: Record<ItemField, string> = { salePrice: "Sale rate", purchasePrice: "Purchase rate", lowStock: "Low stock level", hsn: "HSN", gstRate: "GST", unit: "Unit", aliases: "Aliases", sku: "SKU", category: "Category", name: "Naam" };
+const fieldLabel = (field: ItemField) => FIELD_LABEL[field];
+
+function fieldText(field: ItemField, value: string | number | string[]): string {
+  if (Array.isArray(value)) return value.join(", ");
+  if (field === "salePrice" || field === "purchasePrice") return rupees(Number(value));
+  if (field === "gstRate") return value + "%";
+  return String(value || "-");
+}
+
+function fieldValue(row: StockRow, field: ItemField): string {
+  return fieldText(field, row[field] as string | number | string[]);
+}
+
+/** A reply while a stock change waits: haan saves, cancel drops it. Anything else drops it and returns false. */
+export async function handleStockIntake(client: Target, intake: { id: string; parsed: unknown }, body: string): Promise<boolean> {
+  const pending = intake.parsed as StockIntake;
+  if (CANCEL.test(body)) {
+    await prisma.intake.update({ where: { id: intake.id }, data: { status: "CANCELLED" } });
+    await botReply(client, pending.action.op === "create_items" ? "Theek hai, items stock me nahi jode. Bill save hai." : "Theek hai, cancel kar diya. Kuch save nahi hua.", false);
+    return true;
+  }
+  if (!CONFIRM.test(body)) {
+    await prisma.intake.update({ where: { id: intake.id }, data: { status: "CANCELLED" } });
+    return false;
+  }
+  const claimed = await prisma.intake.updateMany({ where: { id: intake.id, status: { in: ["CONFIRM", "ASKING"] } }, data: { status: "POSTED" } });
+  if (claimed.count === 0) return true;
+  await botReply(client, await applyAction(client, pending.action));
+  return true;
+}
+
+async function applyAction(client: Target, action: StockAction): Promise<string> {
+  switch (action.op) {
+    case "add_item": {
+      const spec = action.spec;
+      const clash = await prisma.stockItem.findFirst({ where: { clientId: client.id, name: { equals: spec.name, mode: "insensitive" } } });
+      if (clash) return clash.name + " pehle se stock me hai.";
+      await prisma.stockItem.create({ data: { workspaceId: client.workspaceId, clientId: client.id, ...specData(spec) } });
+      const rows = await loadRows({ clientId: client.id, name: spec.name });
+      return "✅ Item add ho gaya.\n\n" + itemCard(rows[0]!);
+    }
+    case "move": {
+      const item = await prisma.stockItem.findFirst({ where: { id: action.itemId, clientId: client.id } });
+      if (!item) return "Ye item ab stock me nahi hai.";
+      const price = action.rate ?? Number(action.dir === "IN" ? item.purchasePrice : item.salePrice);
+      await prisma.stockMovement.create({
+        data: { workspaceId: client.workspaceId, clientId: client.id, itemId: item.id, type: action.dir, qty: action.dir === "IN" ? action.qty : -action.qty, rate: price || 0, moveDate: action.date, reason: action.reason, source: "WHATSAPP" },
+      });
+      if (action.dir === "IN" && action.rate && !Number(item.purchasePrice)) await prisma.stockItem.update({ where: { id: item.id }, data: { purchasePrice: action.rate } });
+      const now = await currentOf(item.id);
+      const alert = action.dir === "OUT" && (isLow(now, Number(item.lowStock)) || now <= 0) ? lowAlert([{ name: item.name, current: now, unit: item.unit, lowStock: Number(item.lowStock) }]) : "";
+      return "✅ " + item.name + " " + (action.dir === "IN" ? "+" : "−") + qtyText(action.qty, item.unit) + ". Ab stock: *" + qtyText(now, item.unit) + "*" + alert + "\nGalti ho to: undo";
+    }
+    case "adjust": {
+      const item = await prisma.stockItem.findFirst({ where: { id: action.itemId, clientId: client.id } });
+      if (!item) return "Ye item ab stock me nahi hai.";
+      const before = await currentOf(item.id);
+      const diff = round3(action.target - before);
+      if (diff !== 0) {
+        await prisma.stockMovement.create({ data: { workspaceId: client.workspaceId, clientId: client.id, itemId: item.id, type: "ADJUST", qty: diff, rate: item.purchasePrice, moveDate: action.date, reason: action.reason, source: "WHATSAPP" } });
+      }
+      return "✅ " + item.name + " ka stock ab *" + qtyText(action.target, item.unit) + "* hai (" + (diff > 0 ? "+" : "") + diff + ").\nGalti ho to: undo";
+    }
+    case "set": {
+      const item = await prisma.stockItem.findFirst({ where: { id: action.itemId, clientId: client.id } });
+      if (!item) return "Ye item ab stock me nahi hai.";
+      if (action.field === "name") {
+        const clash = await prisma.stockItem.findFirst({ where: { clientId: client.id, name: { equals: String(action.value), mode: "insensitive" }, id: { not: item.id } } });
+        if (clash) return String(action.value) + " naam ka item pehle se hai.";
+      }
+      const value = action.field === "aliases" ? [...new Set([...item.aliases, ...(action.value as string[])])] : action.value;
+      await prisma.stockItem.update({ where: { id: item.id }, data: { [action.field]: value } });
+      const rows = await loadRows({ id: item.id });
+      return "✅ Badal diya.\n\n" + itemCard(rows[0]!);
+    }
+    case "delete_item": {
+      const deleted = await prisma.stockItem.deleteMany({ where: { id: action.itemId, clientId: client.id } });
+      return deleted.count ? "🗑️ " + action.name + " item hata diya." : "Ye item pehle hi hat chuka hai.";
+    }
+    case "create_items": {
+      const voucher = await prisma.voucherDraft.findFirst({ where: { id: action.voucherId, clientId: client.id }, select: { id: true } });
+      const sale = action.kind === "SALES";
+      const parts: string[] = [];
+      for (const line of action.lines) {
+        let item = await prisma.stockItem.findFirst({ where: { clientId: client.id, name: { equals: line.name, mode: "insensitive" } } });
+        if (!item) {
+          item = await prisma.stockItem.create({
+            data: {
+              workspaceId: client.workspaceId,
+              clientId: client.id,
+              name: line.name,
+              unit: line.unit || "pcs",
+              gstRate: line.gstRate ?? 0,
+              salePrice: sale && line.rate ? line.rate : 0,
+              purchasePrice: !sale && line.rate ? line.rate : 0,
+            },
+          });
+        }
+        if (voucher) {
+          await prisma.stockMovement.create({
+            data: { workspaceId: client.workspaceId, clientId: client.id, itemId: item.id, type: sale ? "SALE" : "PURCHASE", qty: sale ? -line.qty : line.qty, rate: line.rate ?? 0, moveDate: action.date, voucherId: voucher.id, source: "WHATSAPP" },
+          });
+        }
+        parts.push("• " + item.name + ": " + qtyText(await currentOf(item.id), item.unit));
+      }
+      return "✅ " + action.lines.length + (action.lines.length === 1 ? " item" : " items") + " stock me jode:\n" + parts.join("\n") + (sale ? "\n\n(Sale se pehle ka stock nahi tha, isliye kuch items minus me ho sakte hain. Sahi karne ke liye: stock adjust <item> <qty>)" : "");
+    }
+  }
+}
+
+function specData(spec: ItemSpec) {
+  return {
+    name: cleanItemName(spec.name),
+    unit: spec.unit || "pcs",
+    salePrice: spec.salePrice ?? 0,
+    purchasePrice: spec.purchasePrice ?? 0,
+    openingStock: spec.opening ?? 0,
+    lowStock: spec.lowStock ?? 0,
+    hsn: spec.hsn,
+    gstRate: spec.gstRate ?? 0,
+    sku: spec.sku,
+    category: spec.category,
+    aliases: spec.aliases,
+  };
+}
+
+// ---------- web app ----------
+
+export type StockFilters = { clientId?: string; q?: string; category?: string; status?: string; from?: string; to?: string };
+
+async function scopedClients(workspaceId: string, viewer: Viewer) {
+  return prisma.client.findMany({ where: clientScope(workspaceId, viewer), orderBy: { name: "asc" }, select: { id: true, name: true } });
+}
+
+function assertCanWrite(viewer: Viewer) {
+  if (viewer.role === "CLIENT") throw new ChatError("Only your accountant can change stock here.", 403);
+}
+
+async function scopedItem(workspaceId: string, viewer: Viewer, id: string) {
+  const item = await prisma.stockItem.findFirst({ where: { id, workspaceId, client: clientScope(workspaceId, viewer) } });
+  if (!item) throw new ChatError("Item not found.", 404);
+  return item;
+}
+
+export async function listStock(workspaceId: string, viewer: Viewer, filters: StockFilters) {
+  const clients = await scopedClients(workspaceId, viewer);
+  const clientId = filters.clientId && clients.some((client) => client.id === filters.clientId) ? filters.clientId : clients.length === 1 ? clients[0]!.id : "";
+  const names = new Map(clients.map((client) => [client.id, client.name]));
+  const all = await loadRows({ workspaceId, client: clientScope(workspaceId, viewer), ...(clientId ? { clientId } : {}) });
+  const q = normalizeName(filters.q ?? "");
+  const rows = all.filter(
+    (row) =>
+      (!q || normalizeName([row.name, row.sku, row.hsn, row.category, ...row.aliases].join(" ")).includes(q)) &&
+      (!filters.category || row.category === filters.category) &&
+      (filters.status === "low" ? row.low || row.current <= 0 : filters.status === "out" ? row.current <= 0 : filters.status === "in" ? row.current > 0 : true),
+  );
+  const today = indiaDate(new Date());
+  const from = filters.from || today.slice(0, 8) + "01";
+  const to = filters.to || today;
+  const moves = all.length
+    ? await prisma.stockMovement.findMany({ where: { itemId: { in: all.map((row) => row.id) }, moveDate: { lte: to } }, select: { itemId: true, type: true, qty: true, rate: true, moveDate: true } })
+    : [];
+  const summary = movementSummary(rows, moves.map(toMoveRow), from, to);
+  return {
+    clients,
+    clientId,
+    canEdit: viewer.role !== "CLIENT",
+    units: UNIT_LIST,
+    categories: [...new Set(all.map((row) => row.category).filter(Boolean))].sort(),
+    range: { from, to },
+    totals: stockValue(rows),
+    items: rows.map((row) => ({ ...row, clientId: row.clientId, clientName: names.get(row.clientId) ?? "" })),
+    summary,
+    movers: movers(summary),
+  };
+}
+
+export async function itemLedger(workspaceId: string, viewer: Viewer, id: string) {
+  const item = await scopedItem(workspaceId, viewer, id);
+  const [row] = await loadRows({ id: item.id });
+  const moves = await prisma.stockMovement.findMany({
+    where: { itemId: item.id },
+    orderBy: [{ moveDate: "asc" }, { createdAt: "asc" }],
+    include: { voucher: { select: { id: true, voucherNumber: true, partyLedger: true } } },
+    take: 5000,
+  });
+  let balance = Number(item.openingStock);
+  const ledger = moves.map((move) => {
+    balance = round3(balance + Number(move.qty));
+    return {
+      id: move.id,
+      date: move.moveDate,
+      type: move.type,
+      label: moveLabel(move.type),
+      qty: Number(move.qty),
+      rate: Number(move.rate),
+      balance,
+      reason: move.reason,
+      source: move.source,
+      voucher: move.voucher ? { id: move.voucher.id, number: move.voucher.voucherNumber, party: move.voucher.partyLedger } : null,
+    };
+  });
+  return { item: row!, opening: Number(item.openingStock), ledger: ledger.reverse(), canEdit: viewer.role !== "CLIENT" };
+}
+
+export type ItemInput = {
+  clientId: string;
+  name: string;
+  unit: string;
+  aliases?: string[];
+  hsn?: string;
+  gstRate?: number;
+  purchasePrice?: number;
+  salePrice?: number;
+  openingStock?: number;
+  lowStock?: number;
+  sku?: string;
+  category?: string;
+};
+
+function cleanItem(input: Omit<ItemInput, "clientId">) {
+  const name = cleanItemName(input.name);
+  if (name.length < 2) throw new ChatError("Item name is too short.", 400);
+  return {
+    name,
+    unit: unitOf(input.unit) || input.unit.trim().toLowerCase().slice(0, 12) || "pcs",
+    aliases: [...new Set((input.aliases ?? []).map((alias) => alias.trim()).filter((alias) => alias.length >= 2))].slice(0, 20),
+    hsn: (input.hsn ?? "").replace(/\D/g, "").slice(0, 8),
+    gstRate: input.gstRate ?? 0,
+    purchasePrice: round2(input.purchasePrice ?? 0),
+    salePrice: round2(input.salePrice ?? 0),
+    openingStock: round3(input.openingStock ?? 0),
+    lowStock: round3(input.lowStock ?? 0),
+    sku: (input.sku ?? "").trim().toUpperCase().slice(0, 30),
+    category: cleanItemName(input.category ?? ""),
+  };
+}
+
+export async function createItem(workspaceId: string, viewer: Viewer, input: ItemInput) {
+  assertCanWrite(viewer);
+  const client = await prisma.client.findFirst({ where: { id: input.clientId, ...clientScope(workspaceId, viewer) }, select: { id: true } });
+  if (!client) throw new ChatError("Client not found.", 404);
+  const data = cleanItem(input);
+  const clash = await prisma.stockItem.findFirst({ where: { clientId: client.id, name: { equals: data.name, mode: "insensitive" } } });
+  if (clash) throw new ChatError(clash.name + " already exists.", 409);
+  const item = await prisma.stockItem.create({ data: { ...data, workspaceId, clientId: client.id, createdById: viewer.userId } });
+  return { id: item.id };
+}
+
+export async function updateItem(workspaceId: string, viewer: Viewer, id: string, input: Omit<ItemInput, "clientId">) {
+  assertCanWrite(viewer);
+  const item = await scopedItem(workspaceId, viewer, id);
+  const data = cleanItem(input);
+  const clash = await prisma.stockItem.findFirst({ where: { clientId: item.clientId, name: { equals: data.name, mode: "insensitive" }, id: { not: id } } });
+  if (clash) throw new ChatError(clash.name + " already exists.", 409);
+  await prisma.stockItem.update({ where: { id }, data });
+  return { id };
+}
+
+export async function deleteItem(workspaceId: string, viewer: Viewer, id: string) {
+  assertCanWrite(viewer);
+  await scopedItem(workspaceId, viewer, id);
+  await prisma.stockItem.delete({ where: { id } });
+  return { ok: true };
+}
+
+export async function moveStock(workspaceId: string, viewer: Viewer, id: string, input: { type: "IN" | "OUT" | "ADJUST"; qty: number; rate?: number; date: string; reason?: string }) {
+  assertCanWrite(viewer);
+  const item = await scopedItem(workspaceId, viewer, id);
+  const current = await currentOf(item.id);
+  const qty = input.type === "ADJUST" ? round3(input.qty - current) : input.type === "IN" ? round3(input.qty) : -round3(input.qty);
+  if (qty === 0) return { id: "", current };
+  const rate = input.rate ?? Number(input.type === "OUT" ? item.salePrice : item.purchasePrice);
+  const move = await prisma.stockMovement.create({
+    data: { workspaceId, clientId: item.clientId, itemId: item.id, type: input.type, qty, rate: rate || 0, moveDate: input.date, reason: (input.reason ?? "").trim().slice(0, 120), source: "MANUAL", createdById: viewer.userId },
+  });
+  return { id: move.id, current: round3(current + qty) };
+}
+
+/** Removes a manual movement. Invoice movements go away only with their invoice. */
+export async function deleteMovement(workspaceId: string, viewer: Viewer, itemId: string, moveId: string) {
+  assertCanWrite(viewer);
+  await scopedItem(workspaceId, viewer, itemId);
+  const move = await prisma.stockMovement.findFirst({ where: { id: moveId, itemId } });
+  if (!move) throw new ChatError("Entry not found.", 404);
+  if (move.voucherId) throw new ChatError("This entry comes from an invoice. Delete or undo the invoice in Books instead.", 409);
+  await prisma.stockMovement.delete({ where: { id: moveId } });
+  return { ok: true };
+}
+
+export async function exportStock(workspaceId: string, viewer: Viewer, format: "csv" | "xlsx", filters: StockFilters) {
+  const data = await listStock(workspaceId, viewer, filters);
+  const header = ["Item", "Unit", "Current stock", "Purchase rate", "Stock value", "Sale rate", "Low stock level", "Status", "HSN", "GST %", "SKU", "Category", "Client"];
+  const rows = data.items.map((row) => [row.name, row.unit, row.current, row.purchasePrice, row.value, row.salePrice, row.lowStock, row.current <= 0 ? "Out" : row.low ? "Low" : "OK", row.hsn, row.gstRate, row.sku, row.category, row.clientName]);
+  const name = "stock-" + indiaDate(new Date());
+  if (format === "csv") {
+    const lines = [header, ...rows, [], ["Total value", "", "", "", data.totals.value]];
+    return { mime: "text/csv", filename: name + ".csv", body: lines.map((row) => row.map((cell) => '"' + String(cell).replaceAll('"', '""') + '"').join(",")).join("\n") };
+  }
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([header, ...rows, [], ["Total value", "", "", "", data.totals.value]]), "Stock");
+  const movement = [
+    ["Period", dmy(data.range.from) + " to " + dmy(data.range.to)],
+    [],
+    ["Item", "Unit", "Opening", "Purchased", "Sold", "Stock in", "Stock out", "Adjusted", "Closing", "Sales value"],
+    ...data.summary.map((row) => [row.name, row.unit, row.opening, row.purchased, row.sold, row.manualIn, row.manualOut, row.adjusted, row.closing, row.soldValue]),
+  ];
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(movement), "Movement");
+  const body = XLSX.write(book, { type: "buffer", bookType: "xlsx" }) as Buffer;
+  return { mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", filename: name + ".xlsx", body };
+}

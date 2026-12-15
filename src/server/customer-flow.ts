@@ -25,6 +25,8 @@ import { answerBooksQuestion, handlePdfRequest, isPdfRequest } from "@/server/bo
 import { handleBatchText, isBatchIntake } from "@/server/media-flow";
 import { MONEY_HELP } from "@/lib/money/report";
 import { handleMoneyIntake, handleMoneyText, isMoneyIntake, startMoneyFromUnderstanding } from "@/server/money";
+import { STOCK_HELP } from "@/lib/stock/report";
+import { handleStockIntake, handleStockText, isStockIntake } from "@/server/stock";
 
 type CustomerClient = NonNullable<Awaited<ReturnType<typeof loadClient>>>;
 
@@ -72,7 +74,14 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
   if (!client) {
     return;
   }
-  const intake = await openIntake(client.id);
+  let intake = await openIntake(client.id);
+  if (intake && isStockIntake(intake.parsed)) {
+    if (await handleStockIntake(client, intake, body)) {
+      return;
+    }
+    // Not an answer to the stock question: it was dropped, handle the message as new.
+    intake = null;
+  }
   const draft = intake ? readEntryDraft(intake.parsed) : null;
   if (intake && isBatchIntake(intake.parsed)) {
     await handleBatchText(client, intake, body);
@@ -109,6 +118,9 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
     await handlePdfRequest(client, body);
     return;
   }
+  if (!draft && (await handleStockText(client, body))) {
+    return;
+  }
   if (!draft && (await handleMoneyText(client, body))) {
     return;
   }
@@ -121,7 +133,7 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
   const intent = extraction.intent;
 
   if (intent === "help") {
-    await botReply(client, HELP_TEXT + "\n\n" + MONEY_HELP, false);
+    await botReply(client, HELP_TEXT + "\n\n" + MONEY_HELP + "\n\n" + STOCK_HELP, false);
     return;
   }
   if ((intent === "income" || intent === "expense") && !draft) {
@@ -299,7 +311,7 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
     kind,
     payment: mode,
   };
-  await postIntake(client, intakeId, legacy, { taxable: t.taxable.toFixed(2), tax: t.gst.toFixed(2) });
+  await postIntake(client, intakeId, legacy, { taxable: t.taxable.toFixed(2), tax: t.gst.toFixed(2) }, { items: draft.items, raw: draft.raw });
 }
 
 async function sendReport(client: CustomerClient, body: string, extraction: Extraction) {

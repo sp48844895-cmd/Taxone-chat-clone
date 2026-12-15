@@ -1,0 +1,217 @@
+import { readRange, type MoneyRange } from "@/lib/money/parse";
+
+import { cleanItemName, normalizeName, unitOf, matchItem, type StockItemLite } from "./match";
+
+export type ItemSpec = {
+  name: string;
+  unit: string;
+  salePrice: number | null;
+  purchasePrice: number | null;
+  opening: number | null;
+  lowStock: number | null;
+  hsn: string;
+  gstRate: number | null;
+  sku: string;
+  category: string;
+  aliases: string[];
+};
+
+export type ItemField = "salePrice" | "purchasePrice" | "lowStock" | "hsn" | "gstRate" | "unit" | "aliases" | "sku" | "category" | "name";
+
+export type StockCommand =
+  | { kind: "add_item"; spec: ItemSpec }
+  | { kind: "show"; name: string }
+  | { kind: "list" }
+  | { kind: "low" }
+  | { kind: "value" }
+  | { kind: "report"; range: MoneyRange }
+  | { kind: "move"; dir: "IN" | "OUT"; name: string; qty: number; unit: string; rate: number | null; reason: string }
+  | { kind: "adjust"; name: string; qty: number; reason: string }
+  | { kind: "set"; name: string; field: ItemField; value: string | number | string[] }
+  | { kind: "delete_item"; name: string }
+  | { kind: "undo" };
+
+const NUM = "(\\d+(?:\\.\\d+)?)";
+
+function num(value: string | undefined): number | null {
+  if (!value) return null;
+  const parsed = Number(value.replace(/,/g, ""));
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/** "Maggi 12 rs 100 pcs hsn 1902 gst 12 low 20 purchase 10" and similar. */
+export function readItemSpec(text: string): ItemSpec | null {
+  let rest = " " + text.replace(/,/g, " ").replace(/\s+/g, " ").trim() + " ";
+  const spec: ItemSpec = { name: "", unit: "", salePrice: null, purchasePrice: null, opening: null, lowStock: null, hsn: "", gstRate: null, sku: "", category: "", aliases: [] };
+  const take = (pattern: RegExp, apply: (m: RegExpMatchArray) => void) => {
+    const m = rest.match(pattern);
+    if (m) {
+      apply(m);
+      rest = rest.replace(m[0], " ");
+    }
+  };
+  take(/\balias(?:es)?\s*[:=]?\s+([^]+?)(?=\s+(?:hsn|gst|low|sku|category|cat|purchase|cost|sale|mrp|rate|opening)\b|\s*$)/i, (m) => (spec.aliases = m[1]!.split(/\s*(?:\/|\bor\b|;)\s*/i).map((alias) => alias.trim()).filter((alias) => alias.length >= 2)));
+  take(/\b(?:category|cat)\s*[:=]?\s+([A-Za-z][\w&-]*(?:\s+[A-Za-z][\w&-]*)?)(?=\s+(?:hsn|gst|low|sku|purchase|cost|sale|mrp|rate|opening|\d)|\s*$)/i, (m) => (spec.category = cleanItemName(m[1]!)));
+  take(/\bsku\s*[:=]?\s*([A-Za-z0-9_-]{2,30})/i, (m) => (spec.sku = m[1]!.toUpperCase()));
+  take(/\bhsn\s*[:=]?\s*(\d{4,8})\b/i, (m) => (spec.hsn = m[1]!));
+  take(new RegExp("\\bgst\\s*@?\\s*" + NUM + "\\s*%?|\\b" + NUM + "\\s*%\\s*(?:gst)?", "i"), (m) => (spec.gstRate = num(m[1] ?? m[2])));
+  take(new RegExp("\\b(?:low|alert|min|minimum|reorder)\\s*(?:stock|level)?\\s*[:=]?\\s*" + NUM, "i"), (m) => (spec.lowStock = num(m[1])));
+  take(new RegExp("\\b(?:purchase|cost|kharid|buy|p\\.?rate|purchase rate|cost price)\\s*(?:rate|price)?\\s*[:=]?\\s*(?:rs\\.?|₹)?\\s*" + NUM, "i"), (m) => (spec.purchasePrice = num(m[1])));
+  take(new RegExp("\\b(?:opening|stock|qty|quantity)\\s*[:=]?\\s*" + NUM + "(?:\\s+([a-z]+))?", "i"), (m) => {
+    spec.opening = num(m[1]);
+    if (m[2] && unitOf(m[2])) spec.unit = unitOf(m[2]);
+  });
+  take(new RegExp(NUM + "\\s*(?:rs|₹|rupees|rupaye|rupay|/-)(?=\\s)", "i"), (m) => (spec.salePrice = num(m[1])));
+  take(new RegExp("(?:\\b(?:sale|selling|mrp|rate|price|bechne)\\s*(?:rate|price)?\\s*[:=]?\\s*(?:rs\\.?|₹)?\\s*|(?:rs\\.?|₹|@)\\s*)" + NUM, "i"), (m) => (spec.salePrice = spec.salePrice ?? num(m[1])));
+  // "100 pcs" is the opening stock with its unit.
+  for (const m of rest.matchAll(new RegExp(NUM + "\\s+([a-z]+)\\b", "gi"))) {
+    if (unitOf(m[2]!) && spec.opening === null) {
+      spec.opening = num(m[1]);
+      spec.unit = spec.unit || unitOf(m[2]!);
+      rest = rest.replace(m[0], " ");
+      break;
+    }
+  }
+  const words = rest.trim().split(/\s+/).filter(Boolean);
+  const nameWords: string[] = [];
+  const leftovers: string[] = [];
+  for (const word of words) {
+    const isNumber = /^\d+(\.\d+)?$/.test(word);
+    const size = word.match(/^\d+(?:\.\d+)?([a-z]+)$/i);
+    if (size && unitOf(size[1]!) && nameWords.length > 0 && leftovers.length === 0) {
+      // "Surf Excel 1kg": a pack size written next to the name is part of the name.
+      nameWords.push(word);
+      continue;
+    }
+    if (isNumber) {
+      leftovers.push(word);
+      continue;
+    }
+    if (unitOf(word) && nameWords.length > 0 && (leftovers.length > 0 || !spec.unit)) {
+      // "Maggi 12 pcs" or "Maggi pcs": a unit word after the name is the unit, not part of the name.
+      const after = words.slice(words.indexOf(word) + 1);
+      if (leftovers.length > 0 || after.every((next) => /^\d/.test(next) || unitOf(next))) {
+        spec.unit = spec.unit || unitOf(word);
+        continue;
+      }
+    }
+    if (leftovers.length === 0 || /^[a-z]/i.test(word)) nameWords.push(word);
+  }
+  // A lone number left over: price when none was given, else opening stock.
+  for (const word of leftovers) {
+    const value = num(word);
+    if (value === null) continue;
+    if (spec.salePrice === null) spec.salePrice = value;
+    else if (spec.opening === null) spec.opening = value;
+  }
+  spec.name = cleanItemName(nameWords.join(" "));
+  if (spec.name.length < 2) return null;
+  spec.unit = spec.unit || "pcs";
+  return spec;
+}
+
+const IN_WORDS = /^(aaya|aaye|aayi|aya|aa gaya|aa gaye|aagaya|mila|mile|aaya hai|in|add|jama|aa gya|aya hai|received|recd)$/i;
+const OUT_WORDS = /^(gaya|gaye|gayi|nikla|nikle|nikali|nikala|bika|bike|biki|bik gaya|out|kharab|damage|damaged|toota|toot gaya|tuta|expire|expired|use|used|use hua|gum|lost|chori|return|wapas)$/i;
+
+function reasonOf(word: string, rest: string): string {
+  const lower = (word + " " + rest).toLowerCase();
+  if (/kharab|damage|toot|tuta/.test(lower)) return "Damaged";
+  if (/expire/.test(lower)) return "Expired";
+  if (/gum|lost|chori/.test(lower)) return "Lost";
+  if (/use/.test(lower)) return "Own use";
+  if (/return|wapas/.test(lower)) return "Returned";
+  if (/bik|bika|biki|bike/.test(lower)) return "Sold (no invoice)";
+  const reason = rest.replace(/^\s*(reason|kyunki|because|for)\s*[:-]?\s*/i, "").trim();
+  return reason.slice(0, 120);
+}
+
+/** "50 Maggi aaya", "Maggi 50 aaya", "20 pcs Maggi kharab", "stock in Maggi 50 @10". */
+function readMove(text: string, items: StockItemLite[]): StockCommand | null {
+  const value = text.trim();
+  const explicit = value.match(new RegExp("^stock\\s+(in|add|aaya|jodo|plus|out|kam|minus|nikala|less|remove)\\s+(.+?)\\s+" + NUM + "(?:\\s*([a-z]+))?(?:\\s*(?:@|rate|rs\\.?)\\s*" + NUM + ")?\\s*(.*)$", "i"));
+  if (explicit) {
+    const dir = /^(in|add|aaya|jodo|plus)$/i.test(explicit[1]!) ? "IN" : "OUT";
+    return { kind: "move", dir, name: explicit[2]!.trim(), qty: num(explicit[3])!, unit: unitOf(explicit[4] ?? ""), rate: num(explicit[5]), reason: dir === "OUT" ? reasonOf("", (unitOf(explicit[4] ?? "") ? "" : explicit[4] ?? "") + " " + explicit[6]) || "Stock out" : explicit[6]!.trim().slice(0, 120) };
+  }
+  if (!items.length) return null;
+  const pre = value.match(new RegExp("^" + NUM + "\\s+(?:([a-z]+)\\s+)?(.+?)\\s+(aa gaya|aa gaye|aa gya|bik gaya|toot gaya|use hua|aaya hai|aya hai|[a-z]+)\\b(.*)$", "i"));
+  const post = value.match(new RegExp("^(.+?)\\s+" + NUM + "(?:\\s+([a-z]+))?\\s+(aa gaya|aa gaye|aa gya|bik gaya|toot gaya|use hua|aaya hai|aya hai|[a-z]+)\\b(.*)$", "i"));
+  for (const m of [pre ? { qty: pre[1], unit: pre[2], name: pre[3], verb: pre[4], rest: pre[5] } : null, post ? { qty: post[2], unit: post[3], name: post[1], verb: post[4], rest: post[5] } : null]) {
+    if (!m || !m.name || !m.verb) continue;
+    let name = m.name;
+    if (m.unit && !unitOf(m.unit)) name = m.unit + " " + name;
+    const verb = m.verb.trim();
+    const dir = IN_WORDS.test(verb) ? "IN" : OUT_WORDS.test(verb) ? "OUT" : null;
+    if (!dir) continue;
+    const found = matchItem(name, items);
+    if (found.kind !== "match") continue;
+    const rate = (m.rest ?? "").match(new RegExp("(?:@|rate|rs\\.?)\\s*" + NUM, "i"));
+    // "10 bori cement aaya Ramesh se 3500" is a purchase from a party, not a manual stock entry.
+    const rest = (m.rest ?? "").replace(rate?.[0] ?? "", " ");
+    if (/\b(se|ko|from|to|bill|invoice|udhar|party)\b|\d{3,}|₹/i.test(rest) || /\b(se|ko)$/i.test(name.trim())) continue;
+    return {
+      kind: "move",
+      dir,
+      name: found.item.name,
+      qty: num(m.qty)!,
+      unit: unitOf(m.unit ?? ""),
+      rate: rate ? num(rate[1]) : null,
+      reason: dir === "OUT" ? reasonOf(verb, (m.rest ?? "").replace(rate?.[0] ?? "", "")) || "Stock out" : "",
+    };
+  }
+  return null;
+}
+
+/**
+ * What a stock message means, or null when it is for the rest of the bot. Only explicit
+ * stock / item words, or a quantity of an item the customer already has, are taken.
+ */
+export function readStockCommand(text: string, items: StockItemLite[], now: Date): StockCommand | null {
+  const value = text.trim().replace(/\s+/g, " ");
+  if (!value || value.length > 300) return null;
+  const lower = value.toLowerCase();
+  if (/^(undo stock|stock undo)$/.test(lower)) return { kind: "undo" };
+  const add = value.match(/^(?:item|items|product|maal|naya item|new item)\s+(?:add|jodo|new|banao|create|daalo|dalo)\s+(.+)$/i) ?? value.match(/^(?:add item|naya item|new item)\s+(.+)$/i);
+  if (add) {
+    const spec = readItemSpec(add[1]!);
+    return spec ? { kind: "add_item", spec } : null;
+  }
+  if (/^(stock|items?|item list|items list|stock list|stock dikhao|stock batao|maal list|saara stock|sara stock|all stock|inventory|stock items)\s*[?.!]*$/.test(lower)) return { kind: "list" };
+  if (/^(low stock|stock low|kam stock|stock kam|low|khatam|kya khatam ho raha hai|reorder|low items|stock khatam)\s*[?.!]*$/.test(lower) || /^(kaunsa|kya|kon sa|which)\s.*(khatam|kam|low)/.test(lower)) return { kind: "low" };
+  if (/^(stock|maal|inventory)\s+(value|valuation|ki value|ka value|kitne ka hai|worth|amount|kitne ka)\s*[?.!]*$/.test(lower) || /^(stock|maal) (kitne|kitna) (ka|ki)/.test(lower)) return { kind: "value" };
+  const report = value.match(/^(?:stock|inventory|maal)\s+(?:report|summary|movement|movements|hisab|hisaab)\b(.*)$/i) ?? value.match(/^(?:fast|slow)\s+(?:moving|movers?|items?)\b(.*)$/i);
+  if (report) return { kind: "report", range: readRange(report[1] || "is mahine", now) };
+  const adjust = value.match(new RegExp("^(?:stock|item)\\s+(?:adjust|set|sahi|correct|update|theek|fix)\\s+(.+?)\\s+(?:=|to\\s+)?" + NUM + "(?:\\s*[a-z]+)?\\s*(.*)$", "i"));
+  if (adjust) return { kind: "adjust", name: adjust[1]!.trim(), qty: num(adjust[2])!, reason: adjust[3]!.trim().slice(0, 120) || "Physical count" };
+  const rate = value.match(new RegExp("^item\\s+(purchase rate|purchase price|purchase|cost price|cost|kharid rate|buy rate|sale rate|sale price|selling price|selling|mrp|rate|price)\\s+(.+?)\\s+(?:rs\\.?|₹)?\\s*" + NUM + "\\s*(?:rs|₹|/-)?$", "i"));
+  if (rate) {
+    const field = /purchase|cost|kharid|buy/i.test(rate[1]!) ? "purchasePrice" : "salePrice";
+    return { kind: "set", name: rate[2]!.trim(), field, value: num(rate[3])! };
+  }
+  const set = value.match(/^item\s+(low|alert|min|minimum|reorder|hsn|gst|unit|alias|aliases|sku|category|rename|naam)\s+(.+?)\s+(?:to\s+|=\s*)?([^\s].*)$/i);
+  if (set) {
+    const word = set[1]!.toLowerCase();
+    const raw = set[3]!.trim();
+    if (/^(low|alert|min|minimum|reorder)$/.test(word) && num(raw.replace(/\s*[a-z]+$/i, "")) !== null) return { kind: "set", name: set[2]!, field: "lowStock", value: num(raw.replace(/\s*[a-z]+$/i, ""))! };
+    if (word === "hsn" && /^\d{4,8}$/.test(raw)) return { kind: "set", name: set[2]!, field: "hsn", value: raw };
+    if (word === "gst" && num(raw.replace(/%$/, "")) !== null) return { kind: "set", name: set[2]!, field: "gstRate", value: num(raw.replace(/%$/, ""))! };
+    if (word === "unit" && unitOf(raw)) return { kind: "set", name: set[2]!, field: "unit", value: unitOf(raw) };
+    if (word.startsWith("alias")) return { kind: "set", name: set[2]!, field: "aliases", value: raw.split(/\s*(?:,|\/|;)\s*/).filter((alias) => alias.length >= 2) };
+    if (word === "sku") return { kind: "set", name: set[2]!, field: "sku", value: raw.toUpperCase().slice(0, 30) };
+    if (word === "category") return { kind: "set", name: set[2]!, field: "category", value: cleanItemName(raw) };
+    if (word === "rename" || word === "naam") return { kind: "set", name: set[2]!, field: "name", value: cleanItemName(raw) };
+  }
+  const del = value.match(/^item\s+(?:delete|hatao|remove|mitao|hata do)\s+(.+)$/i) ?? value.match(/^(?:delete|remove) item\s+(.+)$/i);
+  if (del) return { kind: "delete_item", name: del[1]!.trim() };
+  const move = readMove(value, items);
+  if (move) return move;
+  const show = value.match(/^(?:stock|item)\s+(?:of\s+|check\s+|kitna\s+)?(.+?)\s*[?.!]*$/i);
+  if (show && !/^(report|value|list|low)\b/i.test(show[1]!)) return { kind: "show", name: show[1]! };
+  const asked = value.match(/^(.+?)\s+(?:ka|ki|ke)\s+(?:stock|maal)\s*(?:kitna|kitni|kitne|batao|hai|dikhao)?\s*(?:hai)?\s*[?.!]*$/i) ?? value.match(/^(.+?)\s+(?:kitna|kitni|kitne)\s+(?:bacha|bachi|bache|hai|pada|padi)\b.*$/i);
+  if (asked && matchItem(asked[1]!, items).kind !== "none") return { kind: "show", name: asked[1]! };
+  return null;
+}
+
+export function sameName(a: string, b: string): boolean {
+  return normalizeName(a) === normalizeName(b);
+}

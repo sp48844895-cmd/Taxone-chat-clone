@@ -110,6 +110,50 @@ export async function undoVoucher(workspaceId: string, voucherId: string, viewer
   });
 }
 
+/**
+ * Deletes an invoice that is not in Tally yet. Its stock movements go with it, which puts the
+ * stock back. A queued Tally push for it is dropped so the connector does not send it later.
+ */
+export async function deleteVoucher(workspaceId: string, voucherId: string, viewer: Viewer) {
+  if (viewer.role === "CLIENT") {
+    throw new ChatError("Only your accountant can delete entries.", 403);
+  }
+  const voucher = await prisma.voucherDraft.findFirst({ where: { id: voucherId, client: clientScope(workspaceId, viewer) } });
+  if (!voucher) {
+    throw new ChatError("Voucher not found.", 404);
+  }
+  if (voucher.status === "PUSHED") {
+    throw new ChatError("This voucher is already in Tally. Undo it in Tally first.", 409);
+  }
+  const jobs = await prisma.tallyJob.findMany({
+    where: { workspaceId, clientId: voucher.clientId, type: "PUSH_VOUCHERS", status: { in: ["QUEUED", "CLAIMED", "FAILED"] } },
+  });
+  const withVoucher = jobs.filter((job) => jobVoucherIds(job.payload).includes(voucher.id));
+  if (withVoucher.some((job) => job.status === "CLAIMED")) {
+    throw new ChatError("The Tally connector is sending this voucher right now. Try again in a minute.", 409);
+  }
+  for (const job of withVoucher) {
+    const payload = job.payload as { vouchers?: { id?: string }[] } & Record<string, unknown>;
+    const left = (payload.vouchers ?? []).filter((item) => item?.id !== voucher.id);
+    await prisma.tallyJob.update({
+      where: { id: job.id },
+      data: left.length
+        ? { payload: { ...payload, vouchers: left } as Prisma.InputJsonValue }
+        : { status: "FAILED", attempts: 99, error: "Cancelled: the voucher was deleted.", finishedAt: new Date() },
+    });
+  }
+  await prisma.voucherDraft.delete({ where: { id: voucher.id } });
+  await prisma.syncLog.create({
+    data: { workspaceId, clientId: voucher.clientId, status: "DELETED", message: "Voucher " + voucher.voucherNumber + " deleted; its stock entries were reversed." },
+  });
+  return { deleted: true };
+}
+
+function jobVoucherIds(payload: unknown): string[] {
+  const vouchers = (payload as { vouchers?: unknown } | null)?.vouchers;
+  return Array.isArray(vouchers) ? vouchers.map((item) => (item as { id?: unknown })?.id).filter((id): id is string => typeof id === "string") : [];
+}
+
 export async function exportBooks(workspaceId: string, viewer: Viewer, format: "csv" | "xlsx", filters: { clientId?: string }) {
   const data = await listBooks(workspaceId, viewer, filters);
   const rows = [["Date", "Number", "Client", "Party", "Type", "Source", "Status", "Taxable", "CGST", "SGST", "IGST", "Total"], ...data.vouchers.map((voucher) => [

@@ -74,6 +74,8 @@ export type EntryDraft = {
   /** Name|GSTIN|phone the party lookup was done for; a change means look again. */
   partyFor: string;
   partyChoices: { id: string; name: string }[];
+  /** Item lines read from a bill photo / PDF, used to move stock when the invoice is saved. */
+  items?: { name: string; qty: number | null; unit: string; rate: number | null; gstRate: number | null; amount: number | null }[];
 };
 
 export type NluContext = {

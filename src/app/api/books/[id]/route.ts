@@ -3,10 +3,10 @@ import { z } from "zod";
 
 import { fieldError } from "@/lib/validators";
 import { viewerFrom } from "@/server/access";
-import { bookDetail, retryVoucher, undoVoucher } from "@/server/books";
+import { bookDetail, deleteVoucher, retryVoucher, undoVoucher } from "@/server/books";
 import { handle, jsonError, requireAuth } from "@/server/http";
 
-const actionSchema = z.object({ action: z.enum(["retry", "undo"]) });
+const actionSchema = z.object({ action: z.enum(["retry", "undo", "delete"]) });
 
 export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
   return handle(async () => {
@@ -31,6 +31,9 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     }
     const { id } = await context.params;
     const viewer = viewerFrom(auth.ctx);
+    if (parsed.data.action === "delete") {
+      return NextResponse.json(await deleteVoucher(auth.ctx.workspace.id, id, viewer));
+    }
     if (parsed.data.action === "retry") {
       await retryVoucher(auth.ctx.workspace.id, id, viewer);
     } else {

@@ -369,7 +369,7 @@ function CategoryManager({ data, clientId, onClose, onChanged }: { data: Payload
   );
 }
 
-function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
+export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => event.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
@@ -388,11 +388,11 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
   );
 }
 
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
+export function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return <label className="grid gap-1 text-xs font-bold text-muted-foreground">{label}{children}</label>;
 }
 
-function Select({ value, onChange, options }: { value: string; onChange: (value: string) => void; options: [string, string][] }) {
+export function Select({ value, onChange, options }: { value: string; onChange: (value: string) => void; options: [string, string][] }) {
   return (
     <select className="h-9 min-w-36 rounded-lg border bg-card px-2 text-sm font-normal text-foreground" value={value} onChange={(event) => onChange(event.target.value)}>
       {options.map(([id, label]) => <option key={id || label} value={id}>{label}</option>)}
