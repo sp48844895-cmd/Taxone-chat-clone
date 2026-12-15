@@ -6,7 +6,7 @@ import type { MoneyType as DbMoneyType, Prisma } from "@prisma/client";
 
 import { prisma } from "@/lib/db";
 import { aiEnabled, aiSettingsFromEnv, type FetchLike } from "@/lib/desk/nlu-ai";
-import { refineMoneyDraft } from "@/lib/money/ai";
+import { readMoneyEditWithAi, refineMoneyDraft } from "@/lib/money/ai";
 import { allCategories, cleanCategoryName, DEFAULT_CATEGORIES, matchCategory, MONEY_MODES, OTHER, suggestCategory, type MoneyType } from "@/lib/money/categories";
 import { applyEdits, dmy, entryDate, moneyMode, readEdits, readEntry, readMoneyCommand, type MoneyDraft } from "@/lib/money/parse";
 import { draftText, reportText, rowText, savedText, series, summarize, type MoneyRow } from "@/lib/money/report";
@@ -80,7 +80,7 @@ export async function startMoneyDraft(
 }
 
 /** A reply while an income / expense entry is waiting: haan saves, cancel drops, anything else edits it. */
-export async function handleMoneyIntake(client: Target, intake: { id: string; parsed: unknown }, body: string, now = new Date()): Promise<void> {
+export async function handleMoneyIntake(client: Target, intake: { id: string; parsed: unknown }, body: string, now = new Date(), fetchImpl?: FetchLike): Promise<void> {
   const pending = intake.parsed as MoneyIntake;
   if (CANCEL.test(body)) {
     await prisma.intake.update({ where: { id: intake.id }, data: { status: "CANCELLED" } });
@@ -124,7 +124,8 @@ export async function handleMoneyIntake(client: Target, intake: { id: string; pa
     await startMoneyEntry(client, body, command, now, "Pichli entry chhod di, ye nayi entry hai:");
     return;
   }
-  if (command?.kind === "query") {
+  const correction = readEdits(body, now, known);
+  if (command?.kind === "query" && !(Object.keys(correction).length && /\b(hai|hain|tha|thi)\b/i.test(body) && !/\b(kitna|kitni|kitne|total|report|summary|dikhao|batao|list)\b/i.test(body))) {
     await answerQuery(client, command.view, command.type, command.range);
     await botReply(client, "(Ek entry abhi save hone ka wait kar rahi hai: haan ya cancel likhiye.)", false);
     return;
@@ -137,7 +138,18 @@ export async function handleMoneyIntake(client: Target, intake: { id: string; pa
     await botReply(client, draftText(next, { preface: "Badal diya.", guessed: updated.guessed, typeUnsure: updated.typeUnsure }), false);
     return;
   }
-  await botReply(client, "Samjha nahi.\n\n" + draftText(pending.draft, { guessed: pending.guessed, typeUnsure: pending.typeUnsure }), false);
+  const settings = aiSettingsFromEnv();
+  if (aiEnabled(settings)) {
+    const ai = await readMoneyEditWithAi(body, pending.draft, categoryLists(custom), settings, fetchImpl ?? (globalThis.fetch as unknown as FetchLike), now);
+    if (ai?.correction) {
+      const next = applyEdits(pending.draft, ai.changes, custom);
+      const updated: MoneyIntake = { ...pending, draft: next, guessed: ai.changes.category ? false : pending.guessed, typeUnsure: ai.changes.type ? false : pending.typeUnsure };
+      await prisma.intake.update({ where: { id: intake.id }, data: { parsed: JSON.parse(JSON.stringify(updated)), expiresAt: new Date(Date.now() + INTAKE_MS) } });
+      await botReply(client, draftText(next, { preface: "Badal diya.", guessed: updated.guessed, typeUnsure: updated.typeUnsure }), false);
+      return;
+    }
+  }
+  await botReply(client, "Ye samajh nahi aaya, entry waisi hi rakhi hai.\nBadalne ke liye likhiye, jaise: *nahi 60 tha* · *ye income hai* · *category chai* · *party Suresh* · *kal ka hai*\n\n" + draftText(pending.draft, { guessed: pending.guessed, typeUnsure: pending.typeUnsure }), false);
 }
 
 async function startMoneyEntry(
@@ -528,3 +540,29 @@ export async function exportMoney(workspaceId: string, viewer: Viewer, format: "
   return { mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", filename: name + ".xlsx", body };
 }
 
+
+/** Starts an income / expense draft the AI read from a casual message the rules did not understand. */
+export async function startMoneyFromCasual(
+  client: Target,
+  body: string,
+  read: { intent: string; amount: number | null; category: string | null; party: string | null; date: string | null; mode: string | null },
+  now = new Date(),
+): Promise<boolean> {
+  if (!read.amount) return false;
+  const type: MoneyType = read.intent === "income" ? "INCOME" : "EXPENSE";
+  const custom = await customCategories(client.id);
+  const lists = categoryLists(custom);
+  const aiCategory = read.category ? matchCategory(read.category, lists[type]) || cleanCategoryName(read.category) : "";
+  const suggestion = suggestCategory(body, type, custom.filter((item) => item.type === type).map((item) => item.name));
+  const draft: MoneyDraft = {
+    type,
+    amount: Math.round(read.amount * 100) / 100,
+    category: suggestion.guessed ? aiCategory || suggestion.name : suggestion.name,
+    date: read.date ?? entryDate(body, now),
+    mode: moneyMode(body) || (MONEY_MODES.includes(read.mode as MoneyDraft["mode"]) ? (read.mode as MoneyDraft["mode"]) : "Cash"),
+    party: (read.party ?? "").slice(0, 80),
+    notes: body.slice(0, 200),
+  };
+  await startMoneyDraft(client, draft, { guessed: suggestion.guessed && !aiCategory, raw: body });
+  return true;
+}

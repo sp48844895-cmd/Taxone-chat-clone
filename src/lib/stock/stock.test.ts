@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { itemsInText, matchItem, nameScore, unitOf } from "./match";
-import { readItemSpec, readStockCommand } from "./parse";
+import { applySpecEdit, readItemSpec, readSpecEdit, readStockCommand } from "./parse";
 import { lowText, movementSummary, movers, reportText, stockValue, type StockRow } from "./report";
 
 // 15 Dec 2026, 12:00 IST
@@ -103,4 +103,53 @@ test("stock value, low stock and movement report", () => {
   assert.equal(fast[0]?.name, "Maggi");
   assert.ok(slow.some((item) => item.name === "Salt"));
   assert.match(reportText({ from: "2026-12-01", to: "2026-12-31", label: "December 2026" }, summary), /Maggi: -10 bikri → 90 pcs/);
+});
+
+test("natural add / make item wording, any word order", () => {
+  const cases: [string, string, number | null, number | null, string][] = [
+    ["Stock item add karo Item Cement", "Cement", null, null, "pcs"],
+    ["Item add karo cement 250 1200", "Cement", 250, 1200, "pcs"],
+    ["item bana do cement", "Cement", null, null, "pcs"],
+    ["naya item Cement banao", "Cement", null, null, "pcs"],
+    ["cement item add kar do", "Cement", null, null, "pcs"],
+    ["stock me cement daal do 1200 bag", "Cement", null, 1200, "bag"],
+    ["create item cement rate 250", "Cement", 250, null, "pcs"],
+    ["item banana hai cement", "Cement", null, null, "pcs"],
+    ["cement ka naya item banao", "Cement", null, null, "pcs"],
+    ["mujhe ek naya item banana hai cement", "Cement", null, null, "pcs"],
+    ["please item add kar do Surf Excel", "Surf Excel", null, null, "pcs"],
+    ["item jod do Tata Tea 150 30 pkt", "Tata Tea", 150, 30, "pkt"],
+    ["Cement item banao 350 per bag 100 bag", "Cement", 350, 100, "bag"],
+    ["item add karo new balance shoes 5000", "New Balance Shoes", 5000, null, "pcs"],
+    ["item add kardo cement", "Cement", null, null, "pcs"],
+  ];
+  for (const [text, name, sale, opening, unit] of cases) {
+    const command = read(text);
+    assert.ok(command?.kind === "add_item", text + " should add an item, got " + JSON.stringify(command));
+    assert.deepEqual([command.spec.name, command.spec.salePrice, command.spec.opening, command.spec.unit], [name, sale, opening, unit], text);
+  }
+  for (const text of ["item add karo", "naya item add karna hai"]) {
+    const command = read(text);
+    assert.ok(command?.kind === "add_item" && command.spec.name === "", text);
+  }
+});
+
+test("corrections to a waiting item draft", () => {
+  assert.deepEqual(readSpecEdit("naam Cement"), { name: "Cement" });
+  assert.deepEqual(readSpecEdit("name Cement"), { name: "Cement" });
+  assert.deepEqual(readSpecEdit("Karo cement nahi Cement hai wo"), { name: "Cement" });
+  assert.deepEqual(readSpecEdit("Cement hai naam"), { name: "Cement" });
+  assert.deepEqual(readSpecEdit("rate 260"), { salePrice: 260 });
+  assert.deepEqual(readSpecEdit("stock 1000"), { opening: 1000 });
+  assert.deepEqual(readSpecEdit("unit bag"), { unit: "bag" });
+  assert.deepEqual(readSpecEdit("purchase rate 200"), { purchasePrice: 200 });
+  assert.equal(readSpecEdit("haan"), null);
+  assert.equal(readSpecEdit("petrol 500"), null);
+  assert.deepEqual(applySpecEdit({ name: "Karo Cement", unit: "pcs", salePrice: 250, purchasePrice: null, opening: 1200, lowStock: null, hsn: "", gstRate: null, sku: "", category: "", aliases: [] }, { name: "Cement" }).name, "Cement");
+});
+
+test("stock in of an existing item is not a new item", () => {
+  assert.equal(read("stock add Maggi 50")?.kind, "move");
+  assert.equal(read("stock in Parle G 20 @ 8")?.kind, "move");
+  assert.equal(read("stock Maggi")?.kind, "show");
 });

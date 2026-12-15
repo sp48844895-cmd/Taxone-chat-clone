@@ -192,3 +192,37 @@ test("AI refinement keeps the typed amount and maps categories", async () => {
   const live = await refineMoneyDraft("kharcha 300 dukaan safai", draft, cats, { apiKey: "k", mode: "live", model: "", timeoutMs: 1000 }, fake, now);
   assert.ok("draft" in live && live.draft.category === "Cleaning");
 });
+
+test("casual Hinglish income and expense in any word order", () => {
+  const cases: [string, "INCOME" | "EXPENSE", number, string, string][] = [
+    ["chai pe 50 gaye", "EXPENSE", 50, "Food & Tea", ""],
+    ["50 ki chai", "EXPENSE", 50, "Food & Tea", ""],
+    ["bijli ka bill 1500 bhara", "EXPENSE", 1500, "Electricity & Utilities", ""],
+    ["dukaan ka kiraya diya 8000", "EXPENSE", 8000, "Rent", ""],
+    ["aaj 2000 ka maal becha", "INCOME", 2000, "Sales", ""],
+    ["maal becha 2000", "INCOME", 2000, "Sales", ""],
+    ["galle me 3000 aaye", "INCOME", 3000, "Other Income", ""],
+    ["Ramesh ne 500 diye", "INCOME", 500, "Other Income", "Ramesh"],
+    ["5000 mile Ramesh se", "INCOME", 5000, "Other Income", "Ramesh"],
+    ["500 mile", "INCOME", 500, "Other Income", ""],
+    ["kharcha 200 auto", "EXPENSE", 200, "Travel", ""],
+    ["income 1000", "INCOME", 1000, "Other Income", ""],
+  ];
+  for (const [text, type, amount, category, party] of cases) {
+    const command = readMoneyCommand(text, now);
+    assert.ok(command?.kind === "entry", text + " should be an entry, got " + JSON.stringify(command));
+    assert.deepEqual([command.draft.type, command.draft.amount, command.draft.category, command.draft.party], [type, amount, category, party], text);
+  }
+  for (const text of ["sale to Ramesh Traders rs 11800 18% cash", "Ramesh ko 5000 sale", "purchase from Sharma 5900", "Ramesh se 5000 aaya"]) {
+    assert.equal(readMoneyCommand(text, now), null, text + " stays with the invoice flow");
+  }
+});
+
+test("casual corrections to a waiting income / expense draft", () => {
+  assert.deepEqual(readEdits("nahi 60 tha", now), { amount: 60 });
+  assert.deepEqual(readEdits("amount 60", now), { amount: 60 });
+  assert.deepEqual(readEdits("ye income hai", now), { type: "INCOME" });
+  assert.deepEqual(readEdits("category chai nashta", now), { category: "Chai Nashta" });
+  assert.deepEqual(readEdits("party Ramesh nahi Suresh", now), { party: "Suresh" });
+  assert.deepEqual(readEdits("kal ka hai", now), { date: "2026-12-14" });
+});

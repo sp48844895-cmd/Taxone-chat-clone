@@ -196,7 +196,9 @@ export function rowText(row: MoneyRow): string {
 
 export const MONEY_HELP = [
   "*Income / Kharcha:*",
-  "• petrol 500 · chai 40 upi · rent paid 12000 cash",
+  "• chai 50 · chai pe 50 gaye · bijli ka bill 1500 bhara · dukaan ka kiraya diya 8000",
+  "• maal becha 2000 · galle me 3000 aaye · Ramesh ne 500 diye · 500 mile",
+  "• Draft badalna: nahi 60 tha · ye income hai · category chai nashta · party Suresh · kal ka hai",
   "• aaj 5000 salary aayi · interest 1200 bank me aaya",
   "• kal bijli bill 1800 · 10 dec ko staff salary 15000 Ramu ko",
   "• Bill ki photo bhejo, caption me 'kharcha' likho",

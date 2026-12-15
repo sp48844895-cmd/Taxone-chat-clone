@@ -1,8 +1,9 @@
 import { aiEnabled, type AiSettings, type FetchLike } from "@/lib/desk/nlu-ai";
 import { indiaDate } from "@/lib/desk/nlu";
 
+
 import { cleanCategoryName, matchCategory, type MoneyMode, type MoneyType } from "./categories";
-import type { MoneyDraft } from "./parse";
+import { isCasualIncome, type MoneyDraft } from "./parse";
 
 const MODELS = ["claude-haiku-4-5", "claude-sonnet-4-6"];
 
@@ -96,3 +97,143 @@ export function mergeAi(draft: MoneyDraft, input: Record<string, unknown>, categ
   const amount = draft.amount || (typeof input.amount === "number" && input.amount > 0 ? input.amount : 0);
   return { ...draft, type, category: category || draft.category, party, date, mode, amount };
 }
+
+const CASUAL_TOOL = {
+  name: "read_shop_message",
+  description: "Decide what a small shop owner's casual WhatsApp message is about.",
+  input_schema: {
+    type: "object",
+    properties: {
+      intent: { type: "string", enum: ["income", "expense", "add_item", "other"] },
+      amount: { type: ["number", "null"] },
+      category: { type: ["string", "null"] },
+      party: { type: ["string", "null"] },
+      date: { type: ["string", "null"], description: "YYYY-MM-DD" },
+      mode: { type: ["string", "null"], enum: ["Cash", "UPI", "Bank", "Card", null] },
+      item_name: { type: ["string", "null"], description: "For add_item: only the product name." },
+      unit: { type: ["string", "null"] },
+      sale_price: { type: ["number", "null"] },
+      opening_stock: { type: ["number", "null"] },
+    },
+    required: ["intent"],
+  },
+} as const;
+
+const EDIT_TOOL = {
+  name: "edit_money_draft",
+  description: "Read a correction to an income or expense entry waiting for confirmation.",
+  input_schema: {
+    type: "object",
+    properties: {
+      correction: { type: "boolean" },
+      type: { type: ["string", "null"], enum: ["INCOME", "EXPENSE", null] },
+      amount: { type: ["number", "null"] },
+      category: { type: ["string", "null"] },
+      party: { type: ["string", "null"] },
+      date: { type: ["string", "null"] },
+      mode: { type: ["string", "null"], enum: ["Cash", "UPI", "Bank", "Card", null] },
+    },
+    required: ["correction"],
+  },
+} as const;
+
+async function callTool(tool: { name: string }, system: string, content: string, settings: AiSettings, fetchImpl: FetchLike): Promise<Record<string, unknown> | null> {
+  if (!aiEnabled(settings)) return null;
+  for (const model of [settings.model, ...MODELS].filter((item, index, all) => item && all.indexOf(item) === index)) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), settings.timeoutMs);
+    try {
+      const response = await fetchImpl("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-api-key": settings.apiKey, "anthropic-version": "2023-06-01" },
+        body: JSON.stringify({ model, max_tokens: 400, temperature: 0, system, tools: [tool], tool_choice: { type: "tool", name: tool.name }, messages: [{ role: "user", content: content.slice(0, 600) }] }),
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        if (response.status === 401 || response.status === 403) break;
+        continue;
+      }
+      const payload = (await response.json()) as { content?: { type?: string; input?: Record<string, unknown> }[] };
+      const input = payload.content?.find((block) => block?.type === "tool_use")?.input;
+      if (input) return input;
+    } catch (error) {
+      console.warn("[money] AI read failed:", error instanceof Error ? error.message : String(error));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return null;
+}
+
+const numOrNull = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null);
+const strOrNull = (value: unknown) => (typeof value === "string" && value.trim() && value !== "null" ? value.trim().slice(0, 80) : null);
+
+export type CasualRead = {
+  intent: "income" | "expense" | "add_item" | "other";
+  amount: number | null;
+  category: string | null;
+  party: string | null;
+  date: string | null;
+  mode: string | null;
+  itemName: string | null;
+  unit: string | null;
+  salePrice: number | null;
+  opening: number | null;
+};
+
+/** Asks the model about a message the rules did not understand: income, expense, a new stock item, or something else. */
+export async function readCasualMessage(text: string, categories: Record<MoneyType, string[]>, settings: AiSettings, fetchImpl: FetchLike, now: Date): Promise<CasualRead | null> {
+  const system = [
+    "A small Indian shop owner writes casual Hinglish / Hindi / English to a WhatsApp bookkeeping bot. Word order varies.",
+    "Today is " + indiaDate(now) + " (India).",
+    "income = money the shop got (sales over the counter, 'maal becha', 'galle me aaye', 'Ramesh ne 500 diye', 'mile'). expense = money spent ('chai pe 50 gaye', bills, rent, auto).",
+    "add_item = the owner wants to add / create a stock item. Formal sale / purchase invoices with a party ('sale to Ramesh', 'purchase from Sharma'), payments and receipts are other.",
+    "Expense categories: " + categories.EXPENSE.join(", ") + ".",
+    "Income categories: " + categories.INCOME.join(", ") + ".",
+    "Never invent an amount. Call read_shop_message once.",
+  ].join("\n");
+  const input = await callTool(CASUAL_TOOL, system, text, settings, fetchImpl);
+  if (!input) return null;
+  const intent = ["income", "expense", "add_item"].includes(String(input.intent)) ? (input.intent as CasualRead["intent"]) : "other";
+  return {
+    intent,
+    amount: numOrNull(input.amount),
+    category: strOrNull(input.category),
+    party: strOrNull(input.party),
+    date: typeof input.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(input.date) ? input.date : null,
+    mode: strOrNull(input.mode),
+    itemName: strOrNull(input.item_name),
+    unit: strOrNull(input.unit),
+    salePrice: numOrNull(input.sale_price),
+    opening: typeof input.opening_stock === "number" && input.opening_stock >= 0 ? input.opening_stock : null,
+  };
+}
+
+export type MoneyEditRead = { correction: boolean; changes: Partial<MoneyDraft> };
+
+/** Reads a reply to a waiting income / expense draft that the rules could not parse. */
+export async function readMoneyEditWithAi(text: string, draft: MoneyDraft, categories: Record<MoneyType, string[]>, settings: AiSettings, fetchImpl: FetchLike, now: Date): Promise<MoneyEditRead | null> {
+  const system = [
+    "An income or expense entry is waiting for the owner's haan. The owner replied.",
+    "Waiting entry: " + JSON.stringify({ type: draft.type, amount: draft.amount, category: draft.category, party: draft.party, date: draft.date, mode: draft.mode }),
+    "Today is " + indiaDate(now) + ". kal = yesterday.",
+    "If the reply corrects the entry ('nahi 60 tha', 'ye income hai', 'category chai nashta', 'party Ramesh nahi Suresh', 'kal ka hai'), correction true and only the changed fields.",
+    "Categories: " + [...categories.EXPENSE, ...categories.INCOME].join(", ") + ".",
+    "If it is a new request, correction false. Call edit_money_draft once.",
+  ].join("\n");
+  const input = await callTool(EDIT_TOOL, system, text, settings, fetchImpl);
+  if (!input) return null;
+  const changes: Partial<MoneyDraft> = {};
+  if (input.type === "INCOME" || input.type === "EXPENSE") changes.type = input.type;
+  const amount = numOrNull(input.amount);
+  if (amount) changes.amount = amount;
+  const category = strOrNull(input.category);
+  if (category) changes.category = matchCategory(category, [...categories.EXPENSE, ...categories.INCOME]) || cleanCategoryName(category);
+  const party = strOrNull(input.party);
+  if (party) changes.party = party;
+  if (typeof input.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(input.date)) changes.date = input.date;
+  if (["Cash", "UPI", "Bank", "Card"].includes(String(input.mode))) changes.mode = input.mode as MoneyMode;
+  return { correction: input.correction === true && Object.keys(changes).length > 0, changes };
+}
+
+export { isCasualIncome };

@@ -117,7 +117,7 @@ const PARTY_STOP = new Set([
   "aaj", "kal", "parso", "abhi", "today", "yesterday", "ne", "se", "ko", "ka", "ki", "ke", "mai", "main", "maine", "mene", "humne", "hamne", "mera", "meri", "mere",
   "rs", "inr", "rupees", "rupaye", "cash", "upi", "bank", "card", "online", "gpay", "paytm", "phonepe", "income", "expense", "kharcha", "kharch", "paid", "pay", "diya", "di",
   "diye", "aayi", "aaya", "mila", "mili", "salary", "rent", "kiraya", "for", "the", "a", "an", "bill", "total", "amount", "entry", "hai", "tha", "thi", "aur", "and", "se", "ko",
-  "petrol", "diesel", "chai", "tea", "fees", "fee", "goods", "maal", "staff", "wages", "advance", "liye", "lie", "wala", "wali", "wale", "by", "via", "through", "on", "at",
+  "mile", "mila", "mili", "aaye", "diye", "galle", "galla", "gaye", "gaya", "dukaan", "dukan", "shop", "petrol", "diesel", "chai", "tea", "fees", "fee", "goods", "maal", "staff", "wages", "advance", "liye", "lie", "wala", "wali", "wale", "by", "via", "through", "on", "at",
 ]);
 
 function titleCase(value: string): string {
@@ -137,7 +137,7 @@ export function moneyParty(text: string): string {
   }
   const tokens = text.split(/\s+/).map((word) => word.replace(/[.,;!?]+$/, ""));
   for (let at = 1; at < tokens.length; at += 1) {
-    if (!/^(ko|se)$/i.test(tokens[at]!)) continue;
+    if (!/^(ko|se|ne)$/i.test(tokens[at]!)) continue;
     const kept: string[] = [];
     for (let index = at - 1; index >= 0 && kept.length < 4; index -= 1) {
       const word = tokens[index]!;
@@ -157,6 +157,7 @@ function isStopWord(word: string): boolean {
 /** Which way the money went, and whether the message actually said so. */
 function moneyType(text: string): { type: MoneyType | null; certain: boolean } {
   const lower = text.toLowerCase();
+  if (isCasualIncome(text)) return { type: "INCOME", certain: true };
   const explicitIn = EXPLICIT_INCOME.test(lower);
   const explicitOut = EXPLICIT_EXPENSE.test(lower);
   if (explicitIn && !explicitOut) return { type: "INCOME", certain: true };
@@ -179,10 +180,24 @@ function moneyType(text: string): { type: MoneyType | null; certain: boolean } {
 }
 
 /** Whether the message is an income / expense entry this module should take, rather than a sale, purchase, receipt or payment. */
+/** Everyday words for money coming in that are not a formal receipt or sale entry. */
+const CASUAL_IN = /\b(mile|mila|mili|galle|galla|kamai)\b|\b(galle|galla|counter|cash box|cashbox|till)\b[^]*\b(aaye|aaya|aayi|aai)\b|\bne\b[^]*\b(diye|diya|di|bheje|bheja)\b/i;
+const CASUAL_SALE = /\b(maal|saman|samaan|saman|goods|cheez|cheezein)\b[^]*\b(becha|bechi|beche|bech diya|bech diye|bika|bike|biki|sold)\b|\b(becha|bechi|beche|bika|sold)\b[^]*\b(maal|saman|samaan|goods)\b/i;
+/** Sale / purchase invoice wording that belongs to the invoice flow. */
+const INVOICE_SHAPE = /\b(sale|sales|purchase|purchased|kharid|invoice|inv|gstin|receipt|payment)\b|%|\bgst\b|\b(to|from)\s+[a-z]/i;
+
+export function isCasualIncome(text: string): boolean {
+  const lower = text.toLowerCase();
+  if (INVOICE_SHAPE.test(lower)) return false;
+  if (/\bse\b[^]*\b(aaya|aaye|aayi|mila|mile)\b/.test(lower) && !/\b(galle|galla)\b/.test(lower)) return false;
+  return CASUAL_SALE.test(lower) || (CASUAL_IN.test(lower) && !/\b(gaya|gaye|gayi|kharcha|diya tha)\b/.test(lower) && !(/\b(diye|diya)\b/.test(lower) && !/\bne\b/.test(lower)));
+}
+
 function claimsEntry(text: string): boolean {
   const lower = text.toLowerCase();
   const explicit = EXPLICIT_INCOME.test(lower) || EXPLICIT_EXPENSE.test(lower);
   if (explicit) return true;
+  if (isCasualIncome(text)) return true;
   if (LEDGER_WORDS.test(lower)) return false;
   const hint = categoryHint(lower);
   if (hint.expense === "Stock & Raw Material" && !hint.income) return false;
@@ -342,15 +357,21 @@ export function readEdits(text: string, now: Date, known: string[] = []): Partia
     changes.category = matchCategory(name, known) || cleanCategoryName(name);
   }
   const amountText = value.match(/\b(?:amount|amt|rs|₹|rupees?|paise|paisa)\s*(?:is|hai|:|-|=|to)?\s*([\d,.]+\s*(?:k|lac|lakh|l|hazar|thousand)?)/i);
+  const corrected = !amountText && !/\b(party|naam|name|category|cat)\b/i.test(value) ? value.match(/^(?:nahi|nahin|nhi|not)?\s*(?:rs\.?|₹)?\s*([\d,]+(?:\.\d+)?)\s*(?:rs|rupaye|rupees)?\s*(?:hai|tha|thi|the|hoga|karo|kar do)?\s*$/i) : null;
   if (amountText?.[1]) {
     const amount = moneyAmount(amountText[1]);
+    if (amount) changes.amount = amount;
+  } else if (corrected?.[1]) {
+    const amount = moneyAmount(corrected[1]);
     if (amount) changes.amount = amount;
   } else if (/^\s*(?:rs\.?|₹)?\s*[\d,]+(?:\.\d+)?\s*(?:k|lac|lakh|hazar)?\s*(?:hai|tha|thi|karo|kar do)?\s*$/i.test(value)) {
     const amount = moneyAmount(value);
     if (amount) changes.amount = amount;
   }
+  const partyFix = value.match(/^(?:party|naam|name)?\s*(?:[A-Za-z][A-Za-z .&'-]*?\s+)?(?:nahi|nahin|nhi|not)\s+([A-Za-z][A-Za-z .&'-]{1,60}?)(?:\s+(?:hai|hain|tha|karo|likho))?\s*$/i);
   const party = value.match(/\b(?:party|naam|name|to|from)\s*(?:is|hai|:|-|=)?\s+([A-Za-z][A-Za-z .&'-]{1,60})$/i);
-  if (party?.[1] && !category) changes.party = titleCase(party[1].trim());
+  if (partyFix?.[1] && /\b(party|naam|name)\b/i.test(value) && !category) changes.party = titleCase(partyFix[1].trim());
+  else if (party?.[1] && !category) changes.party = titleCase(party[1].replace(/\s+(hai|hain)$/i, "").trim());
   const note = value.match(/\b(?:note|notes|remark|remarks|detail)\s*(?:is|hai|:|-|=)?\s*(.+)$/i);
   if (note?.[1]) changes.notes = note[1].trim().slice(0, 200);
   if (!category && !note) {

@@ -24,9 +24,12 @@ import { cancelOpenIntake, continueOpenIntake, postIntake, sendSelfServiceReport
 import { answerBooksQuestion, handlePdfRequest, isPdfRequest } from "@/server/books-question";
 import { handleBatchText, isBatchIntake } from "@/server/media-flow";
 import { MONEY_HELP } from "@/lib/money/report";
-import { handleMoneyIntake, handleMoneyText, isMoneyIntake, startMoneyFromUnderstanding } from "@/server/money";
+import { handleMoneyIntake, handleMoneyText, isMoneyIntake, startMoneyFromCasual, startMoneyFromUnderstanding } from "@/server/money";
+import { readCasualMessage } from "@/lib/money/ai";
+import { aiEnabled, aiSettingsFromEnv, type FetchLike } from "@/lib/desk/nlu-ai";
+import { allCategories } from "@/lib/money/categories";
 import { STOCK_HELP } from "@/lib/stock/report";
-import { handleStockIntake, handleStockText, isStockIntake } from "@/server/stock";
+import { handleStockIntake, handleStockText, isStockIntake, startItemFromAi } from "@/server/stock";
 
 type CustomerClient = NonNullable<Awaited<ReturnType<typeof loadClient>>>;
 
@@ -35,8 +38,11 @@ const ENTRY_INTENTS = new Set(["sale", "purchase", "payment", "receipt", "clarif
 
 const UNSURE_TEXT = [
   "Maaf kijiye, ye samajh nahi aaya, kuch save nahi kiya.",
-  "Seedha likh sakte ho, jaise: Ayush Enterprises se 1 lac aaya +18% GST kal",
-  "ya: sale to Ramesh Traders rs 11800 18% cash, ya kharcha: petrol 500. Saare tarike: help",
+  "Aise likh sakte ho:",
+  "• chai 50",
+  "• maal becha 2000",
+  "• item add Cement 250 rs 1200 bag",
+  "Saare tarike: help",
 ].join("\n");
 
 async function loadClient(workspaceId: string, clientId: string) {
@@ -76,10 +82,11 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
   }
   let intake = await openIntake(client.id);
   if (intake && isStockIntake(intake.parsed)) {
-    if (await handleStockIntake(client, intake, body)) {
+    const outcome = await handleStockIntake(client, intake, body);
+    if (outcome !== "unrelated") {
       return;
     }
-    // Not an answer to the stock question: it was dropped, handle the message as new.
+    // A new command: the stock draft was dropped, handle the message as new.
     intake = null;
   }
   const draft = intake ? readEntryDraft(intake.parsed) : null;
@@ -193,7 +200,7 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
     return;
   }
   if (intent === "greeting" || intent === "confirm") {
-    await botReply(client, "Namaste " + client.name + "! Entry seedhe likh dijiye, jaise: Ayush Enterprises se 1 lac aaya +18% GST. Examples ke liye help.", false);
+    await botReply(client, "Namaste " + client.name + "! Seedha likh dijiye, jaise: chai 50 · maal becha 2000 · item add Cement 250 rs 1200 bag. Examples ke liye help.", false);
     return;
   }
   if ((ENTRY_INTENTS.has(intent) && intent !== "clarify_reply") || (hasEntryFields(extraction) && extraction.amount)) {
@@ -203,6 +210,17 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
     });
     await ask(client, created.id, next);
     return;
+  }
+  const settings = aiSettingsFromEnv();
+  if (!draft && aiEnabled(settings) && /\d/.test(body)) {
+    const custom = await prisma.moneyCategory.findMany({ where: { clientId: client.id }, select: { type: true, name: true } });
+    const lists = { INCOME: allCategories("INCOME", custom as { type: "INCOME" | "EXPENSE"; name: string }[]), EXPENSE: allCategories("EXPENSE", custom as { type: "INCOME" | "EXPENSE"; name: string }[]) };
+    const casual = await readCasualMessage(body, lists, settings, globalThis.fetch as unknown as FetchLike, now);
+    if (casual && (casual.intent === "income" || casual.intent === "expense") && (await startMoneyFromCasual(client, body, casual, now))) return;
+    if (casual?.intent === "add_item" && casual.itemName) {
+      await startItemFromAi(client, { name: casual.itemName, unit: casual.unit, salePrice: casual.salePrice, opening: casual.opening }, body);
+      return;
+    }
   }
   await botReply(client, UNSURE_TEXT, false);
 }

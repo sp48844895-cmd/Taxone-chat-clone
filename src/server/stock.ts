@@ -10,9 +10,9 @@ import { indiaDate } from "@/lib/desk/nlu";
 import { aiEnabled, aiSettingsFromEnv, type FetchLike } from "@/lib/desk/nlu-ai";
 import { dmy, readMoneyCommand } from "@/lib/money/parse";
 import { rupees } from "@/lib/money/report";
-import { matchLinesWithAi } from "@/lib/stock/ai";
+import { matchLinesWithAi, readStockEditWithAi, readStockMessageWithAi } from "@/lib/stock/ai";
 import { cleanItemName, itemsInText, matchItem, normalizeName, unitOf, UNIT_LIST, type StockItemLite } from "@/lib/stock/match";
-import { readStockCommand, type ItemField, type ItemSpec } from "@/lib/stock/parse";
+import { applySpecEdit, cleanNameWords, readAddIntent, readSpecEdit, readStockCommand, type ItemField, type ItemSpec, type SpecEdit } from "@/lib/stock/parse";
 import {
   isLow,
   itemCard,
@@ -296,15 +296,45 @@ async function undoStock(client: Target, explicit: boolean): Promise<boolean> {
  * Stock and item messages: item add, stock checks, lists, reports and manual in / out / adjust.
  * Returns false when the message is not about stock, so the rest of the bot handles it.
  */
-export async function handleStockText(client: Target, body: string, options: { now?: Date } = {}): Promise<boolean> {
+/** Starts a new-item draft that the AI read from a message the rules did not understand. Returns false when the name is already an item. */
+export async function startItemFromAi(client: Target, spec: { name: string; unit: string | null; salePrice: number | null; opening: number | null }, raw: string): Promise<void> {
+  const rows = await loadRows({ clientId: client.id });
+  await offerItem(client, { name: cleanItemName(cleanNameWords(spec.name)), unit: (spec.unit && unitOf(spec.unit)) || "pcs", salePrice: spec.salePrice, purchasePrice: null, opening: spec.opening, lowStock: null, hsn: "", gstRate: null, sku: "", category: "", aliases: [] }, rows, raw);
+}
+
+/** Messages that may be about stock even when the rules did not read them. */
+export function maybeStockMessage(text: string): boolean {
+  return /\b(items?|stock|inventory|products?)\b/i.test(text) && text.trim().length <= 200;
+}
+
+/**
+ * Stock and item messages: item add, stock checks, lists, reports and manual in / out / adjust.
+ * Returns false when the message is not about stock, so the rest of the bot handles it.
+ */
+export async function handleStockText(client: Target, body: string, options: { now?: Date; fetchImpl?: FetchLike } = {}): Promise<boolean> {
   const now = options.now ?? new Date();
   const rows = await loadRows({ clientId: client.id });
-  const command = readStockCommand(body, lite(rows), now);
+  let command = readStockCommand(body, lite(rows), now);
+  if (!command || (command.kind === "show" && maybeStockMessage(command.name))) {
+    // The rules did not read it as stock, or read "stock ..." as a lookup of a command phrase: ask the model.
+    const settings = maybeStockMessage(body) ? aiReady() : null;
+    const ai = settings ? await readStockMessageWithAi(body, settings, aiFetch(options.fetchImpl)) : null;
+    if (ai?.intent === "add_item") {
+      const name = ai.name ? cleanItemName(cleanNameWords(ai.name)) : "";
+      command = { kind: "add_item", spec: { name, unit: (ai.unit && unitOf(ai.unit)) || "pcs", salePrice: ai.salePrice, purchasePrice: ai.purchasePrice, opening: ai.opening, lowStock: ai.lowStock, hsn: "", gstRate: null, sku: "", category: "", aliases: [] } };
+    } else if (command?.kind === "show" && readAddIntent(body).add) {
+      return false;
+    }
+  }
   if (command?.kind === "undo") return undoStock(client, true);
   if (!command) {
     if (readMoneyCommand(body, now)?.kind === "undo") return undoStock(client, false);
     return false;
   }
+  return runStockCommand(client, command, rows, body, now);
+}
+
+async function runStockCommand(client: Target, command: NonNullable<ReturnType<typeof readStockCommand>>, rows: (StockRow & { clientId: string })[], body: string, now: Date): Promise<boolean> {
   const today = indiaDate(now);
   switch (command.kind) {
     case "list":
@@ -330,14 +360,7 @@ export async function handleStockText(client: Target, body: string, options: { n
       return true;
     }
     case "add_item": {
-      const same = rows.find((row) => normalizeName(row.name) === normalizeName(command.spec.name));
-      if (same) {
-        await botReply(client, same.name + " pehle se stock me hai.\n\n" + itemCard(same), false);
-        return true;
-      }
-      const near = matchItem(command.spec.name, lite(rows), 0.9);
-      const warn = near.kind === "match" ? "\n\n(Milta-julta item pehle se hai: " + near.item.name + ")" : "";
-      await ask(client, { op: "add_item", spec: command.spec }, specText(command.spec) + warn, body);
+      await offerItem(client, command.spec, rows, body);
       return true;
     }
     case "move": {
@@ -382,6 +405,7 @@ export async function handleStockText(client: Target, body: string, options: { n
       return true;
     }
   }
+  return true;
 }
 
 function toMoveRow(move: { itemId: string; type: StockMoveType; qty: Prisma.Decimal | number; rate: Prisma.Decimal | number; moveDate: string }): MovementRow {
@@ -406,22 +430,179 @@ function fieldValue(row: StockRow, field: ItemField): string {
   return fieldText(field, row[field] as string | number | string[]);
 }
 
-/** A reply while a stock change waits: haan saves, cancel drops it. Anything else drops it and returns false. */
-export async function handleStockIntake(client: Target, intake: { id: string; parsed: unknown }, body: string): Promise<boolean> {
+async function offerItem(client: Target, spec: ItemSpec, rows: StockRow[], raw: string) {
+  if (!spec.name) {
+    await startStockIntake(client, { op: "add_item", spec }, raw);
+    await botReply(client, "📦 Naya item banate hain. Item ka naam kya hai?\nJaise: *Cement* ya *naam Cement 250 rs 1200 bag*", false);
+    return;
+  }
+  const same = rows.find((row) => normalizeName(row.name) === normalizeName(spec.name));
+  if (same) {
+    await botReply(client, same.name + " pehle se stock me hai.\n\n" + itemCard(same), false);
+    return;
+  }
+  const near = matchItem(spec.name, lite(rows), 0.9);
+  const warn = near.kind === "match" ? "\n\n(Milta-julta item pehle se hai: " + near.item.name + ")" : "";
+  const missing = spec.salePrice === null && spec.opening === null ? "\n\nRate aur stock bhi bata sakte ho, jaise: *rate 250, stock 1200 bag*" : "";
+  await ask(client, { op: "add_item", spec }, specText(spec) + warn + missing, raw);
+}
+
+function aiReady() {
+  const settings = aiSettingsFromEnv();
+  return aiEnabled(settings) ? settings : null;
+}
+
+const aiFetch = (fetchImpl?: FetchLike) => fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
+
+function draftLine(action: StockAction): string {
+  switch (action.op) {
+    case "add_item":
+      return action.spec.name ? specText(action.spec) : "📦 Naya item (naam abhi nahi diya)";
+    case "move":
+      return "📦 " + action.name + ": " + (action.dir === "IN" ? "+" : "−") + action.qty + (action.reason ? " (" + action.reason + ")" : "");
+    case "adjust":
+      return "🔧 " + action.name + " stock = " + action.target;
+    case "set":
+      return "✏️ " + action.name + ": " + fieldLabel(action.field) + " → " + (Array.isArray(action.value) ? action.value.join(", ") : String(action.value));
+    case "delete_item":
+      return "🗑️ " + action.name + " item hatana";
+    case "create_items":
+      return action.lines.map((line) => "• " + line.name + " " + qtyText(line.qty, line.unit)).join("\n");
+  }
+}
+
+/** Changes a waiting stock action from a reply, or null when the reply is not a correction. */
+async function readPendingEdit(client: Target, action: StockAction, body: string, fetchImpl?: FetchLike): Promise<StockAction | null> {
+  const rows = async () => loadRows({ clientId: client.id });
+  if (action.op === "add_item") {
+    let edit: SpecEdit | null = readSpecEdit(body);
+    if (!action.spec.name && !edit) {
+      // The draft is waiting for its name: a short reply that is not a command is the name.
+      const words = cleanNameWords(body);
+      if (words && words.split(" ").length <= 4 && !/\d/.test(words) && !readStockCommand(body, [], new Date()) && !readMoneyCommand(body, new Date())) edit = { name: cleanItemName(words) };
+      else if (words && /\d/.test(body)) {
+        const command = readStockCommand("item add " + body, [], new Date());
+        if (command?.kind === "add_item" && command.spec.name) edit = { ...command.spec, name: command.spec.name };
+      }
+    }
+    if (!edit) {
+      const settings = aiReady();
+      const ai = settings ? await readStockEditWithAi(body, draftLine(action), settings, aiFetch(fetchImpl)) : null;
+      if (ai?.correction) {
+        edit = {};
+        if (ai.name) edit.name = cleanItemName(cleanNameWords(ai.name));
+        if (ai.unit && unitOf(ai.unit)) edit.unit = unitOf(ai.unit);
+        if (ai.salePrice !== null) edit.salePrice = ai.salePrice;
+        if (ai.purchasePrice !== null) edit.purchasePrice = ai.purchasePrice;
+        if (ai.opening !== null) edit.opening = ai.opening;
+        if (ai.lowStock !== null) edit.lowStock = ai.lowStock;
+        if (!Object.keys(edit).length) edit = null;
+      }
+    }
+    if (!edit) return null;
+    if (edit.name !== undefined && edit.name.length < 2) return null;
+    const spec = applySpecEdit(action.spec, edit);
+    return { ...action, spec };
+  }
+  const value = body.trim();
+  const number = value.match(/(\d+(?:\.\d+)?)/);
+  if (action.op === "move") {
+    const qty = value.match(/^(?:qty|quantity|stock|count)?\s*(\d+(?:\.\d+)?)\s*[a-z]*\s*(?:aaya|gaya|hai|karo|kar do)?$/i) ?? value.match(/^(?:qty|quantity)\s*(?:hai|=|:)?\s*(\d+(?:\.\d+)?)/i);
+    if (qty) return { ...action, qty: Number(qty[1]) };
+    const reason = value.match(/^(?:reason|wajah)\s*(?:hai|=|:)?\s*(.+)$/i);
+    if (reason) return { ...action, reason: reason[1]!.slice(0, 120) };
+    const other = value.match(/^(?:item\s+)?(.+?)\s*(?:hai|karo|kar do)?$/i);
+    if (other && !number) {
+      const found = matchItem(cleanNameWords(other[1]!) || other[1]!, lite(await rows()));
+      if (found.kind === "match") return { ...action, itemId: found.item.id, name: found.item.name };
+    }
+    return null;
+  }
+  if (action.op === "adjust") {
+    const target = value.match(/^(?:stock|qty|adjust)?\s*(\d+(?:\.\d+)?)\s*[a-z]*\s*(?:hai|karo|kar do|rakho)?$/i);
+    if (target) return { ...action, target: Number(target[1]) };
+    return null;
+  }
+  if (action.op === "set") {
+    if (action.field === "name") {
+      const edit = readSpecEdit(value);
+      if (edit?.name) return { ...action, value: edit.name };
+    }
+    if (number && typeof action.value === "number") {
+      const only = value.replace(/\b(rate|price|hai|karo|kar do|rs\.?|₹|low|stock|level|gst|%)\b/gi, " ").trim();
+      if (/^\d+(?:\.\d+)?$/.test(only)) return { ...action, value: Number(only) };
+    }
+    if (action.field === "unit" && unitOf(value.replace(/\b(unit|hai|karo)\b/gi, "").trim())) return { ...action, value: unitOf(value.replace(/\b(unit|hai|karo)\b/gi, "").trim()) };
+    return null;
+  }
+  return null;
+}
+
+async function showPending(client: Target, action: StockAction, preface: string) {
+  if (action.op === "add_item" && !action.spec.name) {
+    await botReply(client, preface + "\n\nItem ka naam kya hai?", false);
+    return;
+  }
+  await botReply(client, preface + "\n\n" + draftLine(action) + ASK_SAVE, false);
+}
+
+/**
+ * A reply while a stock change waits: haan saves, cancel drops it. A correction changes the
+ * waiting draft and shows it again. Anything else is reported back as false, and the caller
+ * drops the draft only when the message is a new command.
+ */
+export async function handleStockIntake(client: Target, intake: { id: string; parsed: unknown }, body: string, fetchImpl?: FetchLike): Promise<"handled" | "unrelated" | "unclear"> {
   const pending = intake.parsed as StockIntake;
   if (CANCEL.test(body)) {
     await prisma.intake.update({ where: { id: intake.id }, data: { status: "CANCELLED" } });
     await botReply(client, pending.action.op === "create_items" ? "Theek hai, items stock me nahi jode. Bill save hai." : "Theek hai, cancel kar diya. Kuch save nahi hua.", false);
-    return true;
+    return "handled";
   }
-  if (!CONFIRM.test(body)) {
+  if (CONFIRM.test(body)) {
+    if (pending.action.op === "add_item" && !pending.action.spec.name) {
+      await botReply(client, "Pehle item ka naam bataiye, jaise: *Cement*", false);
+      return "handled";
+    }
+    const claimed = await prisma.intake.updateMany({ where: { id: intake.id, status: { in: ["CONFIRM", "ASKING"] } }, data: { status: "POSTED" } });
+    if (claimed.count === 0) return "handled";
+    await botReply(client, await applyAction(client, pending.action));
+    return "handled";
+  }
+  if (pending.action.op !== "create_items" && pending.action.op !== "delete_item") {
+    const edited = await readPendingEdit(client, pending.action, body, fetchImpl);
+    if (edited) {
+      await prisma.intake.update({ where: { id: intake.id }, data: { parsed: JSON.parse(JSON.stringify({ ...pending, action: edited })), expiresAt: new Date(Date.now() + INTAKE_MS) } });
+      if (edited.op === "add_item" && edited.spec.name) {
+        const rows = await loadRows({ clientId: client.id });
+        const same = rows.find((row) => normalizeName(row.name) === normalizeName(edited.spec.name));
+        if (same) {
+          await prisma.intake.update({ where: { id: intake.id }, data: { status: "CANCELLED" } });
+          await botReply(client, same.name + " pehle se stock me hai.\n\n" + itemCard(same), false);
+          return "handled";
+        }
+      }
+      await showPending(client, edited, "✏️ Badal diya.");
+      return "handled";
+    }
+  }
+  if (await isNewCommand(client, body)) {
     await prisma.intake.update({ where: { id: intake.id }, data: { status: "CANCELLED" } });
-    return false;
+    return "unrelated";
   }
-  const claimed = await prisma.intake.updateMany({ where: { id: intake.id, status: { in: ["CONFIRM", "ASKING"] } }, data: { status: "POSTED" } });
-  if (claimed.count === 0) return true;
-  await botReply(client, await applyAction(client, pending.action));
-  return true;
+  await botReply(client, "Ye samajh nahi aaya, isliye draft waisa hi rakha hai.\nBadalne ke liye likhiye, jaise: *naam Cement* · *rate 260* · *stock 1000* · *unit bag*\n\n" + draftLine(pending.action) + ASK_SAVE, false);
+  return "unclear";
+}
+
+/** Whether a message that is not an answer to the waiting draft starts something new. */
+async function isNewCommand(client: Target, body: string): Promise<boolean> {
+  const rows = await loadRows({ clientId: client.id });
+  if (readStockCommand(body, lite(rows), new Date())) return true;
+  if (readMoneyCommand(body, new Date())) return true;
+  if (/\d/.test(body) && /\b(aaya|aaye|aayi|aya|aa gaya|gaya|gaye|nikla|bika|kharab|mila)\b/i.test(body)) return true;
+  const items = lite(rows);
+  if (/^\s*\d/.test(body) && items.some((item) => [item.name, ...item.aliases].some((name) => normalizeName(body).includes(normalizeName(name))))) return true;
+  if (/^\s*(help|madad|menu|cancel|sale|purchase|payment|receipt|pdf|report|summary|kharcha|income|expense|client|party|balance|outstanding|gst|bank|bill|invoice)\b|\b(sale|purchase|becha|khareeda|report|pdf bhejo)\b/i.test(body)) return true;
+  return /\d{3,}|₹|\brs\b/i.test(body) && /\b(sale|purchase|ko|se|mila|diya|aaya|kharcha|paid)\b/i.test(body);
 }
 
 async function applyAction(client: Target, action: StockAction): Promise<string> {

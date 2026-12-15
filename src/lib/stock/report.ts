@@ -192,7 +192,7 @@ export function lowAlert(rows: { name: string; current: number; unit: string; lo
 
 export const STOCK_HELP = [
   "📦 *Stock / Items*",
-  "• item add Maggi 12 rs 100 pcs",
+  "• item add Cement 250 rs 1200 bag  |  item bana do Cement\n• naya item Cement banao  |  stock me cement daal do 1200 bag\n• Draft badalna: naam Cement · rate 260 · stock 1000 · unit bag",
   "• stock Maggi  |  stock list  |  low stock",
   "• 50 Maggi aaya  |  5 Maggi kharab",
   "• stock adjust Maggi 40",

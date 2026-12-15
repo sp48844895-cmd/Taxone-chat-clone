@@ -63,6 +63,15 @@ export function readItemSpec(text: string): ItemSpec | null {
   });
   take(new RegExp(NUM + "\\s*(?:rs|₹|rupees|rupaye|rupay|/-)(?=\\s)", "i"), (m) => (spec.salePrice = num(m[1])));
   take(new RegExp("(?:\\b(?:sale|selling|mrp|rate|price|bechne)\\s*(?:rate|price)?\\s*[:=]?\\s*(?:rs\\.?|₹)?\\s*|(?:rs\\.?|₹|@)\\s*)" + NUM, "i"), (m) => (spec.salePrice = spec.salePrice ?? num(m[1])));
+  // "350 per bag" / "350/bag": the rate for one unit.
+  take(new RegExp(NUM + "\\s*(?:per|\\/)\\s*([a-z]+)\\b", "i"), (m) => {
+    if (unitOf(m[2] ?? "")) {
+      spec.salePrice = spec.salePrice ?? num(m[1]);
+      spec.unit = spec.unit || unitOf(m[2] ?? "");
+    } else {
+      rest = rest.replace(m[0], " " + m[0].replace(/^\s+/, "") + " ");
+    }
+  });
   // "100 pcs" is the opening stock with its unit.
   for (const m of rest.matchAll(new RegExp(NUM + "\\s+([a-z]+)\\b", "gi"))) {
     if (unitOf(m[2]!) && spec.opening === null) {
@@ -171,10 +180,11 @@ export function readStockCommand(text: string, items: StockItemLite[], now: Date
   if (!value || value.length > 300) return null;
   const lower = value.toLowerCase();
   if (/^(undo stock|stock undo)$/.test(lower)) return { kind: "undo" };
-  const add = value.match(/^(?:item|items|product|maal|naya item|new item)\s+(?:add|jodo|new|banao|create|daalo|dalo)\s+(.+)$/i) ?? value.match(/^(?:add item|naya item|new item)\s+(.+)$/i);
-  if (add) {
-    const spec = readItemSpec(add[1]!);
-    return spec ? { kind: "add_item", spec } : null;
+  const created = readAddIntent(value);
+  if (created.add && !QUERY_AFTER_NOUN.test(created.rest) && !/\b(?:report|value|list|adjust|delete|hatao|remove|undo)\b|\b(?:low stock|stock low)\b/i.test(created.rest)) {
+    const spec = created.rest ? readItemSpec(created.rest) : null;
+    if (spec) return { kind: "add_item", spec };
+    return { kind: "add_item", spec: { name: "", unit: "pcs", salePrice: null, purchasePrice: null, opening: null, lowStock: null, hsn: "", gstRate: null, sku: "", category: "", aliases: [] } };
   }
   if (/^(stock|items?|item list|items list|stock list|stock dikhao|stock batao|maal list|saara stock|sara stock|all stock|inventory|stock items)\s*[?.!]*$/.test(lower)) return { kind: "list" };
   if (/^(low stock|stock low|kam stock|stock kam|low|khatam|kya khatam ho raha hai|reorder|low items|stock khatam)\s*[?.!]*$/.test(lower) || /^(kaunsa|kya|kon sa|which)\s.*(khatam|kam|low)/.test(lower)) return { kind: "low" };
@@ -210,6 +220,156 @@ export function readStockCommand(text: string, items: StockItemLite[], now: Date
   const asked = value.match(/^(.+?)\s+(?:ka|ki|ke)\s+(?:stock|maal)\s*(?:kitna|kitni|kitne|batao|hai|dikhao)?\s*(?:hai)?\s*[?.!]*$/i) ?? value.match(/^(.+?)\s+(?:kitna|kitni|kitne)\s+(?:bacha|bachi|bache|hai|pada|padi)\b.*$/i);
   if (asked && matchItem(asked[1]!, items).kind !== "none") return { kind: "show", name: asked[1]! };
   return null;
+}
+
+// ---------- natural "add item" wording ----------
+
+const NOUN = /^(items?|products?|product|saman|saamaan)$/i;
+const STOCK_WORD = /^(stock|stocks|inventory)$/i;
+const VERB1 = /^(add|adds|create|creates|bana|banao|banaa|banana|banani|banaye|banayein|banaiye|banaen|bnana|bnao|bnado|jodo|jode|jod|jodiye|jodna|daalo|dalo|daal|dal|daalna|dalna|daaliye|daliye|daale|dale|daalen|insert)$/i;
+const VERB2 = /^(do|de|dena|dijiye|dijie|dijiyega|dejiye|lo|lena|hai|hain|karo|kar|kardo|krdo|karna|kijiye|kare|dein|den)$/i;
+const HELPER = /^(karo|kar|kardo|krdo|karna|kijiye|kariye|kare|kar\s?do|do|de|dena|dijiye|dijie|lo|lena|please|plz|pls|zara|jara|bhai|yaar|ji|sir|ek|na|bhi|ab|abhi|to|toh|mujhe|muje|mera|meri|hamara|humara|hum|ham|naya|nayi|naye)$/i;
+const LINK = /^(me|mein|main|mai|m|ka|ki|ke|ko|par|pe|andar|andher|list|mee)$/i;
+const POLITE = /^(please|plz|pls|zara|jara|bhai|yaar|ji|sir)$/i;
+const QUERY_AFTER_NOUN = /^(report|value|list|low|kitna|kitni|kitne|dikhao|batao|check|dekho|adjust|in|out|delete|hatao|remove|undo)\b/i;
+
+function tokensOf(text: string): string[] {
+  return text.replace(/[,:;!?]+/g, " ").replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
+}
+
+const bare = (word: string) => word.replace(/[^\p{L}\p{N}.@%₹/-]/gu, "");
+
+export type AddIntent = { add: boolean; rest: string; hasNoun: boolean; strong: boolean };
+
+/**
+ * Whether a message asks to add / make a new item, in any word order, and what is left of it
+ * once the command and filler words are removed.
+ */
+export function readAddIntent(text: string): AddIntent {
+  const tokens = tokensOf(text).map(bare).filter(Boolean);
+  const drop = new Array<boolean>(tokens.length).fill(false);
+  let hasNoun = false;
+  let hasStockWord = false;
+  let verb = false;
+  let strong = false;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const word = tokens[i]!.toLowerCase();
+    if (NOUN.test(word)) {
+      hasNoun = true;
+      drop[i] = true;
+    } else if (STOCK_WORD.test(word)) {
+      hasStockWord = true;
+      drop[i] = true;
+    }
+  }
+  // "stock in / stock out / stock add Maggi 50" moves an existing item; only "stock add" with an item word is a new item.
+  const stockMove = !hasNoun && /^(stock|inventory)\s+(in|out|add|kam|minus|plus|nikala|less|remove)\b/i.test(tokens.join(" "));
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (drop[i]) continue;
+    const word = tokens[i]!.toLowerCase();
+    const next = (tokens[i + 1] ?? "").toLowerCase();
+    if (VERB1.test(word)) {
+      if (stockMove && /^(in|out|add)$/.test(word)) continue;
+      verb = true;
+      drop[i] = true;
+      if (/^(daalo|dalo|daal|dal|daalna|dalna|daaliye|daliye|daale|dale|daalen|insert)$/.test(word)) strong = true;
+      if (next && VERB2.test(next) && !drop[i + 1]) {
+        drop[i + 1] = true;
+        const third = (tokens[i + 2] ?? "").toLowerCase();
+        if (/^(hai|hain)$/.test(next) === false && /^(hai|hain)$/.test(third)) drop[i + 2] = true;
+      }
+    } else if (/^(naya|nayi|naye|new)$/.test(word) && (NOUN.test(next) || STOCK_WORD.test(next) || /^(naya|nayi|naye)$/.test(word))) {
+      // "naya item" / "new item": the word marks a new item. "New Balance" stays a name.
+      verb = true;
+      drop[i] = true;
+    }
+  }
+  const rest: string[] = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (drop[i]) continue;
+    const word = tokens[i]!.toLowerCase();
+    if ((hasNoun || hasStockWord) && (HELPER.test(word) || LINK.test(word) || POLITE.test(word))) continue;
+    if (/^per$/i.test(word) && !(/^\d/.test(tokens[i - 1] ?? "") && unitOf(tokens[i + 1] ?? ""))) continue;
+    rest.push(tokens[i]!);
+  }
+  const add = verb && (hasNoun || hasStockWord) && !stockMove;
+  return { add, rest: rest.join(" "), hasNoun, strong };
+}
+
+/** Removes command and filler words from a name typed as a correction. */
+export function cleanNameWords(text: string): string {
+  const words = tokensOf(text).map(bare).filter(Boolean);
+  const filler = (word: string) => {
+    const w = word.toLowerCase();
+    return NOUN.test(w) || STOCK_WORD.test(w) || HELPER.test(w) || /^(karo|kar|kardo|krdo|karna|add|bana|banao|naya|new|nahi|nahin|nhi|wo|woh|ye|yeh|naam|name|iska|uska|hai|hain|bol|bolo|likho|likh|rakho|rakh|the|a|naam\?)$/.test(w) || /^(me|mein|ka|ki|ke|ko)$/.test(w);
+  };
+  let start = 0;
+  let end = words.length;
+  while (start < end && filler(words[start]!)) start += 1;
+  while (end > start && filler(words[end - 1]!)) end -= 1;
+  return words.slice(start, end).join(" ");
+}
+
+export type SpecEdit = Partial<Pick<ItemSpec, "name" | "unit" | "salePrice" | "purchasePrice" | "opening" | "lowStock" | "hsn" | "gstRate" | "sku" | "category">>;
+
+const NUMRE = "(\\d+(?:\\.\\d+)?)";
+
+/** A correction to a pending new-item draft: "naam Cement", "Karo cement nahi Cement hai wo", "rate 260", "stock 1000", "unit bag". */
+export function readSpecEdit(text: string): SpecEdit | null {
+  const value = text.trim().replace(/\s+/g, " ").replace(/[.!]+$/, "");
+  if (!value) return null;
+  // A sale, purchase, payment or kharcha message is a new entry, not a correction.
+  if (/\b(sale|sold|purchase|becha|bechi|khareeda|kharida|payment|receipt|kharcha|expense|income|mila|mile|diya|diye|bheja|paid|party|client|invoice|bill)\b/i.test(value) && !/^\s*(purchase|cost|kharid)\s*(rate|price)/i.test(value)) return null;
+  const edit: SpecEdit = {};
+  const named = value.match(/^(?:item\s+)?(?:ka\s+|iska\s+)?(?:naam|name)\s*(?:hai|hoga|rakho|rakhiye|:|=|-)?\s+(.+)$/i) ?? value.match(/^(.+?)\s+(?:naam|name)(?:\s+(?:hai|rakho|rakh do|rakhiye))?$/i) ?? value.match(/^(?:rename|naam badlo|naam badal do|naam change)\s*(?:to|karo)?\s+(.+)$/i);
+  if (named) {
+    const name = cleanItemName(cleanNameWords(named[1]!));
+    if (name.length >= 2 && !/^\d+$/.test(name)) return { name };
+  }
+  const corrected = value.match(/^(.*?)\s*\b(?:nahi|nahin|nhi|nai|not)\b\s*[,:]?\s*(.+)$/i);
+  if (corrected) {
+    let right = corrected[2]!.replace(/\b(?:hai|hain|he|wo|woh|ye|yeh|naam|name|likho|rakho|karo|bol|bolo)\b/gi, " ");
+    const name = cleanItemName(cleanNameWords(right));
+    right = right.trim();
+    if (name.length >= 2 && !/\d/.test(right) && !/\b(rate|stock|unit|price|gst|hsn)\b/i.test(right)) return { name };
+  }
+  const field = (pattern: RegExp) => value.match(pattern);
+  const purchase = field(new RegExp("\\b(?:purchase|cost|kharid)\\s*(?:rate|price)?\\s*(?:hai|=|:)?\\s*(?:rs\\.?|₹)?\\s*" + NUMRE, "i"));
+  if (purchase) edit.purchasePrice = num(purchase[1]);
+  const rate = !purchase && field(new RegExp("(?:\\b(?:sale\\s+)?(?:rate|price|mrp|daam|dam|bhav|kimat|keemat)\\s*(?:hai|=|:)?\\s*(?:rs\\.?|₹)?\\s*|(?:rs\\.?|₹)\\s*)" + NUMRE + "|" + NUMRE + "\\s*(?:rs\\.?|rupees|rupaye|₹)(?=\\s|$)", "i"));
+  if (rate) edit.salePrice = num(rate[1] ?? rate[2]);
+  const opening = field(new RegExp("\\b(?:opening\\s+)?(?:stock|qty|quantity|opening)\\s*(?:hai|=|:)?\\s*" + NUMRE + "|\\b" + NUMRE + "\\s+(?:pcs|kg|bag|box|ltr|piece|pieces)?\\s*(?:stock|hai stock)\\b", "i"));
+  if (opening) edit.opening = num(opening[1] ?? opening[2]);
+  const low = field(new RegExp("\\b(?:low|alert|minimum|min)\\s*(?:stock|level)?\\s*(?:hai|=|:)?\\s*" + NUMRE, "i"));
+  if (low) {
+    edit.lowStock = num(low[1]);
+    delete edit.opening;
+  }
+  const unit = field(/\b(?:unit|units)\s*(?:hai|=|:)?\s*([a-z]+)\b|\b(?:unit|units)\b/i) ?? null;
+  if (unit) {
+    const word = unit[1] && unitOf(unit[1]) ? unit[1] : (value.match(/\b([a-z]+)\s+unit\b/i)?.[1] ?? "");
+    if (unitOf(word)) edit.unit = unitOf(word);
+  } else {
+    const only = value.match(/^(?:ye\s+|iska\s+)?([a-z]+)\s*(?:me|mein|hai|me hai|mein hai)?$/i);
+    if (only && unitOf(only[1]!) && !/^(no|nos)$/i.test(only[1]!)) edit.unit = unitOf(only[1]!);
+  }
+  const hsn = field(/\bhsn\s*(?:hai|=|:)?\s*(\d{4,8})\b/i);
+  if (hsn) edit.hsn = hsn[1]!;
+  const gst = field(new RegExp("\\bgst\\s*(?:hai|=|:|@)?\\s*" + NUMRE + "\\s*%?|" + NUMRE + "\\s*%\\s*gst", "i"));
+  if (gst) edit.gstRate = num(gst[1] ?? gst[2]);
+  if (Object.keys(edit).length) return edit;
+  // A bare number while the draft waits: the rate when none was given.
+  const lone = value.match(new RegExp("^(?:rs\\.?\\s*)?" + NUMRE + "$"));
+  if (lone) return { salePrice: num(lone[1]) };
+  return null;
+}
+
+export function applySpecEdit(spec: ItemSpec, edit: SpecEdit): ItemSpec {
+  const next = { ...spec };
+  for (const [key, value] of Object.entries(edit)) {
+    if (value !== null && value !== undefined && value !== "") (next as Record<string, unknown>)[key] = value;
+  }
+  return next;
 }
 
 export function sameName(a: string, b: string): boolean {
