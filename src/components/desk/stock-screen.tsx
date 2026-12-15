@@ -9,6 +9,8 @@ import { cn } from "cn";
 
 import { api } from "./api";
 import { Field, Modal, Select } from "./money-screen";
+import { qtyWithPack } from "@/lib/stock/units";
+
 import { Page, Panel, StatCard, inr, shortDate } from "./ui-kit";
 
 type Item = {
@@ -17,6 +19,9 @@ type Item = {
   clientName: string;
   name: string;
   unit: string;
+  packUnit: string;
+  packSize: number;
+  ratePer: string;
   hsn: string;
   gstRate: number;
   sku: string;
@@ -49,8 +54,8 @@ type Ledger = {
   canEdit: boolean;
   ledger: { id: string; date: string; type: string; label: string; qty: number; rate: number; balance: number; reason: string; source: string; voucher: { id: string; number: string; party: string } | null }[];
 };
-type Form = { id?: string; clientId: string; name: string; unit: string; aliases: string; hsn: string; gstRate: string; purchasePrice: string; salePrice: string; openingStock: string; lowStock: string; sku: string; category: string };
-type Move = { type: "IN" | "OUT" | "ADJUST"; qty: string; rate: string; date: string; reason: string };
+type Form = { id?: string; clientId: string; name: string; unit: string; packUnit: string; packSize: string; ratePer: string; aliases: string; hsn: string; gstRate: string; purchasePrice: string; salePrice: string; openingStock: string; lowStock: string; sku: string; category: string };
+type Move = { type: "IN" | "OUT" | "ADJUST"; qty: string; unit: string; rate: string; date: string; reason: string };
 
 function indiaToday(): string {
   return new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10);
@@ -104,7 +109,7 @@ export function StockScreen() {
 
   function openNew() {
     const fallback = data?.clients.length === 1 ? data.clients[0]!.id : "";
-    setForm({ clientId: activeClient || fallback, name: "", unit: "pcs", aliases: "", hsn: "", gstRate: "", purchasePrice: "", salePrice: "", openingStock: "", lowStock: "", sku: "", category: "" });
+    setForm({ clientId: activeClient || fallback, name: "", unit: "pcs", packUnit: "", packSize: "", ratePer: "unit", aliases: "", hsn: "", gstRate: "", purchasePrice: "", salePrice: "", openingStock: "", lowStock: "", sku: "", category: "" });
   }
 
   function openEdit(item: Item) {
@@ -113,6 +118,9 @@ export function StockScreen() {
       clientId: item.clientId,
       name: item.name,
       unit: item.unit,
+      packUnit: item.packUnit,
+      packSize: item.packSize ? String(item.packSize) : "",
+      ratePer: item.ratePer,
       aliases: item.aliases.join(", "),
       hsn: item.hsn,
       gstRate: item.gstRate ? String(item.gstRate) : "",
@@ -137,9 +145,12 @@ export function StockScreen() {
       if (Number.isNaN(n)) return toast.error("Check the number in " + key + ".");
       parsed[key] = n;
     }
+    const packSize = form.packSize.trim() ? num(form.packSize) : 0;
+    if (Number.isNaN(packSize) || packSize < 0) return toast.error("Check the pack size.");
+    if (form.packUnit && !packSize) return toast.error("Enter how much " + form.unit + " one " + form.packUnit + " holds.");
     setSaving(true);
     try {
-      const body = { name: form.name, unit: form.unit, aliases: form.aliases.split(",").map((alias) => alias.trim()).filter(Boolean), hsn: form.hsn, sku: form.sku, category: form.category, ...parsed };
+      const body = { name: form.name, unit: form.unit, packUnit: form.packUnit, packSize: form.packUnit ? packSize : 0, ratePer: form.packUnit ? form.ratePer : "unit", aliases: form.aliases.split(",").map((alias) => alias.trim()).filter(Boolean), hsn: form.hsn, sku: form.sku, category: form.category, ...parsed };
       if (form.id) await api("/api/stock/" + form.id, { method: "PUT", body: JSON.stringify(body) });
       else await api("/api/stock", { method: "POST", body: JSON.stringify({ ...body, clientId: form.clientId }) });
       toast.success(form.id ? "Item updated." : "Item added.");
@@ -219,11 +230,11 @@ export function StockScreen() {
                       <span className="block truncate text-xs text-muted-foreground">{[item.category, item.sku, multiClient ? item.clientName : ""].filter(Boolean).join(" · ") || item.unit}</span>
                     </td>
                     <td className="num px-3 py-3 text-right font-mono text-[13px] font-bold">
-                      <span className={cn(item.current <= 0 ? "text-rose-700 dark:text-rose-300" : item.low ? "text-amber-700 dark:text-amber-300" : "")}>{qty(item.current, item.unit)}</span>
+                      <span className={cn(item.current <= 0 ? "text-rose-700 dark:text-rose-300" : item.low ? "text-amber-700 dark:text-amber-300" : "")}>{qtyWithPack(item.current, item)}</span>
                       {item.current <= 0 ? <span className="ml-2 rounded-full bg-rose-500/15 px-2 py-0.5 text-xs text-rose-700 dark:text-rose-300">Out</span> : item.low ? <span className="ml-2 rounded-full bg-amber-500/15 px-2 py-0.5 text-xs text-amber-700 dark:text-amber-300">Low</span> : null}
                     </td>
-                    <td className="num px-3 py-3 text-right font-mono text-[13px]">{item.purchasePrice ? inr(item.purchasePrice, 2) : "—"}</td>
-                    <td className="num px-3 py-3 text-right font-mono text-[13px]">{item.salePrice ? inr(item.salePrice, 2) : "—"}</td>
+                    <td className="num px-3 py-3 text-right font-mono text-[13px]">{item.purchasePrice ? inr(item.purchasePrice, 2) + (item.packUnit && item.packSize ? "/" + (item.ratePer === "pack" ? item.packUnit : item.unit) : "") : "—"}</td>
+                    <td className="num px-3 py-3 text-right font-mono text-[13px]">{item.salePrice ? inr(item.salePrice, 2) + (item.packUnit && item.packSize ? "/" + (item.ratePer === "pack" ? item.packUnit : item.unit) : "") : "—"}</td>
                     <td className="num px-3 py-3 text-right font-mono text-[13px] font-bold">{inr(item.value, 2)}</td>
                     <td className="px-3 py-3 text-xs text-muted-foreground">{item.hsn || "—"}{item.gstRate ? " · " + item.gstRate + "%" : ""}</td>
                     <td className="px-5 py-3" onClick={(event) => event.stopPropagation()}>
@@ -303,9 +314,16 @@ export function StockScreen() {
             {!form.id && multiClient ? <div className="sm:col-span-2"><Field label="Client"><Select value={form.clientId} onChange={(value) => setForm({ ...form, clientId: value })} options={[["", "Choose client"], ...(data?.clients ?? []).map((client) => [client.id, client.name] as [string, string])]} /></Field></div> : null}
             <div className="sm:col-span-2"><Field label="Name"><input className={input} value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} placeholder="Maggi 70g" autoFocus /></Field></div>
             <Field label="Unit"><Select value={form.unit} onChange={(value) => setForm({ ...form, unit: value })} options={[...new Set([...(data?.units ?? ["pcs"]), form.unit])].map((unit) => [unit, unit] as [string, string])} /></Field>
-            <Field label="Opening stock"><input className={input} inputMode="decimal" value={form.openingStock} onChange={(event) => setForm({ ...form, openingStock: event.target.value })} placeholder="0" /></Field>
-            <Field label="Purchase rate (₹)"><input className={input} inputMode="decimal" value={form.purchasePrice} onChange={(event) => setForm({ ...form, purchasePrice: event.target.value })} /></Field>
-            <Field label="Sale rate (₹)"><input className={input} inputMode="decimal" value={form.salePrice} onChange={(event) => setForm({ ...form, salePrice: event.target.value })} /></Field>
+            <Field label="Pack (optional)"><Select value={form.packUnit} onChange={(value) => setForm({ ...form, packUnit: value, packSize: value ? form.packSize : "", ratePer: value ? "pack" : "unit" })} options={[["", "No pack"], ...["bag", "box", "carton", "pkt", "bottle", "roll", "set"].filter((unit) => unit !== form.unit).map((unit) => [unit, unit] as [string, string])]} /></Field>
+            {form.packUnit ? (
+              <>
+                <Field label={"1 " + form.packUnit + " holds (" + form.unit + ")"}><input className={input} inputMode="decimal" value={form.packSize} onChange={(event) => setForm({ ...form, packSize: event.target.value })} placeholder="30" /></Field>
+                <Field label="Rates are per"><Select value={form.ratePer} onChange={(value) => setForm({ ...form, ratePer: value })} options={[["pack", form.packUnit], ["unit", form.unit]]} /></Field>
+              </>
+            ) : null}
+            <Field label={"Opening stock" + (form.packUnit ? " (in " + form.unit + ")" : "")}><input className={input} inputMode="decimal" value={form.openingStock} onChange={(event) => setForm({ ...form, openingStock: event.target.value })} placeholder="0" /></Field>
+            <Field label={"Purchase rate (₹)" + (form.packUnit ? " per " + (form.ratePer === "pack" ? form.packUnit : form.unit) : "")}><input className={input} inputMode="decimal" value={form.purchasePrice} onChange={(event) => setForm({ ...form, purchasePrice: event.target.value })} /></Field>
+            <Field label={"Sale rate (₹)" + (form.packUnit ? " per " + (form.ratePer === "pack" ? form.packUnit : form.unit) : "")}><input className={input} inputMode="decimal" value={form.salePrice} onChange={(event) => setForm({ ...form, salePrice: event.target.value })} /></Field>
             <Field label="Low stock level"><input className={input} inputMode="decimal" value={form.lowStock} onChange={(event) => setForm({ ...form, lowStock: event.target.value })} placeholder="Alert at or below" /></Field>
             <Field label="GST %"><input className={input} inputMode="decimal" value={form.gstRate} onChange={(event) => setForm({ ...form, gstRate: event.target.value })} /></Field>
             <Field label="HSN"><input className={input} value={form.hsn} onChange={(event) => setForm({ ...form, hsn: event.target.value })} /></Field>
@@ -346,7 +364,7 @@ function ItemDrawer({ id, onClose, onChanged }: { id: string; onClose: () => voi
     if (rate !== undefined && Number.isNaN(rate)) return toast.error("Check the rate.");
     setBusy(true);
     try {
-      await api("/api/stock/" + id + "/move", { method: "POST", body: JSON.stringify({ type: move.type, qty: amount, rate, date: move.date, reason: move.reason }) });
+      await api("/api/stock/" + id + "/move", { method: "POST", body: JSON.stringify({ type: move.type, qty: amount, unit: move.unit, rate, date: move.date, reason: move.reason }) });
       toast.success("Stock updated.");
       setMove(null);
       setReload((value) => value + 1);
@@ -376,26 +394,27 @@ function ItemDrawer({ id, onClose, onChanged }: { id: string; onClose: () => voi
       {item ? (
         <div className="grid gap-4">
           <div className="grid grid-cols-2 gap-3 text-sm">
-            <div className="rounded-lg border p-3"><p className="text-xs font-bold text-muted-foreground">In stock</p><p className={cn("text-lg font-bold", item.current <= 0 ? "text-rose-700 dark:text-rose-300" : item.low ? "text-amber-700 dark:text-amber-300" : "")}>{qty(item.current, item.unit)}</p></div>
+            <div className="rounded-lg border p-3"><p className="text-xs font-bold text-muted-foreground">In stock</p><p className={cn("text-lg font-bold", item.current <= 0 ? "text-rose-700 dark:text-rose-300" : item.low ? "text-amber-700 dark:text-amber-300" : "")}>{qtyWithPack(item.current, item)}</p></div>
             <div className="rounded-lg border p-3"><p className="text-xs font-bold text-muted-foreground">Value</p><p className="text-lg font-bold">{inr(item.value, 2)}</p></div>
           </div>
           <p className="text-xs text-muted-foreground">
-            Opening {qty(data.opening, item.unit)}
-            {item.lowStock ? " · Low at " + qty(item.lowStock, item.unit) : ""}
+            Opening {qtyWithPack(data.opening, item)}
+            {item.lowStock ? " · Low at " + qtyWithPack(item.lowStock, item) : ""}
             {item.salePrice ? " · Sale " + inr(item.salePrice, 2) : ""}
             {item.purchasePrice ? " · Purchase " + inr(item.purchasePrice, 2) : ""}
             {item.aliases.length ? " · Also: " + item.aliases.join(", ") : ""}
           </p>
           {data.canEdit && !move ? (
             <div className="flex flex-wrap gap-2">
-              <Button variant="outline" onClick={() => setMove({ type: "IN", qty: "", rate: "", date: indiaToday(), reason: "" })}><PackagePlus />Stock in</Button>
-              <Button variant="outline" onClick={() => setMove({ type: "OUT", qty: "", rate: "", date: indiaToday(), reason: "" })}><PackageMinus />Stock out</Button>
-              <Button variant="outline" onClick={() => setMove({ type: "ADJUST", qty: String(item.current), rate: "", date: indiaToday(), reason: "Physical count" })}><ArrowDownUp />Adjust</Button>
+              <Button variant="outline" onClick={() => setMove({ type: "IN", qty: "", unit: item.unit, rate: "", date: indiaToday(), reason: "" })}><PackagePlus />Stock in</Button>
+              <Button variant="outline" onClick={() => setMove({ type: "OUT", qty: "", unit: item.unit, rate: "", date: indiaToday(), reason: "" })}><PackageMinus />Stock out</Button>
+              <Button variant="outline" onClick={() => setMove({ type: "ADJUST", qty: String(item.current), unit: item.unit, rate: "", date: indiaToday(), reason: "Physical count" })}><ArrowDownUp />Adjust</Button>
             </div>
           ) : null}
           {move ? (
             <div className="grid gap-3 rounded-lg border p-3 sm:grid-cols-2">
               <Field label={move.type === "ADJUST" ? "Actual stock now" : move.type === "IN" ? "Quantity in" : "Quantity out"}><input className={input} inputMode="decimal" value={move.qty} onChange={(event) => setMove({ ...move, qty: event.target.value })} autoFocus /></Field>
+              {item.packUnit && item.packSize ? <Field label="In"><Select value={move.unit} onChange={(value) => setMove({ ...move, unit: value, qty: move.type === "ADJUST" ? String(value === item.packUnit ? Math.round((item.current / item.packSize) * 1000) / 1000 : item.current) : move.qty })} options={[[item.unit, item.unit], [item.packUnit, item.packUnit]]} /></Field> : null}
               <Field label="Date"><input type="date" className={input} value={move.date} onChange={(event) => event.target.value && setMove({ ...move, date: event.target.value })} /></Field>
               {move.type !== "ADJUST" ? <Field label="Rate (₹, optional)"><input className={input} inputMode="decimal" value={move.rate} onChange={(event) => setMove({ ...move, rate: event.target.value })} /></Field> : null}
               <Field label="Reason"><input className={input} value={move.reason} onChange={(event) => setMove({ ...move, reason: event.target.value })} placeholder={move.type === "OUT" ? "Damaged, own use…" : ""} /></Field>
@@ -421,8 +440,8 @@ function ItemDrawer({ id, onClose, onChanged }: { id: string; onClose: () => voi
                         {row.source === "WHATSAPP" ? " · WhatsApp" : ""}
                       </span>
                     </td>
-                    <td className={cn("num px-3 py-2 text-right font-mono text-[13px] font-bold", row.qty > 0 ? "text-emerald-700 dark:text-emerald-300" : "text-rose-700 dark:text-rose-300")}>{row.qty > 0 ? "+" : "−"}{qty(Math.abs(row.qty))}</td>
-                    <td className="num px-3 py-2 text-right font-mono text-[13px]">{qty(row.balance)}</td>
+                    <td className={cn("num px-3 py-2 text-right font-mono text-[13px] font-bold", row.qty > 0 ? "text-emerald-700 dark:text-emerald-300" : "text-rose-700 dark:text-rose-300")}>{row.qty > 0 ? "+" : "−"}{qtyWithPack(Math.abs(row.qty), item)}</td>
+                    <td className="num px-3 py-2 text-right font-mono text-[13px]">{qtyWithPack(row.balance, item)}</td>
                     <td className="px-2 py-2 text-right">{data.canEdit && !row.voucher ? <Button variant="ghost" size="icon-sm" aria-label="Delete entry" onClick={() => void removeMove(row.id)}><Trash2 /></Button> : null}</td>
                   </tr>
                 ))}

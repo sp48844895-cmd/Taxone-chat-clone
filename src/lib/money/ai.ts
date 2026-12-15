@@ -111,9 +111,13 @@ const CASUAL_TOOL = {
       date: { type: ["string", "null"], description: "YYYY-MM-DD" },
       mode: { type: ["string", "null"], enum: ["Cash", "UPI", "Bank", "Card", null] },
       item_name: { type: ["string", "null"], description: "For add_item: only the product name." },
-      unit: { type: ["string", "null"] },
+      unit: { type: ["string", "null"], description: "For add_item: the unit stock is kept in (kg for '1200kg, 30kg per bag'), never the pack." },
       sale_price: { type: ["number", "null"] },
       opening_stock: { type: ["number", "null"] },
+      pack_unit: { type: ["string", "null"], description: "The bag / box / carton / packet the item is sold in, when the message gives its size ('30 kg per bag' -> bag)." },
+      pack_size: { type: ["number", "null"], description: "How much unit one pack holds ('30 kg per bag' -> 30)." },
+      rate_per: { type: ["string", "null"], enum: ["pack", "unit", null], description: "Whether the rate is per pack (per bag 250) or per unit (per kg 8)." },
+      opening_unit: { type: ["string", "null"], description: "The unit the stock number was written in (1200kg -> kg, 40 bag -> bag)." },
     },
     required: ["intent"],
   },
@@ -179,6 +183,10 @@ export type CasualRead = {
   unit: string | null;
   salePrice: number | null;
   opening: number | null;
+  packUnit: string | null;
+  packSize: number | null;
+  ratePer: string | null;
+  openUnit: string | null;
 };
 
 /** Asks the model about a message the rules did not understand: income, expense, a new stock item, or something else. */
@@ -187,7 +195,7 @@ export async function readCasualMessage(text: string, categories: Record<MoneyTy
     "A small Indian shop owner writes casual Hinglish / Hindi / English to a WhatsApp bookkeeping bot. Word order varies.",
     "Today is " + indiaDate(now) + " (India).",
     "income = money the shop got (sales over the counter, 'maal becha', 'galle me aaye', 'Ramesh ne 500 diye', 'mile'). expense = money spent ('chai pe 50 gaye', bills, rent, auto).",
-    "add_item = the owner wants to add / create a stock item. Formal sale / purchase invoices with a party ('sale to Ramesh', 'purchase from Sharma'), payments and receipts are other.",
+    "add_item = the owner wants to add / create a stock item, or just writes an item with its stock, size and rate: 'Cement 1200kg,  30kg per bag  per bag 250 rupaye' (unit kg, pack_unit bag, pack_size 30, rate_per pack, sale_price 250, opening_stock 1200, opening_unit kg). Formal sale / purchase invoices with a party ('sale to Ramesh', 'purchase from Sharma'), payments and receipts are other.",
     "Expense categories: " + categories.EXPENSE.join(", ") + ".",
     "Income categories: " + categories.INCOME.join(", ") + ".",
     "Never invent an amount. Call read_shop_message once.",
@@ -206,6 +214,10 @@ export async function readCasualMessage(text: string, categories: Record<MoneyTy
     unit: strOrNull(input.unit),
     salePrice: numOrNull(input.sale_price),
     opening: typeof input.opening_stock === "number" && input.opening_stock >= 0 ? input.opening_stock : null,
+    packUnit: strOrNull(input.pack_unit),
+    packSize: numOrNull(input.pack_size),
+    ratePer: input.rate_per === "pack" || input.rate_per === "unit" ? input.rate_per : null,
+    openUnit: strOrNull(input.opening_unit),
   };
 }
 

@@ -1,0 +1,5 @@
+-- AlterTable
+ALTER TABLE "StockItem" ADD COLUMN     "packSize" DECIMAL(14,3) NOT NULL DEFAULT 0,
+ADD COLUMN     "packUnit" TEXT NOT NULL DEFAULT '',
+ADD COLUMN     "ratePer" TEXT NOT NULL DEFAULT 'unit';
+

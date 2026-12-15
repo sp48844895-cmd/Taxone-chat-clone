@@ -81,7 +81,7 @@ test("matching invoice lines to items", () => {
 });
 
 function row(id: string, name: string, current: number, purchasePrice: number, lowStock = 0): StockRow {
-  return { id, name, unit: "pcs", hsn: "", gstRate: 0, sku: "", category: "", aliases: [], purchasePrice, salePrice: purchasePrice * 1.2, openingStock: 0, lowStock, current, value: Math.max(current, 0) * purchasePrice, low: lowStock > 0 && current <= lowStock };
+  return { id, name, unit: "pcs", packUnit: "", packSize: 0, ratePer: "unit", hsn: "", gstRate: 0, sku: "", category: "", aliases: [], purchasePrice, salePrice: purchasePrice * 1.2, openingStock: 0, lowStock, current, value: Math.max(current, 0) * purchasePrice, low: lowStock > 0 && current <= lowStock };
 }
 
 test("stock value, low stock and movement report", () => {

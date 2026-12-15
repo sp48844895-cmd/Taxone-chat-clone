@@ -218,7 +218,7 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
     const casual = await readCasualMessage(body, lists, settings, globalThis.fetch as unknown as FetchLike, now);
     if (casual && (casual.intent === "income" || casual.intent === "expense") && (await startMoneyFromCasual(client, body, casual, now))) return;
     if (casual?.intent === "add_item" && casual.itemName) {
-      await startItemFromAi(client, { name: casual.itemName, unit: casual.unit, salePrice: casual.salePrice, opening: casual.opening }, body);
+      await startItemFromAi(client, { name: casual.itemName, unit: casual.unit, salePrice: casual.salePrice, opening: casual.opening, packUnit: casual.packUnit, packSize: casual.packSize, ratePer: casual.ratePer, openUnit: casual.openUnit }, body);
       return;
     }
   }

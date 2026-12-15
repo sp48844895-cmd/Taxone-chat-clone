@@ -810,6 +810,10 @@ model StockItem {
   salePrice     Decimal         @default(0) @db.Decimal(14, 2)
   openingStock  Decimal         @default(0) @db.Decimal(14, 3)
   lowStock      Decimal         @default(0) @db.Decimal(14, 3)
+  /// Stock is kept in `unit`. A pack (bag, box...) holds packSize of `unit`; rates are per pack when ratePer is "pack".
+  packUnit      String          @default("")
+  packSize      Decimal         @default(0) @db.Decimal(14, 3)
+  ratePer       String          @default("unit")
   sku           String          @default("")
   category      String          @default("")
   createdById   String?

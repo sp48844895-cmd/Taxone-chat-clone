@@ -21,7 +21,7 @@ export type MoneyIntake = { v: "money"; money: true; draft: MoneyDraft; guessed:
 
 const INTAKE_MS = 2 * 60 * 60 * 1000;
 const CONFIRM = /^\s*(haan|han|ha|haa|haanji|haan ji|yes|y|ok|okay|ji|confirm|kar do|karo|save|save karo|save kar do|theek hai|thik hai|done|sahi hai|sahi|correct)\s*[.!]*\s*$/i;
-const CANCEL = /^\s*(cancel|nahi|nahin|nhi|no|n|ruko|stop|mat karo|rehne do|chhod do|chod do|cancel karo)\s*[.!]*\s*$/i;
+const CANCEL = /^\s*(cancel|nahi|nahin|nhi|no|n|ruko|stop|mat karo|rehne do|chhod do|chod do|cancel karo|(?:ye\s+|isko\s+)?(?:save\s+)?mat\s+(?:save\s+)?(?:karo|kijiye|karna|kariye)|(?:save|add)\s+mat\s+(?:karo|karna)|nahi\s+(?:karna|chahiye|rakhna)|cancel\s+kar\s+do)\s*[.!]*\s*$/i;
 
 export function isMoneyIntake(parsed: unknown): parsed is MoneyIntake {
   return Boolean(parsed && typeof parsed === "object" && (parsed as { money?: unknown }).money === true && (parsed as { draft?: unknown }).draft);

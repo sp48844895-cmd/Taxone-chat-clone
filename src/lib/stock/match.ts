@@ -97,9 +97,9 @@ function escapeRegex(value: string): string {
  * Known items written in an invoice message with a quantity: "10 Maggi", "10 pcs Maggi",
  * "Maggi 10 pcs", "Maggi x 10", "10 Maggi @12". A bare number after the name with no unit is not taken.
  */
-export function itemsInText<T extends StockItemLite>(text: string, items: T[]): { item: T; qty: number; rate: number | null }[] {
+export function itemsInText<T extends StockItemLite>(text: string, items: T[]): { item: T; qty: number; rate: number | null; unit: string }[] {
   const lower = " " + normalizeName(text.replace(/@/g, " at ").replace(/(\d)(x)(\s)/gi, "$1 x$3")) + " ";
-  const found: { item: T; qty: number; rate: number | null; at: number }[] = [];
+  const found: { item: T; qty: number; rate: number | null; unit: string; at: number }[] = [];
   const names = items
     .flatMap((item) => [item.name, ...item.aliases].map((name) => ({ item, key: normalizeName(name) })))
     .filter((entry) => entry.key.length >= 2)
@@ -118,11 +118,12 @@ export function itemsInText<T extends StockItemLite>(text: string, items: T[]): 
       const before = m[1] && (!m[2] || unitOf(m[2])) ? Number(m[1]) : null;
       const after = m[3] && m[4] && (unitOf(m[4]) || m[4] === "x") ? Number(m[3]) : null;
       const qty = before ?? after;
+      const unit = before !== null ? unitOf(m[2] ?? "") : unitOf(m[4] ?? "");
       if (!qty || qty <= 0 || qty > 1e7) continue;
       taken.push([start, end]);
-      found.push({ item, qty, rate: m[5] ? Number(m[5]) : null, at: start });
+      found.push({ item, qty, rate: m[5] ? Number(m[5]) : null, unit, at: start });
       break;
     }
   }
-  return found.sort((a, b) => a.at - b.at).map(({ item, qty, rate }) => ({ item, qty, rate }));
+  return found.sort((a, b) => a.at - b.at).map(({ item, qty, rate, unit }) => ({ item, qty, rate, unit }));
 }

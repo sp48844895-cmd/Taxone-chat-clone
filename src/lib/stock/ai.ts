@@ -78,11 +78,15 @@ const READ_TOOL = {
     properties: {
       intent: { type: "string", enum: ["add_item", "other"], description: "add_item when the owner wants to add / create a new item in stock." },
       name: { type: ["string", "null"], description: "Only the product name, without command or filler words (item, stock, add, karo, bana do, naya...)." },
-      unit: { type: ["string", "null"] },
+      unit: { type: ["string", "null"], description: "The unit stock is kept in: kg for '1200kg, 30kg per bag', never the pack." },
       sale_price: { type: ["number", "null"] },
       purchase_price: { type: ["number", "null"] },
       opening_stock: { type: ["number", "null"] },
       low_stock: { type: ["number", "null"] },
+      pack_unit: { type: ["string", "null"], description: "The bag / box / carton / packet the item is sold in, when the message gives its size ('30 kg per bag' -> bag)." },
+      pack_size: { type: ["number", "null"], description: "How much unit one pack holds ('30 kg per bag' -> 30)." },
+      rate_per: { type: ["string", "null"], enum: ["pack", "unit", null], description: "Whether the rate is per pack (per bag 250) or per unit (per kg 8)." },
+      opening_unit: { type: ["string", "null"], description: "The unit the stock number was written in (1200kg -> kg, 40 bag -> bag)." },
     },
     required: ["intent"],
   },
@@ -101,6 +105,10 @@ const EDIT_TOOL = {
       purchase_price: { type: ["number", "null"] },
       opening_stock: { type: ["number", "null"] },
       low_stock: { type: ["number", "null"] },
+      pack_unit: { type: ["string", "null"], description: "The bag / box / carton / packet the item is sold in, when the message gives its size ('30 kg per bag' -> bag)." },
+      pack_size: { type: ["number", "null"], description: "How much unit one pack holds ('30 kg per bag' -> 30)." },
+      rate_per: { type: ["string", "null"], enum: ["pack", "unit", null], description: "Whether the rate is per pack (per bag 250) or per unit (per kg 8)." },
+      opening_unit: { type: ["string", "null"], description: "The unit the stock number was written in (1200kg -> kg, 40 bag -> bag)." },
     },
     required: ["correction"],
   },
@@ -137,7 +145,16 @@ async function callTool(tool: object & { name: string }, system: string, content
 const numberOrNull = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null);
 const textOrNull = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim().slice(0, 80) : null);
 
-export type StockAiRead = { intent: "add_item" | "other"; name: string | null; unit: string | null; salePrice: number | null; purchasePrice: number | null; opening: number | null; lowStock: number | null };
+type PackRead = { packUnit: string | null; packSize: number | null; ratePer: string | null; openUnit: string | null };
+
+export type StockAiRead = { intent: "add_item" | "other"; name: string | null; unit: string | null; salePrice: number | null; purchasePrice: number | null; opening: number | null; lowStock: number | null } & PackRead;
+
+const packRead = (input: Record<string, unknown>): PackRead => ({
+  packUnit: textOrNull(input.pack_unit),
+  packSize: numberOrNull(input.pack_size),
+  ratePer: input.rate_per === "pack" || input.rate_per === "unit" ? input.rate_per : null,
+  openUnit: textOrNull(input.opening_unit),
+});
 
 /** When the rules are unsure whether a message adds an item, or what the item is called. */
 export async function readStockMessageWithAi(text: string, settings: AiSettings, fetchImpl: FetchLike): Promise<StockAiRead | null> {
@@ -146,6 +163,7 @@ export async function readStockMessageWithAi(text: string, settings: AiSettings,
     "Decide if the message asks to add / create a new item (item add karo, item bana do, naya item, stock me daal do...).",
     "Messages about a sale, purchase, payment, expense, or stock coming in / going out of an existing item are intent other.",
     "Give only the product name. Two bare numbers are sale price then opening stock. Call read_stock_message once.",
+    "An item can have a pack: 'Cement 1200kg, 30kg per bag, per bag 250 rupaye' is unit kg, pack_unit bag, pack_size 30, rate_per pack, sale_price 250, opening_stock 1200, opening_unit kg. Messy spacing and punctuation are normal.",
   ].join("\n");
   const input = await callTool(READ_TOOL, system, text, settings, fetchImpl);
   if (!input) return null;
@@ -157,10 +175,11 @@ export async function readStockMessageWithAi(text: string, settings: AiSettings,
     purchasePrice: numberOrNull(input.purchase_price),
     opening: numberOrNull(input.opening_stock),
     lowStock: numberOrNull(input.low_stock),
+    ...packRead(input),
   };
 }
 
-export type StockAiEdit = { correction: boolean; name: string | null; unit: string | null; salePrice: number | null; purchasePrice: number | null; opening: number | null; lowStock: number | null };
+export type StockAiEdit = { correction: boolean; name: string | null; unit: string | null; salePrice: number | null; purchasePrice: number | null; opening: number | null; lowStock: number | null } & PackRead;
 
 /** Reads a reply to a waiting new-item draft that the rules could not parse. */
 export async function readStockEditWithAi(text: string, draft: string, settings: AiSettings, fetchImpl: FetchLike): Promise<StockAiEdit | null> {
@@ -168,7 +187,7 @@ export async function readStockEditWithAi(text: string, draft: string, settings:
     "A new stock item is waiting for the owner's haan. The owner replied.",
     "Waiting item: " + draft,
     "If the reply corrects or fills in the item (name, rate, stock, unit...), set correction true and only the changed fields.",
-    "Corrections look like: 'Karo cement nahi Cement hai wo' (name is Cement), 'naam Cement', 'rate 260', 'stock 1000', 'unit bag'.",
+    "Corrections look like: 'Karo cement nahi Cement hai wo' (name is Cement), 'naam Cement', 'rate 260', 'stock 1000', 'unit bag', '30 kg ka bag' (pack_unit bag, pack_size 30, unit kg), 'rate 260 per bag' (sale_price 260, rate_per pack).",
     "If it is a different request, correction false. Call edit_item_draft once.",
   ].join("\n");
   const input = await callTool(EDIT_TOOL, system, text, settings, fetchImpl);
@@ -181,5 +200,6 @@ export async function readStockEditWithAi(text: string, draft: string, settings:
     purchasePrice: numberOrNull(input.purchase_price),
     opening: numberOrNull(input.opening_stock),
     lowStock: numberOrNull(input.low_stock),
+    ...packRead(input),
   };
 }
