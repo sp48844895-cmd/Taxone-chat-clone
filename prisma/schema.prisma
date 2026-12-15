@@ -110,6 +110,9 @@ model Workspace {
   syncLogs      SyncLog[]
   outbox        OutboxMail[]
   intakes       Intake[]
+  moneyEntries  MoneyEntry[]
+  moneyCategories MoneyCategory[]
+  moneyFiles    MoneyAttachment[]
 }
 
 model User {
@@ -181,6 +184,9 @@ model Client {
   ledgerMemory  LedgerMemory[]
   registers     RegisterImport[]
   columnMaps    ColumnMap[]
+  moneyEntries  MoneyEntry[]
+  moneyCategories MoneyCategory[]
+  moneyFiles    MoneyAttachment[]
 
   @@unique([workspaceId, phone])
   @@index([workspaceId, lastMessageAt])
@@ -715,4 +721,64 @@ model Intake {
   client       Client       @relation(fields: [clientId], references: [id], onDelete: Cascade)
 
   @@index([clientId, status])
+}
+
+enum MoneyType {
+  INCOME
+  EXPENSE
+}
+
+/// One income or expense line in a customer's cash book (outside sales / purchase invoices).
+model MoneyEntry {
+  id           String           @id @default(cuid())
+  workspaceId  String
+  clientId     String
+  type         MoneyType
+  amount       Decimal          @db.Decimal(14, 2)
+  category     String
+  entryDate    String
+  mode         String           @default("Cash")
+  party        String           @default("")
+  notes        String           @default("")
+  source       VoucherSource    @default(MANUAL)
+  attachmentId String?          @unique
+  createdById  String?
+  createdAt    DateTime         @default(now())
+  updatedAt    DateTime         @updatedAt
+  workspace    Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  client       Client           @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  attachment   MoneyAttachment? @relation(fields: [attachmentId], references: [id], onDelete: SetNull)
+
+  @@index([clientId, entryDate])
+  @@index([workspaceId, entryDate])
+}
+
+/// A customer's own category on top of the built-in list.
+model MoneyCategory {
+  id          String    @id @default(cuid())
+  workspaceId String
+  clientId    String
+  type        MoneyType
+  name        String
+  createdAt   DateTime  @default(now())
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  client      Client    @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@unique([clientId, type, name])
+}
+
+/// The bill photo or PDF an entry was read from.
+model MoneyAttachment {
+  id          String      @id @default(cuid())
+  workspaceId String
+  clientId    String
+  filename    String
+  mime        String
+  bytes       Bytes
+  createdAt   DateTime    @default(now())
+  entry       MoneyEntry?
+  workspace   Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  client      Client      @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@index([clientId, createdAt])
 }

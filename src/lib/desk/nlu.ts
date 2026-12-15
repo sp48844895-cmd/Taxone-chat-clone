@@ -20,6 +20,8 @@ export const INTENTS = [
   "confirm",
   "deny",
   "clarify_reply",
+  "income",
+  "expense",
   "unknown",
 ] as const;
 
@@ -42,6 +44,8 @@ export const extractionSchema = z.object({
   phone: nullableString,
   email: nullableString,
   report_kind: z.enum(["sales", "purchases", "outstanding", "bank", "gst"]).nullish(),
+  /** Income / expense category, e.g. Fuel, Rent, Salary. */
+  category: nullableString,
 });
 
 export type Extraction = z.infer<typeof extractionSchema>;

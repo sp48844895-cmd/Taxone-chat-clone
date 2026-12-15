@@ -19,6 +19,7 @@ import { downloadMedia } from "@/lib/whatsapp/media";
 import { botReply } from "@/server/bot-reply";
 import { postIntake } from "@/server/desk-flow";
 import { startDraftEntry } from "@/server/customer-flow";
+import { startMoneyFromDocument } from "@/server/money";
 
 export type InboundFile = { kind: "image" | "document"; id: string; mime: string | null; filename: string | null; caption: string };
 
@@ -120,7 +121,28 @@ export async function handleCustomerMedia(
     return;
   }
   const entries = read.entries.filter((entry) => entry.kind !== "");
+  const moneyType = moneyTypeFor(entries.length ? entries : read.entries, file.caption);
+  if (moneyType && read.entries.length === 1) {
+    const entry = read.entries[0]!;
+    const started = await startMoneyFromDocument(
+      client,
+      { party: entry.party, date: entry.date, total: entry.total, mode: entry.mode, items: entry.items, invoiceNo: entry.invoiceNo },
+      { filename: file.filename, caption: file.caption, mime, bytes: media.bytes, source: type === "pdf" ? "PDF" : "Photo" },
+      moneyType,
+      now,
+    );
+    if (started) return;
+  }
   await offerEntries(client, entries.length ? entries : read.entries, [], type === "pdf" ? "PDF" : "Photo", file, now);
+}
+
+/** A single bill goes to the income / expense book when it is an expense bill or the caption says so. */
+export function moneyTypeFor(entries: DocEntry[], caption: string): "INCOME" | "EXPENSE" | null {
+  const text = caption.toLowerCase();
+  if (/\b(income|aamdani|amdani|kamai)\b/.test(text)) return "INCOME";
+  if (/\b(expense|expenses|kharcha|kharch|kharche|exp)\b/.test(text)) return "EXPENSE";
+  if (/\b(sale|purchase|kharid|invoice)\b/.test(text)) return null;
+  return entries.length === 1 && entries[0]!.kind === "expense" ? "EXPENSE" : null;
 }
 
 function normalizeImageMime(mime: string | null): string {

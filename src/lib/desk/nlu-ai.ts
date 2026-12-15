@@ -40,7 +40,7 @@ const TOOL = {
     properties: {
       intent: {
         type: "string",
-        enum: ["sale", "purchase", "payment", "receipt", "add_client", "report", "help", "greeting", "cancel", "confirm", "deny", "clarify_reply", "unknown"],
+        enum: ["sale", "purchase", "payment", "receipt", "add_client", "report", "help", "greeting", "cancel", "confirm", "deny", "clarify_reply", "income", "expense", "unknown"],
       },
       kind_certain: { type: "boolean", description: "False when the entry type is a guess (money came in or went out, but sale vs payment is not said)." },
       party: { type: ["string", "null"], description: "Party / firm / person name, cleaned, e.g. Ayush Enterprises." },
@@ -54,6 +54,7 @@ const TOOL = {
       phone: { type: ["string", "null"] },
       email: { type: ["string", "null"] },
       report_kind: { type: ["string", "null"], enum: ["sales", "purchases", "outstanding", "bank", "gst", null] },
+      category: { type: ["string", "null"], description: "For income / expense only: a short category such as Fuel, Rent, Salary, Food & Tea, Travel, Interest." },
     },
     required: ["intent"],
   },
@@ -83,7 +84,9 @@ export function systemPrompt(context: NluContext): string {
     "Call record_message exactly once with what the latest message means.",
     "Intents: sale (they sold / billed a customer), purchase (they bought / got a supplier bill), receipt (money received from a party),",
     "payment (money paid to a party), add_client (save a party's contact details), report (they ask for a summary/report/hisab),",
-    "help, greeting, cancel, confirm (haan/yes to save the shown summary), deny (nahi to the summary), clarify_reply (an answer to the bot's question or a correction to the pending entry), unknown.",
+    "help, greeting, cancel, confirm (haan/yes to save the shown summary), deny (nahi to the summary), clarify_reply (an answer to the bot's question or a correction to the pending entry),",
+    "income (money that came in and is not a sale to a party: own salary, interest, rent received, commission, refund, gift),",
+    "expense (day-to-day spending that is not a supplier purchase bill: petrol, rent paid, chai, electricity, staff salary, travel, repairs, recharge), unknown.",
     "Rules:",
     "- 'X se 1 lac aaya' with GST mentioned ('+ 18% gst') is a sale to party X: intent sale, kind_certain=true. 'X ko 1 lac diya + 18% gst' is a purchase from X.",
     "- Without any GST, 'X se 1 lac aaya' does not say whether it was a sale or a payment received: use intent receipt with kind_certain=false. 'X ko 50k diya' is the same for out: payment with kind_certain=false.",
@@ -155,6 +158,11 @@ function reconcile(ai: Extraction, rules: Extraction): Extraction {
     if (/^(party|customer|supplier)$/.test(rest)) {
       result.party = rules.party;
     }
+  }
+  // A clear sale / purchase / receipt / payment stays in the books even if the model calls it income or expense.
+  if ((result.intent === "income" || result.intent === "expense") && entry.includes(rules.intent) && rules.kind_certain === true) {
+    result.intent = rules.intent;
+    result.kind_certain = true;
   }
   if (entry.includes(result.intent) && result.kind_certain == null) {
     result.kind_certain = true;

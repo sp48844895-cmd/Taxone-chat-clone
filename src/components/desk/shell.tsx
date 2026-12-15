@@ -62,6 +62,7 @@ const ITEMS: Record<string, NavItem> = {
   registers: { href: "/registers", label: "Reports", icon: FileSpreadsheet },
   outbox: { href: "/outbox", label: "Outbox", icon: Mail },
   portal: { href: "/portal", label: "Portal", icon: ReceiptText },
+  money: { href: "/income-expense", label: "Income & Expense", icon: Wallet },
 };
 
 const TITLES: Record<string, string> = {
@@ -79,6 +80,9 @@ const TITLES: Record<string, string> = {
   "/registers": "Reports & Registers",
   "/outbox": "Outbox",
   "/portal": "My Books",
+  "/income-expense": "Income & Expense",
+  "/income": "Income",
+  "/expenses": "Expenses",
 };
 
 function navFor(session: SessionView, pending: number): NavGroup[] {
@@ -91,16 +95,16 @@ function navFor(session: SessionView, pending: number): NavGroup[] {
     );
     return [
       { items: main },
-      { title: "Own desk", items: pick("inbox", "clients", "books", "parties", "tally", "statements", "registers", "outbox") },
+      { title: "Own desk", items: pick("inbox", "clients", "books", "money", "parties", "tally", "statements", "registers", "outbox") },
     ];
   }
   if (session.workspace.customer) {
     return [
-      { items: pick("dashboard", "inbox", "books", "parties", "registers", "statements") },
+      { items: pick("dashboard", "inbox", "books", "money", "parties", "registers", "statements") },
       { title: "More", items: role === "ADMIN" ? pick("tally", "settings") : pick("tally") },
     ];
   }
-  const items = pick("dashboard", "inbox", "clients", "books", "parties", "tally", "statements", "registers");
+  const items = pick("dashboard", "inbox", "clients", "books", "money", "parties", "tally", "statements", "registers");
   return [{ items: role === "ADMIN" ? [...items, ...pick("outbox", "settings")] : items }];
 }
 

@@ -23,6 +23,8 @@ import { botReply } from "@/server/bot-reply";
 import { cancelOpenIntake, continueOpenIntake, postIntake, sendSelfServiceReport } from "@/server/desk-flow";
 import { answerBooksQuestion, handlePdfRequest, isPdfRequest } from "@/server/books-question";
 import { handleBatchText, isBatchIntake } from "@/server/media-flow";
+import { MONEY_HELP } from "@/lib/money/report";
+import { handleMoneyIntake, handleMoneyText, isMoneyIntake, startMoneyFromUnderstanding } from "@/server/money";
 
 type CustomerClient = NonNullable<Awaited<ReturnType<typeof loadClient>>>;
 
@@ -32,7 +34,7 @@ const ENTRY_INTENTS = new Set(["sale", "purchase", "payment", "receipt", "clarif
 const UNSURE_TEXT = [
   "Maaf kijiye, ye samajh nahi aaya, kuch save nahi kiya.",
   "Seedha likh sakte ho, jaise: Ayush Enterprises se 1 lac aaya +18% GST kal",
-  "ya: sale to Ramesh Traders rs 11800 18% cash. Saare tarike: help",
+  "ya: sale to Ramesh Traders rs 11800 18% cash, ya kharcha: petrol 500. Saare tarike: help",
 ].join("\n");
 
 async function loadClient(workspaceId: string, clientId: string) {
@@ -76,6 +78,10 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
     await handleBatchText(client, intake, body);
     return;
   }
+  if (intake && isMoneyIntake(intake.parsed)) {
+    await handleMoneyIntake(client, intake, body);
+    return;
+  }
   if (intake && !draft) {
     // An entry started before this change: let the old question flow finish it.
     if (/^\s*(cancel|ruko|stop)\s*$/i.test(body)) {
@@ -103,6 +109,9 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
     await handlePdfRequest(client, body);
     return;
   }
+  if (!draft && (await handleMoneyText(client, body))) {
+    return;
+  }
   const now = new Date();
   const understood = await understandMessage(body, { draft, history: await recentHistory(client), now });
   if (understood.error) {
@@ -112,7 +121,11 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
   const intent = extraction.intent;
 
   if (intent === "help") {
-    await botReply(client, HELP_TEXT, false);
+    await botReply(client, HELP_TEXT + "\n\n" + MONEY_HELP, false);
+    return;
+  }
+  if ((intent === "income" || intent === "expense") && !draft) {
+    await startMoneyFromUnderstanding(client, body, extraction, now);
     return;
   }
   if (intent === "cancel") {
