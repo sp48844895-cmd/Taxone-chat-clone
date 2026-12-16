@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import { allCategories, matchCategory, MONEY_MODES, normalizeMode, suggestCategory } from "./categories";
 import { applyEdits, moneyMode, readEdits, readMoneyCommand, readRange, type MoneyDraft } from "./parse";
-import { reportText, series, summarize, type MoneyRow } from "./report";
+import { draftText, reportText, series, summarize, type MoneyRow } from "./report";
 
 // 15 Dec 2026, 12:00 IST
 const now = new Date("2026-12-15T06:30:00Z");
@@ -58,8 +58,8 @@ test("only three payment modes: Cash, UPI and Bank", () => {
   assert.equal(entry("cheque se rent 12000 diya").mode, "Bank");
   assert.equal(entry("neft se 5000 bijli bill bhara").mode, "Bank");
   assert.equal(entry("phonepe se 200 kharcha").mode, "UPI");
-  assert.deepEqual(readEdits("cheque", now, []), { mode: "Bank" });
-  assert.deepEqual(readEdits("rtgs", now, []), { mode: "Bank" });
+  assert.deepEqual(readEdits("cheque", now, []), { mode: "Bank", bankType: "Cheque" });
+  assert.deepEqual(readEdits("rtgs", now, []), { mode: "Bank", bankType: "RTGS" });
   assert.equal(normalizeMode("Card"), "Bank");
   assert.equal(normalizeMode("Cheque"), "Bank");
   assert.equal(normalizeMode("UPI"), "UPI");
@@ -242,4 +242,42 @@ test("casual corrections to a waiting income / expense draft", () => {
   assert.deepEqual(readEdits("category chai nashta", now), { category: "Chai Nashta" });
   assert.deepEqual(readEdits("party Ramesh nahi Suresh", now), { party: "Suresh" });
   assert.deepEqual(readEdits("kal ka hai", now), { date: "2026-12-14" });
+});
+
+test("payment details: UTR, cheque no., NEFT ref and bank name from casual messages", () => {
+  const entry = (text: string) => {
+    const command = readMoneyCommand(text, now);
+    assert.ok(command?.kind === "entry", text + " should be an entry, got " + JSON.stringify(command));
+    return command.draft;
+  };
+  const pick = (d: MoneyDraft) => [d.mode, d.reference ?? "", d.bankType ?? "", d.bankName ?? ""];
+  const upi = entry("5000 rent upi utr 412345678901");
+  assert.equal(upi.amount, 5000);
+  assert.deepEqual(pick(upi), ["UPI", "412345678901", "", ""]);
+  const cheque = entry("Ramesh se 20000 aaye cheque no 004512 SBI");
+  assert.deepEqual([cheque.type, cheque.amount, cheque.party], ["INCOME", 20000, "Ramesh"]);
+  assert.deepEqual(pick(cheque), ["Bank", "004512", "Cheque", "SBI"]);
+  const neft = entry("salary 15000 neft ref N123456 HDFC");
+  assert.equal(neft.amount, 15000);
+  assert.deepEqual(pick(neft), ["Bank", "N123456", "NEFT", "HDFC Bank"]);
+  const txn = entry("kharcha 500 upi txn id 123456789012");
+  assert.equal(txn.amount, 500);
+  assert.deepEqual(pick(txn), ["UPI", "123456789012", "", ""]);
+  for (const text of ["petrol 500", "chai 50"]) {
+    assert.deepEqual(pick(entry(text)), ["Cash", "", "", ""], text);
+  }
+  // Without a cheque / ref, "X se ... aaya" still belongs to the books flow.
+  assert.equal(readMoneyCommand("Ramesh se 5000 aaya", now), null);
+});
+
+test("payment details can be added by replying to the draft", () => {
+  assert.deepEqual(readEdits("utr 1234", now), { reference: "1234", mode: "UPI" });
+  assert.deepEqual(readEdits("cheque 4512", now), { reference: "4512", mode: "Bank", bankType: "Cheque" });
+  assert.deepEqual(readEdits("bank SBI", now), { mode: "Bank", bankName: "SBI" });
+  const base: MoneyDraft = { type: "EXPENSE", amount: 5000, category: "Rent", date: "2026-12-15", mode: "UPI", party: "", notes: "", reference: "1234" };
+  assert.equal(applyEdits(base, { mode: "Cash" }).reference ?? "", "");
+  const bank = applyEdits(base, { mode: "Bank", bankName: "SBI" });
+  assert.deepEqual([bank.mode, bank.reference, bank.bankName], ["Bank", "", "SBI"]);
+  assert.match(draftText({ ...base, reference: "412345678901" }, {}), /Mode: UPI \(UTR 412345678901\)/);
+  assert.doesNotMatch(draftText({ ...base, mode: "Cash", reference: "" }, {}), /UTR/);
 });

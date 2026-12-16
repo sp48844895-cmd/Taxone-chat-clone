@@ -9,4 +9,7 @@ export const moneyEntrySchema = z.object({
   mode: z.enum(["Cash", "UPI", "Bank"]),
   party: z.string().trim().max(80).optional(),
   notes: z.string().trim().max(300).optional(),
+  reference: z.string().trim().max(40).optional(),
+  bankName: z.string().trim().max(60).optional(),
+  bankType: z.enum(["", "Cheque", "NEFT", "RTGS", "IMPS", "Transfer", "Card"]).optional(),
 });

@@ -1,5 +1,7 @@
 import { indiaDate, parseAmount, resolveDate } from "@/lib/desk/nlu";
 
+import { bankTypeOf, fitDetails, readPaymentDetails, referenceOf, withoutReference } from "./details";
+
 import {
   categoryHint,
   cleanCategoryName,
@@ -21,6 +23,12 @@ export type MoneyDraft = {
   mode: MoneyMode;
   party: string;
   notes: string;
+  /** UPI transaction / UTR no., or cheque no. / NEFT / RTGS / IMPS ref. */
+  reference?: string;
+  /** Bank name, for Bank only. */
+  bankName?: string;
+  /** Cheque / NEFT / RTGS / IMPS / Transfer / Card, for Bank only. */
+  bankType?: string;
 };
 
 export type MoneyRange = { from: string; to: string; label: string };
@@ -189,6 +197,8 @@ const INVOICE_SHAPE = /\b(sale|sales|purchase|purchased|kharid|invoice|inv|gstin
 export function isCasualIncome(text: string): boolean {
   const lower = text.toLowerCase();
   if (INVOICE_SHAPE.test(lower)) return false;
+  // "Ramesh se 20000 aaye cheque no 004512 SBI": a written cheque / UTR / NEFT ref means money received, not a sale bill.
+  if (/\bse\b[^]*\b(aaya|aaye|aayi|mila|mile)\b/.test(lower) && !INVOICE_SHAPE.test(lower) && !LEDGER_WORDS.test(lower) && /\b\d/.test(lower) && (referenceOf(text).reference || bankTypeOf(text))) return true;
   if (/\bse\b[^]*\b(aaya|aaye|aayi|mila|mile)\b/.test(lower) && !/\b(galle|galla)\b/.test(lower)) return false;
   return CASUAL_SALE.test(lower) || (CASUAL_IN.test(lower) && !/\b(gaya|gaye|gayi|kharcha|diya tha)\b/.test(lower) && !(/\b(diye|diya)\b/.test(lower) && !/\bne\b/.test(lower)));
 }
@@ -227,6 +237,7 @@ export function readEntry(text: string, now: Date, custom: { type: MoneyType; na
       mode: moneyMode(text) || "Cash",
       party: moneyParty(text),
       notes: notesFrom(text),
+      ...fitDetails(moneyMode(text) || "Cash", readPaymentDetails(text)),
     },
     categoryGuessed: suggestion.guessed,
     typeCertain: Boolean(force) || detected.certain || (!detected.type && Boolean(customHit)),
@@ -347,9 +358,25 @@ const EDIT_LAST = /^\s*(?:edit|change|update|badlo|badal do|sudharo|correct)?\s*
 
 /** Field changes in a reply such as "category Travel", "amount 450", "upi", "kal", "income hai", "party Ramesh". */
 export function readEdits(text: string, now: Date, known: string[] = []): Partial<MoneyDraft> {
-  const value = text.trim();
-  const lower = value.toLowerCase();
+  let value = text.trim();
   const changes: Partial<MoneyDraft> = {};
+  // Payment details: "utr 1234", "cheque 4512", "bank SBI", "neft ref N123". Taken out before the rest is read,
+  // so the reference number is not mistaken for the amount.
+  const detail = readPaymentDetails(value);
+  const refFound = referenceOf(value);
+  if (refFound.reference) {
+    changes.reference = refFound.reference;
+    value = withoutReference(value).replace(/\s+/g, " ").trim();
+  }
+  if (detail.bankName) changes.bankName = detail.bankName;
+  const labelType = bankTypeOf(refFound.label || "");
+  if (labelType) changes.bankType = labelType;
+  else if (detail.bankType && /^(cheque|neft|rtgs|imps)$/i.test(detail.bankType)) changes.bankType = detail.bankType;
+  if (/^(utr|txn|transaction)/i.test(refFound.label.trim())) changes.mode = "UPI";
+  else if (changes.reference || changes.bankName || changes.bankType) changes.mode = labelType || changes.bankType || changes.bankName ? "Bank" : undefined as never;
+  if (changes.mode === undefined) delete changes.mode;
+  const lower = value.toLowerCase();
+  if (!value) return changes;
   const category = value.match(/\b(?:category|cat|head|catagory|categry)\s*(?:is|hai|:|-|=|to|me|mein)?\s*([^,;\n]+?)(?:\s+(?:hai|karo|kar do|rakho|daalo))?\s*$/i)
     ?? value.match(/\b(?:category|cat|head)\s*(?:is|:|-|=|to)?\s*([^,;\n]+?)(?=\s*(?:,|;|\bamount\b|\bdate\b|\bmode\b|$))/i);
   if (category?.[1]) {
@@ -391,6 +418,14 @@ export function readEdits(text: string, now: Date, known: string[] = []): Partia
 /** Applies edits; switching income/expense moves a category that does not fit to the other side's default. */
 export function applyEdits(draft: MoneyDraft, changes: Partial<MoneyDraft>, custom: { type: MoneyType; name: string }[] = []): MoneyDraft {
   const next = { ...draft, ...changes };
+  // A detail implies its mode ("utr 1234" is UPI, "cheque 4512" is Bank) unless the reply names a mode itself.
+  if (!changes.mode && (changes.bankName || changes.bankType) && next.mode !== "Bank") next.mode = "Bank";
+  if (changes.mode && changes.mode !== draft.mode && !changes.reference) {
+    next.reference = "";
+    next.bankName = changes.mode === "Bank" ? next.bankName : "";
+    next.bankType = changes.mode === "Bank" ? next.bankType : "";
+  }
+  Object.assign(next, fitDetails(next.mode, next));
   if (changes.type && changes.type !== draft.type && !changes.category) {
     const suggestion = suggestCategory(draft.notes, changes.type, custom.filter((item) => item.type === changes.type).map((item) => item.name));
     next.category = suggestion.name;

@@ -1,7 +1,8 @@
+import { detailsText } from "./details";
 import { dmy, type MoneyDraft, type MoneyRange, type MoneyView } from "./parse";
 import type { MoneyType } from "./categories";
 
-export type MoneyRow = { id?: string; type: MoneyType; amount: number; category: string; date: string; mode: string; party: string; notes: string };
+export type MoneyRow = { id?: string; type: MoneyType; amount: number; category: string; date: string; mode: string; party: string; notes: string; reference?: string; bankName?: string; bankType?: string };
 
 export type MoneySummary = {
   income: number;
@@ -172,7 +173,7 @@ export function draftText(draft: MoneyDraft, options: { preface?: string; guesse
     "Amount: " + rupees(draft.amount),
     "Category: " + draft.category + (options.guessed ? " (andaza, badal sakte ho)" : ""),
     "Date: " + dmy(draft.date),
-    "Mode: " + draft.mode,
+    "Mode: " + draft.mode + (detailsText(draft.mode, draft) ? " (" + detailsText(draft.mode, draft) + ")" : ""),
     draft.party ? "Party: " + draft.party : "",
     "",
     "Save karne ke liye *haan* likhiye.",
@@ -183,7 +184,7 @@ export function draftText(draft: MoneyDraft, options: { preface?: string; guesse
 
 export function savedText(draft: MoneyDraft, todayTotal?: { type: MoneyType; amount: number }): string {
   const lines = [
-    "✅ " + (draft.type === "INCOME" ? "Income" : "Kharcha") + " save ho gaya: " + rupees(draft.amount) + " · " + draft.category + " · " + draft.mode + " · " + dmy(draft.date) + (draft.party ? " · " + draft.party : ""),
+    "✅ " + (draft.type === "INCOME" ? "Income" : "Kharcha") + " save ho gaya: " + rupees(draft.amount) + " · " + draft.category + " · " + draft.mode + (detailsText(draft.mode, draft) ? " (" + detailsText(draft.mode, draft) + ")" : "") + " · " + dmy(draft.date) + (draft.party ? " · " + draft.party : ""),
   ];
   if (todayTotal) lines.push((todayTotal.type === "INCOME" ? "Aaj ki total income: " : "Aaj ka total kharcha: ") + rupees(todayTotal.amount));
   lines.push("Galat ho to *undo* likhiye, ya badliye: last entry amount 450 / last entry category Travel");
@@ -191,7 +192,7 @@ export function savedText(draft: MoneyDraft, todayTotal?: { type: MoneyType; amo
 }
 
 export function rowText(row: MoneyRow): string {
-  return (row.type === "INCOME" ? "Income" : "Kharcha") + " " + rupees(row.amount) + " · " + row.category + " · " + row.mode + " · " + dmy(row.date) + (row.party ? " · " + row.party : "");
+  return (row.type === "INCOME" ? "Income" : "Kharcha") + " " + rupees(row.amount) + " · " + row.category + " · " + row.mode + (detailsText(row.mode, row) ? " (" + detailsText(row.mode, row) + ")" : "") + " · " + dmy(row.date) + (row.party ? " · " + row.party : "");
 }
 
 export const MONEY_HELP = [

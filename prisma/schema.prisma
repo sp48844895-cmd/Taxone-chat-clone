@@ -743,6 +743,12 @@ model MoneyEntry {
   category     String
   entryDate    String
   mode         String           @default("Cash")
+  /// UPI transaction / UTR no., or cheque no. / NEFT / RTGS / IMPS ref.
+  reference    String           @default("")
+  /// Bank name, for Bank payments.
+  bankName     String           @default("")
+  /// Cheque / NEFT / RTGS / IMPS / Transfer / Card, for Bank payments.
+  bankType     String           @default("")
   party        String           @default("")
   notes        String           @default("")
   source       VoucherSource    @default(MANUAL)

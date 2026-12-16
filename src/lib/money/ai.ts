@@ -19,6 +19,9 @@ const TOOL = {
       party: { type: ["string", "null"], description: "Person, shop or firm the money went to or came from, if named." },
       date: { type: ["string", "null"], description: "YYYY-MM-DD. aaj = today, kal (past tense) = yesterday." },
       mode: { type: ["string", "null"], enum: ["Cash", "UPI", "Bank", null] },
+      reference: { type: ["string", "null"], description: "UPI transaction / UTR number, or cheque number / NEFT / RTGS / IMPS reference, exactly as written. Null if not given." },
+      bank_name: { type: ["string", "null"], description: "Bank name if written, e.g. SBI, HDFC. Null if not given." },
+      bank_type: { type: ["string", "null"], enum: ["Cheque", "NEFT", "RTGS", "IMPS", "Transfer", "Card", null], description: "For Bank: how it was paid, if said." },
     },
     required: ["type", "category"],
   },
@@ -95,7 +98,19 @@ export function mergeAi(draft: MoneyDraft, input: Record<string, unknown>, categ
   const date = typeof input.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(input.date) ? input.date : draft.date;
   const mode = MONEY_MODES.includes(input.mode as MoneyMode) ? (input.mode as MoneyMode) : draft.mode;
   const amount = draft.amount || (typeof input.amount === "number" && input.amount > 0 ? input.amount : 0);
-  return { ...draft, type, category: category || draft.category, party, date, mode, amount };
+  const fromAi = aiDetails(input);
+  return {
+    ...draft,
+    type,
+    category: category || draft.category,
+    party,
+    date,
+    mode,
+    amount,
+    reference: draft.reference || fromAi.reference || "",
+    bankName: draft.bankName || fromAi.bankName || "",
+    bankType: draft.bankType || fromAi.bankType || "",
+  };
 }
 
 const CASUAL_TOOL = {
@@ -110,6 +125,9 @@ const CASUAL_TOOL = {
       party: { type: ["string", "null"] },
       date: { type: ["string", "null"], description: "YYYY-MM-DD" },
       mode: { type: ["string", "null"], enum: ["Cash", "UPI", "Bank", null] },
+      reference: { type: ["string", "null"], description: "UPI transaction / UTR number, or cheque number / NEFT / RTGS / IMPS reference, exactly as written. Null if not given." },
+      bank_name: { type: ["string", "null"], description: "Bank name if written, e.g. SBI, HDFC. Null if not given." },
+      bank_type: { type: ["string", "null"], enum: ["Cheque", "NEFT", "RTGS", "IMPS", "Transfer", "Card", null], description: "For Bank: how it was paid, if said." },
       item_name: { type: ["string", "null"], description: "For add_item: only the product name." },
       unit: { type: ["string", "null"], description: "For add_item: the unit stock is kept in (kg for '1200kg, 30kg per bag'), never the pack." },
       sale_price: { type: ["number", "null"] },
@@ -136,6 +154,9 @@ const EDIT_TOOL = {
       party: { type: ["string", "null"] },
       date: { type: ["string", "null"] },
       mode: { type: ["string", "null"], enum: ["Cash", "UPI", "Bank", null] },
+      reference: { type: ["string", "null"], description: "UPI transaction / UTR number, or cheque number / NEFT / RTGS / IMPS reference, exactly as written. Null if not given." },
+      bank_name: { type: ["string", "null"], description: "Bank name if written, e.g. SBI, HDFC. Null if not given." },
+      bank_type: { type: ["string", "null"], enum: ["Cheque", "NEFT", "RTGS", "IMPS", "Transfer", "Card", null], description: "For Bank: how it was paid, if said." },
     },
     required: ["correction"],
   },
@@ -187,6 +208,9 @@ export type CasualRead = {
   packSize: number | null;
   ratePer: string | null;
   openUnit: string | null;
+  reference?: string | null;
+  bankName?: string | null;
+  bankType?: string | null;
 };
 
 /** Asks the model about a message the rules did not understand: income, expense, a new stock item, or something else. */
@@ -218,6 +242,9 @@ export async function readCasualMessage(text: string, categories: Record<MoneyTy
     packSize: numOrNull(input.pack_size),
     ratePer: input.rate_per === "pack" || input.rate_per === "unit" ? input.rate_per : null,
     openUnit: strOrNull(input.opening_unit),
+    reference: aiDetails(input).reference ?? null,
+    bankName: aiDetails(input).bankName ?? null,
+    bankType: aiDetails(input).bankType ?? null,
   };
 }
 
@@ -244,9 +271,24 @@ export async function readMoneyEditWithAi(text: string, draft: MoneyDraft, categ
   const party = strOrNull(input.party);
   if (party) changes.party = party;
   if (typeof input.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(input.date)) changes.date = input.date;
+  const details = aiDetails(input);
+  if (details.reference) changes.reference = details.reference;
+  if (details.bankName) changes.bankName = details.bankName;
+  if (details.bankType) changes.bankType = details.bankType;
   if (MONEY_MODES.includes(input.mode as MoneyMode)) changes.mode = input.mode as MoneyMode;
   else if (typeof input.mode === "string" && /card|cheque|bank|neft|rtgs|imps/i.test(input.mode)) changes.mode = "Bank";
   return { correction: input.correction === true && Object.keys(changes).length > 0, changes };
 }
 
 export { isCasualIncome };
+
+/** Payment details the model read, cleaned; the message text wins when the rules found something. */
+export function aiDetails(input: Record<string, unknown>): { reference?: string; bankName?: string; bankType?: string } {
+  const out: { reference?: string; bankName?: string; bankType?: string } = {};
+  const ref = typeof input.reference === "string" ? input.reference.trim().replace(/\s+/g, "") : "";
+  if (ref && /\d/.test(ref) && ref.length <= 40 && ref !== "null") out.reference = ref.toUpperCase();
+  const bank = typeof input.bank_name === "string" ? input.bank_name.trim() : "";
+  if (bank && bank !== "null") out.bankName = bank.slice(0, 60);
+  if (typeof input.bank_type === "string" && ["Cheque", "NEFT", "RTGS", "IMPS", "Transfer", "Card"].includes(input.bank_type)) out.bankType = input.bank_type;
+  return out;
+}

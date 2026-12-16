@@ -8,10 +8,11 @@ import { Button } from "@/components/ui/button";
 import { cn } from "cn";
 
 import { api } from "./api";
+import { detailsText } from "@/lib/money/details";
 import { Page, Panel, StatCard, inr, shortDate } from "./ui-kit";
 
 type MoneyType = "INCOME" | "EXPENSE";
-type Entry = { id: string; clientId: string; clientName: string; type: MoneyType; amount: number; category: string; date: string; mode: string; party: string; notes: string; source: string; hasFile: boolean };
+type Entry = { id: string; clientId: string; clientName: string; type: MoneyType; amount: number; category: string; date: string; mode: string; party: string; notes: string; source: string; hasFile: boolean; reference: string; bankName: string; bankType: string };
 type Payload = {
   clients: { id: string; name: string }[];
   clientId: string;
@@ -32,7 +33,9 @@ type Payload = {
   total: number;
   entries: Entry[];
 };
-type Form = { id?: string; clientId: string; type: MoneyType; amount: string; category: string; newCategory: string; date: string; mode: string; party: string; notes: string };
+type Form = { id?: string; clientId: string; type: MoneyType; amount: string; category: string; newCategory: string; date: string; mode: string; party: string; notes: string; reference: string; bankName: string; bankType: string };
+const BANK_TYPE_OPTIONS: [string, string][] = [["", "Not sure"], ["Cheque", "Cheque"], ["NEFT", "NEFT"], ["RTGS", "RTGS"], ["IMPS", "IMPS"], ["Transfer", "Transfer / Online"], ["Card", "Card"]];
+const INPUT = "h-9 rounded-lg border bg-card px-2 text-sm font-normal text-foreground";
 
 const NEW_CATEGORY = "__new__";
 
@@ -98,11 +101,11 @@ export function MoneyScreen({ preset }: { preset?: MoneyType }) {
 
   function openNew(kind: MoneyType) {
     const fallback = data?.clients.length === 1 ? data.clients[0]!.id : "";
-    setForm({ clientId: activeClient || fallback, type: kind, amount: "", category: data?.categories[kind][0] ?? "", newCategory: "", date: indiaToday(), mode: "Cash", party: "", notes: "" });
+    setForm({ clientId: activeClient || fallback, type: kind, amount: "", category: data?.categories[kind][0] ?? "", newCategory: "", date: indiaToday(), mode: "Cash", party: "", notes: "", reference: "", bankName: "", bankType: "" });
   }
 
   function openEdit(entry: Entry) {
-    setForm({ id: entry.id, clientId: entry.clientId, type: entry.type, amount: String(entry.amount), category: entry.category, newCategory: "", date: entry.date, mode: entry.mode, party: entry.party, notes: entry.notes });
+    setForm({ id: entry.id, clientId: entry.clientId, type: entry.type, amount: String(entry.amount), category: entry.category, newCategory: "", date: entry.date, mode: entry.mode, party: entry.party, notes: entry.notes, reference: entry.reference ?? "", bankName: entry.bankName ?? "", bankType: entry.bankType ?? "" });
   }
 
   async function save() {
@@ -114,7 +117,7 @@ export function MoneyScreen({ preset }: { preset?: MoneyType }) {
     if (!chosen) return toast.error("Choose or type a category.");
     setSaving(true);
     try {
-      const body = { type: form.type, amount, category: chosen, date: form.date, mode: form.mode, party: form.party, notes: form.notes };
+      const body = { type: form.type, amount, category: chosen, date: form.date, mode: form.mode, party: form.party, notes: form.notes, reference: form.mode === "Cash" ? "" : form.reference, bankName: form.mode === "Bank" ? form.bankName : "", bankType: form.mode === "Bank" ? form.bankType : "" };
       if (form.id) await api("/api/money/" + form.id, { method: "PUT", body: JSON.stringify(body) });
       else await api("/api/money", { method: "POST", body: JSON.stringify({ ...body, clientId: form.clientId }) });
       toast.success(form.id ? "Entry updated." : "Entry saved.");
@@ -162,7 +165,7 @@ export function MoneyScreen({ preset }: { preset?: MoneyType }) {
         <Field label="To"><input type="date" className="h-9 rounded-lg border bg-card px-2 text-sm font-normal text-foreground" value={range.to} onChange={(event) => event.target.value && setRange({ ...range, to: event.target.value })} /></Field>
         <Field label="Category"><Select value={category} onChange={setCategory} options={[["", "All categories"], ...categoryOptions.map((name) => [name, name] as [string, string])]} /></Field>
         <Field label="Mode"><Select value={mode} onChange={setMode} options={[["", "All modes"], ...(data?.modes ?? ["Cash", "UPI", "Bank"]).map((item) => [item, item] as [string, string])]} /></Field>
-        <Field label="Search"><input className="h-9 w-40 rounded-lg border bg-card px-2 text-sm font-normal text-foreground" placeholder="Party or note" value={q} onChange={(event) => setQ(event.target.value)} /></Field>
+        <Field label="Search"><input className="h-9 w-40 rounded-lg border bg-card px-2 text-sm font-normal text-foreground" placeholder="Party, note or UTR / ref" value={q} onChange={(event) => setQ(event.target.value)} /></Field>
         <div className="ml-auto flex flex-wrap gap-2">
           <Button variant="outline" render={<a href={exportBase + "&format=csv"} />}><Download />CSV</Button>
           <Button variant="outline" render={<a href={exportBase + "&format=xlsx"} />}><Download />Excel</Button>
@@ -241,7 +244,7 @@ export function MoneyScreen({ preset }: { preset?: MoneyType }) {
                     {entry.notes ? <span className="block truncate text-xs text-muted-foreground">{entry.notes}</span> : null}
                     {multiClient ? <span className="block text-xs text-muted-foreground">{entry.clientName}</span> : null}
                   </td>
-                  <td className="px-3 py-3">{entry.mode}{entry.source === "WHATSAPP" ? <span className="ml-1 text-xs text-muted-foreground">· WhatsApp</span> : null}</td>
+                  <td className="px-3 py-3">{entry.mode}{detailsText(entry.mode, entry) ? <span className="block text-xs text-muted-foreground">{detailsText(entry.mode, entry)}</span> : null}{entry.source === "WHATSAPP" ? <span className="ml-1 text-xs text-muted-foreground">· WhatsApp</span> : null}</td>
                   <td className={cn("num px-3 py-3 text-right font-mono text-[13px] font-bold", entry.type === "INCOME" ? "text-emerald-700 dark:text-emerald-300" : "text-rose-700 dark:text-rose-300")}>{entry.type === "INCOME" ? "+" : "−"}{inr(entry.amount, 2)}</td>
                   <td className="px-5 py-3">
                     <div className="flex justify-end gap-1">
@@ -279,6 +282,18 @@ export function MoneyScreen({ preset }: { preset?: MoneyType }) {
               </Field>
               <Field label="Mode"><Select value={form.mode} onChange={(value) => setForm({ ...form, mode: value })} options={(data?.modes ?? ["Cash", "UPI", "Bank"]).map((item) => [item, item] as [string, string])} /></Field>
             </div>
+            {form.mode === "UPI" ? (
+              <Field label="UPI txn / UTR no. (optional)"><input className={INPUT} maxLength={40} value={form.reference} onChange={(event) => setForm({ ...form, reference: event.target.value })} placeholder="e.g. 412345678901" /></Field>
+            ) : null}
+            {form.mode === "Bank" ? (
+              <>
+                <div className="grid grid-cols-2 gap-3">
+                  <Field label="Bank type (optional)"><Select value={form.bankType} onChange={(value) => setForm({ ...form, bankType: value })} options={BANK_TYPE_OPTIONS} /></Field>
+                  <Field label="Cheque / Ref no. (optional)"><input className={INPUT} maxLength={40} value={form.reference} onChange={(event) => setForm({ ...form, reference: event.target.value })} placeholder="e.g. 004512" /></Field>
+                </div>
+                <Field label="Bank name (optional)"><input className={INPUT} maxLength={60} value={form.bankName} onChange={(event) => setForm({ ...form, bankName: event.target.value })} placeholder="e.g. SBI" /></Field>
+              </>
+            ) : null}
             {form.category === NEW_CATEGORY ? <Field label="New category name"><input className="h-9 rounded-lg border bg-card px-2 text-sm font-normal text-foreground" value={form.newCategory} onChange={(event) => setForm({ ...form, newCategory: event.target.value })} placeholder="e.g. Gym" /></Field> : null}
             <Field label="Party (optional)"><input className="h-9 rounded-lg border bg-card px-2 text-sm font-normal text-foreground" value={form.party} onChange={(event) => setForm({ ...form, party: event.target.value })} placeholder="Shop, person or firm" /></Field>
             <Field label="Notes (optional)"><textarea className="min-h-16 rounded-lg border bg-card px-2 py-1.5 text-sm font-normal text-foreground" value={form.notes} onChange={(event) => setForm({ ...form, notes: event.target.value })} /></Field>

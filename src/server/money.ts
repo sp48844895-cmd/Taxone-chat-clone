@@ -8,6 +8,7 @@ import { prisma } from "@/lib/db";
 import { aiEnabled, aiSettingsFromEnv, type FetchLike } from "@/lib/desk/nlu-ai";
 import { readMoneyEditWithAi, refineMoneyDraft } from "@/lib/money/ai";
 import { allCategories, cleanCategoryName, DEFAULT_CATEGORIES, matchCategory, MONEY_MODES, normalizeMode, OTHER, suggestCategory, type MoneyType } from "@/lib/money/categories";
+import { BANK_TYPES, fitDetails, readPaymentDetails } from "@/lib/money/details";
 import { applyEdits, dmy, entryDate, moneyMode, readEdits, readEntry, readMoneyCommand, type MoneyDraft } from "@/lib/money/parse";
 import { draftText, reportText, rowText, savedText, series, summarize, type MoneyRow } from "@/lib/money/report";
 import { indiaDate } from "@/lib/desk/nlu";
@@ -103,6 +104,7 @@ export async function handleMoneyIntake(client: Target, intake: { id: string; pa
         mode: normalizeMode(draft.mode),
         party: draft.party,
         notes: draft.notes,
+        ...fitDetails(normalizeMode(draft.mode), draft),
         source: "WHATSAPP",
         attachmentId: pending.attachmentId || null,
       },
@@ -215,10 +217,10 @@ export async function handleMoneyText(client: Target, body: string, options: { n
         return true;
       }
       const before = toRow(last);
-      const next = applyEdits({ type: before.type, amount: before.amount, category: before.category, date: before.date, mode: before.mode as MoneyDraft["mode"], party: before.party, notes: before.notes }, command.changes, custom);
+      const next = applyEdits({ type: before.type, amount: before.amount, category: before.category, date: before.date, mode: before.mode as MoneyDraft["mode"], party: before.party, notes: before.notes, reference: last.reference, bankName: last.bankName, bankType: last.bankType }, command.changes, custom);
       await prisma.moneyEntry.update({
         where: { id: last.id },
-        data: { type: next.type, amount: next.amount, category: next.category, entryDate: next.date, mode: normalizeMode(next.mode), party: next.party, notes: next.notes },
+        data: { type: next.type, amount: next.amount, category: next.category, entryDate: next.date, mode: normalizeMode(next.mode), party: next.party, notes: next.notes, ...fitDetails(normalizeMode(next.mode), next) },
       });
       await rememberCategory(client, next.type, next.category);
       await botReply(client, "✏️ Pichli entry badal di: " + rowText({ ...before, ...next }));
@@ -295,6 +297,7 @@ export async function startMoneyFromDocument(
     date: (file.caption && entryDate(file.caption, now) !== indiaDate(now) ? entryDate(file.caption, now) : "") || doc.date || indiaDate(now),
     mode,
     party: doc.party.slice(0, 80),
+    ...fitDetails(mode, readPaymentDetails(file.caption)),
     notes: [file.source + " se padha", doc.invoiceNo ? "Bill " + doc.invoiceNo : "", doc.items.slice(0, 3).map((item) => item.name).join(", "), file.caption].filter(Boolean).join(" · ").slice(0, 200),
   };
   await startMoneyDraft(client, draft, {
@@ -323,7 +326,7 @@ export async function startMoneyFromUnderstanding(
   }
   const draft: MoneyDraft = base?.kind === "entry"
     ? base.draft
-    : { type, amount, category: OTHER[type], date: entryDate(body, now), mode: moneyMode(body) || "Cash", party: "", notes: body.slice(0, 200) };
+    : { type, amount, category: OTHER[type], date: entryDate(body, now), mode: moneyMode(body) || "Cash", party: "", notes: body.slice(0, 200), ...fitDetails(moneyMode(body) || "Cash", readPaymentDetails(body)) };
   const lists = categoryLists(custom);
   const category = extraction.category ? matchCategory(extraction.category, lists[type]) || cleanCategoryName(extraction.category) : "";
   const guessed = !category && (base?.kind !== "entry" || base.categoryGuessed);
@@ -363,7 +366,7 @@ function whereFor(workspaceId: string, viewer: Viewer, filters: MoneyFilters): P
     ...(filters.category ? { category: filters.category } : {}),
     ...(filters.mode ? { mode: filters.mode } : {}),
     ...(q
-      ? { OR: [{ party: { contains: q, mode: "insensitive" } }, { notes: { contains: q, mode: "insensitive" } }, { category: { contains: q, mode: "insensitive" } }] }
+      ? { OR: [{ party: { contains: q, mode: "insensitive" as const } }, { notes: { contains: q, mode: "insensitive" as const } }, { category: { contains: q, mode: "insensitive" as const } }, { reference: { contains: q, mode: "insensitive" as const } }, { bankName: { contains: q, mode: "insensitive" as const } }] }
       : {}),
   };
 }
@@ -380,7 +383,7 @@ export async function listMoney(workspaceId: string, viewer: Viewer, filters: Mo
       where,
       orderBy: [{ entryDate: "desc" }, { createdAt: "desc" }],
       take: 20000,
-      select: { id: true, clientId: true, type: true, amount: true, category: true, entryDate: true, mode: true, party: true, notes: true, source: true, attachmentId: true, createdAt: true, client: { select: { name: true } } },
+      select: { id: true, clientId: true, type: true, amount: true, category: true, entryDate: true, mode: true, reference: true, bankName: true, bankType: true, party: true, notes: true, source: true, attachmentId: true, createdAt: true, client: { select: { name: true } } },
     }),
     prisma.moneyCategory.findMany({
       where: { workspaceId, client: clientScope(workspaceId, viewer), ...(clientId ? { clientId } : {}) },
@@ -410,6 +413,9 @@ export async function listMoney(workspaceId: string, viewer: Viewer, filters: Mo
       category: entry.category,
       date: entry.entryDate,
       mode: entry.mode,
+      reference: entry.reference,
+      bankName: entry.bankName,
+      bankType: entry.bankType,
       party: entry.party,
       notes: entry.notes,
       source: entry.source,
@@ -418,7 +424,7 @@ export async function listMoney(workspaceId: string, viewer: Viewer, filters: Mo
   };
 }
 
-export type MoneyInput = { clientId: string; type: MoneyType; amount: number; category: string; date: string; mode: string; party?: string; notes?: string };
+export type MoneyInput = { clientId: string; type: MoneyType; amount: number; category: string; date: string; mode: string; party?: string; notes?: string; reference?: string; bankName?: string; bankType?: string };
 
 function cleanInput(input: MoneyInput) {
   const category = cleanCategoryName(input.category) || OTHER[input.type];
@@ -430,6 +436,11 @@ function cleanInput(input: MoneyInput) {
     mode: normalizeMode(input.mode),
     party: (input.party ?? "").trim().slice(0, 80),
     notes: (input.notes ?? "").trim().slice(0, 300),
+    ...fitDetails(normalizeMode(input.mode), {
+      reference: (input.reference ?? "").trim().replace(/\s+/g, " ").slice(0, 40),
+      bankName: (input.bankName ?? "").trim().slice(0, 60),
+      bankType: (BANK_TYPES as string[]).includes(input.bankType ?? "") ? input.bankType : "",
+    }),
   };
 }
 
@@ -515,8 +526,8 @@ export async function exportMoney(workspaceId: string, viewer: Viewer, format: "
     include: { client: { select: { name: true } } },
     take: 50000,
   });
-  const header = ["Date", "Type", "Category", "Amount", "Mode", "Party", "Notes", "Source", "Client"];
-  const rows = entries.map((entry) => [entry.entryDate, entry.type === "INCOME" ? "Income" : "Expense", entry.category, Number(entry.amount), entry.mode, entry.party, entry.notes, entry.source, entry.client.name]);
+  const header = ["Date", "Type", "Category", "Amount", "Mode", "Ref / UTR / Cheque no.", "Bank type", "Bank name", "Party", "Notes", "Source", "Client"];
+  const rows = entries.map((entry) => [entry.entryDate, entry.type === "INCOME" ? "Income" : "Expense", entry.category, Number(entry.amount), entry.mode, entry.reference, entry.bankType, entry.bankName, entry.party, entry.notes, entry.source, entry.client.name]);
   const s = data.summary;
   const name = "income-expense-" + data.range.from + "-to-" + data.range.to;
   if (format === "csv") {
@@ -545,7 +556,7 @@ export async function exportMoney(workspaceId: string, viewer: Viewer, format: "
 export async function startMoneyFromCasual(
   client: Target,
   body: string,
-  read: { intent: string; amount: number | null; category: string | null; party: string | null; date: string | null; mode: string | null },
+  read: { intent: string; amount: number | null; category: string | null; party: string | null; date: string | null; mode: string | null; reference?: string | null; bankName?: string | null; bankType?: string | null },
   now = new Date(),
 ): Promise<boolean> {
   if (!read.amount) return false;
@@ -563,6 +574,8 @@ export async function startMoneyFromCasual(
     party: (read.party ?? "").slice(0, 80),
     notes: body.slice(0, 200),
   };
+  const ruled = readPaymentDetails(body);
+  Object.assign(draft, fitDetails(draft.mode, { reference: ruled.reference || read.reference || "", bankName: ruled.bankName || read.bankName || "", bankType: ruled.bankType || read.bankType || "" }));
   await startMoneyDraft(client, draft, { guessed: suggestion.guessed && !aiCategory, raw: body });
   return true;
 }
