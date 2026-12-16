@@ -10,7 +10,8 @@ export async function POST(request: Request) {
     if (!connector) {
       return jsonError("Connector token was rejected.", 401);
     }
-    const job = await claimNextJob(connector.workspaceId);
+    const readOnly = request.headers.get("x-connector-read-only") === "1";
+    const job = await claimNextJob(connector.workspaceId, { readOnly });
     return NextResponse.json({ job });
   });
 }

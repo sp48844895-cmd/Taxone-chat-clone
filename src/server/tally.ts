@@ -375,7 +375,11 @@ export async function pushVouchers(workspaceId: string, clientId: string, vouche
   return job.id;
 }
 
-export async function claimNextJob(workspaceId: string) {
+/** Job types that only read from Tally. A read-only connector is given only these. */
+const READ_ONLY_JOB_TYPES: TallyJobType[] = ["PULL_BOOKS", "LIST_COMPANIES", "FETCH_LEDGERS"];
+
+export async function claimNextJob(workspaceId: string, options: { readOnly?: boolean } = {}) {
+  const readOnly = options.readOnly === true;
   try {
     await scheduleAutoPulls(workspaceId);
   } catch (error) {
@@ -383,13 +387,16 @@ export async function claimNextJob(workspaceId: string) {
   }
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const staleBefore = new Date(Date.now() - 10 * 60 * 1000);
-    await prisma.tallyJob.updateMany({
-      where: { workspaceId, status: "FAILED", attempts: { lt: 3 }, type: "PUSH_VOUCHERS" },
-      data: { status: "QUEUED", error: null },
-    });
+    if (!readOnly) {
+      await prisma.tallyJob.updateMany({
+        where: { workspaceId, status: "FAILED", attempts: { lt: 3 }, type: "PUSH_VOUCHERS" },
+        data: { status: "QUEUED", error: null },
+      });
+    }
     const job = await prisma.tallyJob.findFirst({
       where: {
         workspaceId,
+        ...(readOnly ? { type: { in: READ_ONLY_JOB_TYPES } } : {}),
         OR: [{ status: "QUEUED" }, { status: "CLAIMED", claimedAt: { lt: staleBefore } }],
       },
       orderBy: { createdAt: "asc" },

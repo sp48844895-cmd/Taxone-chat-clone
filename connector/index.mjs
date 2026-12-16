@@ -19,9 +19,17 @@ import { findVoucher } from "./tally-read.mjs";
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 
+function envFileName() {
+  // CONNECTOR_ENV picks another settings file, e.g. CONNECTOR_ENV=connector.prod.env, so one folder can hold local and server settings.
+  const flag = process.argv.indexOf("--env");
+  if (flag > 0 && process.argv[flag + 1]) return process.argv[flag + 1];
+  return process.env.CONNECTOR_ENV?.trim() || "connector.env";
+}
+
 async function loadEnvFile() {
   try {
-    const text = await readFile(path.join(root, "connector.env"), "utf8");
+    const file = envFileName();
+    const text = await readFile(path.isAbsolute(file) ? file : path.join(root, file), "utf8");
     for (const line of text.split(/\r?\n/)) {
       const trimmed = line.trim();
       if (!trimmed || trimmed.startsWith("#") || !trimmed.includes("=")) {
@@ -48,9 +56,14 @@ function required(name) {
 }
 
 async function poll(baseUrl, token) {
+  const headers = { authorization: `Bearer ${token}` };
+  if (process.env.TALLY_READ_ONLY === "1") {
+    // Ask Taxone for read jobs only, so push and undo jobs stay queued and untouched.
+    headers["x-connector-read-only"] = "1";
+  }
   const response = await fetch(`${baseUrl}/api/connector/poll`, {
     method: "POST",
-    headers: { authorization: `Bearer ${token}` },
+    headers,
   });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -198,7 +211,8 @@ async function loop() {
   log(`Tally XML endpoint ${tallyUrl}`);
   log("Taxone queues a Tally pull every few minutes; pushes run as soon as they are queued.");
   if (process.env.TALLY_READ_ONLY === "1") {
-    log("Read-only mode: pulls only. Push and undo jobs fail without writing to Tally.");
+    log(`Settings file ${envFileName()}`);
+    log("Read-only mode: only pull, company list and ledger list jobs are taken. Push and undo jobs stay queued, and nothing is written to Tally.");
   }
   let failures = 0;
   for (;;) {
