@@ -182,48 +182,50 @@ export function ThreadPane({
           </div>
         )}
       </div>
-      <form
-        className="border-t bg-card p-3"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void sendText();
-        }}
-      >
-        <Textarea
-          value={draft}
-          onChange={(event) => setDraft(event.target.value)}
-          placeholder={windowClosed ? "Window closed. Use a template." : `Reply to ${client.name}`}
-          className="min-h-16 bg-background"
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey) {
-              event.preventDefault();
-              void sendText();
-            }
+      {session.user.role === "ADMIN" || session.user.role === "SUPER_ADMIN" ? null : (
+        <form
+          className="border-t bg-card p-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void sendText();
           }}
-        />
-        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap gap-2">
-            <Button type="button" variant="outline" size="sm" onClick={() => setTemplatesOpen(true)}>
-              Template
+        >
+          <Textarea
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            placeholder={windowClosed ? "Window closed. Use a template." : `Reply to ${client.name}`}
+            className="min-h-16 bg-background"
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey) {
+                event.preventDefault();
+                void sendText();
+              }
+            }}
+          />
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" variant="outline" size="sm" onClick={() => setTemplatesOpen(true)}>
+                Template
+              </Button>
+              {session.whatsapp.mode === "mock" ? (
+                <>
+                  <Button type="button" variant="outline" size="sm" disabled={sending} onClick={() => void simulate("text")}>
+                    Simulate reply
+                  </Button>
+                  <Button type="button" variant="outline" size="sm" disabled={sending} onClick={() => void simulate("document")}>
+                    Simulate Excel
+                  </Button>
+                </>
+              ) : null}
+            </div>
+            <Button type="submit" disabled={sending || !draft.trim()}>
+              <Send />
+              {sending ? "Sending…" : "Send"}
             </Button>
-            {session.whatsapp.mode === "mock" ? (
-              <>
-                <Button type="button" variant="outline" size="sm" disabled={sending} onClick={() => void simulate("text")}>
-                  Simulate reply
-                </Button>
-                <Button type="button" variant="outline" size="sm" disabled={sending} onClick={() => void simulate("document")}>
-                  Simulate Excel
-                </Button>
-              </>
-            ) : null}
           </div>
-          <Button type="submit" disabled={sending || !draft.trim()}>
-            <Send />
-            {sending ? "Sending…" : "Send"}
-          </Button>
-        </div>
-        <p className="mt-2 text-[11px] text-muted-foreground">Enter sends. Shift+Enter adds a line. The reply is stored under your name.</p>
-      </form>
+          <p className="mt-2 text-[11px] text-muted-foreground">Enter sends. Shift+Enter adds a line. The reply is stored under your name.</p>
+        </form>
+      )}
       <TemplateDialog
         open={templatesOpen}
         onOpenChange={setTemplatesOpen}
