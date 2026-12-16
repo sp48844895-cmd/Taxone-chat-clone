@@ -69,10 +69,13 @@ test("sale, purchase and money messages are left for the rest of the bot", () =>
 
 test("matching invoice lines to items", () => {
   assert.equal(nameScore("Maggi", "maggi"), 1);
+  // Only the same name (or an alias) is a match; a similar name is offered as a choice, not swapped in.
   const parle = matchItem("Parle-G biscuits 100g", items);
-  assert.ok(parle.kind === "match" && parle.item.id === "2");
+  assert.ok(parle.kind === "ambiguous" && parle.items[0]!.id === "2");
   const typo = matchItem("Magi", items);
-  assert.ok(typo.kind === "match" && typo.item.id === "1");
+  assert.equal(typo.kind, "ambiguous");
+  const alias = matchItem("maggie", items);
+  assert.ok(alias.kind === "match" && alias.item.id === "1");
   assert.equal(matchItem("Surf Excel", items).kind, "none");
   const found = itemsInText("sale Ramesh 10 maggi @12 aur 2 kg tata salt 600", items);
   assert.deepEqual(found.map((row) => [row.item.id, row.qty, row.rate]), [["1", 10, 12], ["3", 2, null]]);
@@ -108,20 +111,20 @@ test("stock value, low stock and movement report", () => {
 test("natural add / make item wording, any word order", () => {
   const cases: [string, string, number | null, number | null, string][] = [
     ["Stock item add karo Item Cement", "Cement", null, null, "pcs"],
-    ["Item add karo cement 250 1200", "Cement", 250, 1200, "pcs"],
-    ["item bana do cement", "Cement", null, null, "pcs"],
+    ["Item add karo cement 250 1200", "cement", 250, 1200, "pcs"],
+    ["item bana do cement", "cement", null, null, "pcs"],
     ["naya item Cement banao", "Cement", null, null, "pcs"],
-    ["cement item add kar do", "Cement", null, null, "pcs"],
-    ["stock me cement daal do 1200 bag", "Cement", null, 1200, "bag"],
-    ["create item cement rate 250", "Cement", 250, null, "pcs"],
-    ["item banana hai cement", "Cement", null, null, "pcs"],
-    ["cement ka naya item banao", "Cement", null, null, "pcs"],
-    ["mujhe ek naya item banana hai cement", "Cement", null, null, "pcs"],
+    ["cement item add kar do", "cement", null, null, "pcs"],
+    ["stock me cement daal do 1200 bag", "cement", null, 1200, "bag"],
+    ["create item cement rate 250", "cement", 250, null, "pcs"],
+    ["item banana hai cement", "cement", null, null, "pcs"],
+    ["cement ka naya item banao", "cement", null, null, "pcs"],
+    ["mujhe ek naya item banana hai cement", "cement", null, null, "pcs"],
     ["please item add kar do Surf Excel", "Surf Excel", null, null, "pcs"],
     ["item jod do Tata Tea 150 30 pkt", "Tata Tea", 150, 30, "pkt"],
     ["Cement item banao 350 per bag 100 bag", "Cement", 350, 100, "bag"],
-    ["item add karo new balance shoes 5000", "New Balance Shoes", 5000, null, "pcs"],
-    ["item add kardo cement", "Cement", null, null, "pcs"],
+    ["item add karo new balance shoes 5000", "new balance shoes", 5000, null, "pcs"],
+    ["item add kardo cement", "cement", null, null, "pcs"],
   ];
   for (const [text, name, sale, opening, unit] of cases) {
     const command = read(text);

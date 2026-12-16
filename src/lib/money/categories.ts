@@ -96,13 +96,13 @@ export function matchCategory(input: string, known: string[]): string {
   if (exact) return exact;
   const loose = known.find((name) => name.toLowerCase().replace(/[^a-z0-9&]+/g, " ").trim() === key);
   if (loose) return loose;
-  const starts = known.filter((name) => name.toLowerCase().startsWith(key) || name.toLowerCase().split(/[\s&]+/).includes(key));
-  return starts.length === 1 ? starts[0]! : "";
+  // A partial or different name is not turned into a known category; it stays as typed.
+  return "";
 }
 
 export function cleanCategoryName(input: string): string {
   const value = input.replace(/[^\p{L}\p{N}&/ .-]+/gu, " ").replace(/\s+/g, " ").trim().slice(0, 40);
-  return value.replace(/\b([a-z])/g, (letter) => letter.toUpperCase());
+  return value;
 }
 
 export function allCategories(type: MoneyType, custom: { type: MoneyType; name: string }[]): string[] {

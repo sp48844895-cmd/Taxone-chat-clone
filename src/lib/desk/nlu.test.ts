@@ -78,7 +78,7 @@ test("rules: the message that failed before becomes a sale to Ayush Enterprises"
   const extraction = ruleExtract(FIRST, ctx());
   assert.equal(extraction.intent, "sale");
   assert.equal(extraction.kind_certain, true);
-  assert.equal(extraction.party, "Ayush Enterprises");
+  assert.equal(extraction.party, "ayush enterprises");
   assert.equal(extraction.amount, 100000);
   assert.equal(extraction.gst_rate, 18);
   assert.equal(extraction.amount_includes_gst, false);
@@ -111,14 +111,14 @@ test("rules: casual gst talk in an entry is not a report, but a report request i
 test("rules fallback: the Ayush Enterprises message goes straight to a sale summary for yesterday", async () => {
   const { draft, replies } = await converse([FIRST], OFF);
   assert.equal(draft.kind, "sale");
-  assert.equal(draft.party, "Ayush Enterprises");
+  assert.equal(draft.party, "ayush enterprises");
   assert.equal(draft.date, "2026-12-10");
   assert.deepEqual(totals(draft), { taxable: 100000, gst: 18000, total: 118000 });
   assert.deepEqual(gstSplit(draft), { cgst: 9000, sgst: 9000, igst: 0 });
   const summary = confirmationText({ ...draft, partyStatus: "new" });
   assert.match(summary, /Type: Sale/);
-  assert.match(summary, /Party: Ayush Enterprises \(new party/);
-  assert.match(confirmationText({ ...draft, partyStatus: "existing" }), /Party: Ayush Enterprises \(existing party\)/);
+  assert.match(summary, /Party: ayush enterprises \(new party/);
+  assert.match(confirmationText({ ...draft, partyStatus: "existing" }), /Party: ayush enterprises \(existing party\)/);
   assert.match(summary, /Date: 10-12-2026/);
   assert.match(summary, /Taxable: ₹1,00,000/);
   assert.match(summary, /GST 18%: ₹18,000 \(CGST ₹9,000 \+ SGST ₹9,000\)/);
@@ -206,7 +206,7 @@ test("ai: reads the tool call and sends context with the pending draft", async (
   const second = await understandMessage(SECOND, { draft, history: [{ from: "bot", text: "Amount kitna hai?" }], now: NOW }, { settings: LIVE, fetchImpl: fake.fetchImpl });
   assert.equal(second.extraction.amount, 100000);
   const sent = fake.calls[1]!.body;
-  assert.match(String(sent.system), /Pending entry: type=sale, party=Ayush Enterprises/);
+  assert.match(String(sent.system), /Pending entry: type=sale, party=ayush enterprises/);
   assert.match(JSON.stringify(sent.messages), /Amount kitna hai/);
   assert.deepEqual(sent.tool_choice, { type: "tool", name: "record_message" });
   assert.equal(fake.calls[0]!.model, "test-model");
@@ -287,9 +287,9 @@ test("multi-word party names keep a trailing Party, Customer or Supplier", () =>
   assert.equal(parseParty("payment 500 to Gupta Kirana Customer cash"), "Gupta Kirana Customer");
   assert.equal(parseParty("sale to Krishna Agricare Supplier rs 10"), "Krishna Agricare Supplier");
   assert.equal(parseParty("Test Party se 1 lac aaya + 18% gst"), "Test Party");
-  assert.equal(parseParty("Ramesh Traders party se 5000 aaya"), "Ramesh Traders Party");
+  assert.equal(parseParty("Ramesh Traders party se 5000 aaya"), "Ramesh Traders party");
   assert.equal(parseParty("sale to party Ramesh Traders rs 100"), "Ramesh Traders");
-  assert.equal(parseParty("okay ayush enterprises se mujhe 1 lac aaya. hai plus 18 percent gst"), "Ayush Enterprises");
+  assert.equal(parseParty("okay ayush enterprises se mujhe 1 lac aaya. hai plus 18 percent gst"), "ayush enterprises");
 });
 
 test("ai: a party name ending in Party is kept in the entry summary", async () => {

@@ -216,6 +216,11 @@ model Message {
   status       MessageStatus
   error        String?
   authorId     String?
+  /// On an incoming message: the WhatsApp id of the message it replies to (quoted).
+  quotedWaMessageId String?
+  /// On a bot message: what it was about (intake, money, voucher, stockItem, stockMove) and that record's id.
+  refKind      String           @default("")
+  refId        String           @default("")
   createdAt    DateTime         @default(now())
   workspace    Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   client       Client           @relation(fields: [clientId], references: [id], onDelete: Cascade)

@@ -230,10 +230,6 @@ const FILLER = new Set([
 /** Words that are filler at the start of a name ("party Ramesh") but part of the name at the end ("Test Party"). */
 const LEADING_ONLY = new Set(["party", "customer", "supplier"]);
 
-function titleCase(value: string): string {
-  return value.replace(/\b([a-z])([\w'&.-]*)/g, (_m, first: string, rest: string) => first.toUpperCase() + rest);
-}
-
 function cleanParty(words: string[]): string {
   const kept = [...words];
   while (kept.length && FILLER.has(kept[0]!.toLowerCase())) kept.shift();
@@ -243,7 +239,7 @@ function cleanParty(words: string[]): string {
   if (!name || /^\d/.test(name) || name.length < 2) {
     return "";
   }
-  return titleCase(name.toLowerCase()).slice(0, 80);
+  return name.slice(0, 80);
 }
 
 export function parseParty(text: string): string {
@@ -363,7 +359,7 @@ export function ruleExtract(text: string, context: NluContext): Extraction {
       return { ...fields, ...kindIntent(answer) };
     }
     if (draft.asking === "party" && !fields.party && !amount && value.length <= 80 && /[a-z]/i.test(value)) {
-      fields.party = cleanParty(value.split(/\s+/)) || titleCase(value.toLowerCase());
+      fields.party = cleanParty(value.split(/\s+/)) || value.trim();
     }
     if (draft.asking === "gstRate" && fields.gst_rate == null) {
       const bare = value.match(/^\s*(\d{1,2}(?:\.\d+)?)\s*$/);
@@ -420,7 +416,7 @@ export function applyExtraction(base: EntryDraft, extraction: Extraction, now: D
   const next: EntryDraft = { ...base };
   next.kind = mergeKind(base.kind, extractionKind(extraction));
   if (extraction.party && extraction.party.trim().toLowerCase() !== base.party.toLowerCase()) {
-    next.party = titleCase(extraction.party.trim()).slice(0, 80);
+    next.party = extraction.party.trim().replace(/\s+/g, " ").slice(0, 80);
   }
   if (extraction.amount) next.amount = extraction.amount;
   if (extraction.gst_rate !== null && extraction.gst_rate !== undefined) next.gstRate = extraction.gst_rate;

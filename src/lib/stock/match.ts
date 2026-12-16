@@ -38,7 +38,8 @@ export function normalizeName(value: string): string {
 
 export function cleanItemName(value: string): string {
   const name = value.replace(/[^\p{L}\p{N}&/ .+%()-]+/gu, " ").replace(/\s+/g, " ").trim().slice(0, 80);
-  return name.replace(/(^|\s)([a-z])/g, (_m, space: string, letter: string) => space + letter.toUpperCase());
+  // Keep the name exactly as the customer typed it.
+  return name;
 }
 
 function levenshtein(a: string, b: string): number {
@@ -78,15 +79,20 @@ export function nameScore(a: string, b: string): number {
 
 export type ItemMatch<T extends StockItemLite> = { kind: "match"; item: T; score: number } | { kind: "ambiguous"; items: T[] } | { kind: "none" };
 
+/**
+ * Finds the item a message names. Only the same name (ignoring case, spacing and a plural s) or a
+ * saved alias counts as a match. A name that is only similar is returned as a choice to ask about,
+ * never swapped in silently.
+ */
 export function matchItem<T extends StockItemLite>(name: string, items: T[], threshold = 0.78): ItemMatch<T> {
   const scored = items
     .map((item) => ({ item, score: Math.max(nameScore(name, item.name), ...item.aliases.map((alias) => nameScore(name, alias))) }))
     .filter((entry) => entry.score >= threshold)
     .sort((a, b) => b.score - a.score);
   if (!scored.length) return { kind: "none" };
-  if (scored[0]!.score === 1) return { kind: "match", item: scored[0]!.item, score: 1 };
-  if (scored.length > 1 && scored[0]!.score - scored[1]!.score < 0.05) return { kind: "ambiguous", items: scored.slice(0, 4).map((entry) => entry.item) };
-  return { kind: "match", item: scored[0]!.item, score: scored[0]!.score };
+  const same = scored.filter((entry) => entry.score === 1);
+  if (same.length === 1) return { kind: "match", item: same[0]!.item, score: 1 };
+  return { kind: "ambiguous", items: scored.slice(0, 4).map((entry) => entry.item) };
 }
 
 function escapeRegex(value: string): string {

@@ -4,6 +4,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 import { prisma } from "@/lib/db";
 import { deliverText, WhatsAppApiError } from "@/lib/whatsapp/send";
+import { refForBotReply } from "@/server/message-refs";
 import { detectLanguage, langFromStored, langToStored, localize, type Lang } from "@/lib/desk/language";
 
 export type BufferedReply = { text: string; important: boolean };
@@ -46,6 +47,7 @@ export async function botReply(client: ReplyTarget, body: string, important = tr
 }
 
 export async function sendBotText(client: ReplyTarget, text: string): Promise<void> {
+  const ref = await refForBotReply(client, text).catch(() => null);
   const message = await prisma.message.create({
     data: {
       workspaceId: client.workspaceId,
@@ -54,6 +56,8 @@ export async function sendBotText(client: ReplyTarget, text: string): Promise<vo
       type: "TEXT",
       body: text,
       status: "QUEUED",
+      refKind: ref?.kind ?? "",
+      refId: ref?.id ?? "",
     },
   });
   try {

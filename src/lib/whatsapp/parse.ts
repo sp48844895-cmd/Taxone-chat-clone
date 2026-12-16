@@ -19,6 +19,8 @@ export type InboundMessage = {
   profileName: string | null;
   timestamp: Date;
   content: InboundContent;
+  /** WhatsApp id of the message this one replies to (the user used Reply), or null. */
+  quotedWaMessageId?: string | null;
 };
 
 export type StatusUpdate = {
@@ -157,8 +159,13 @@ function parseContent(message: Record<string, unknown>): InboundContent | null {
       const body = button && typeof button.text === "string" ? button.text.trim() : "";
       return body ? { kind: "text", body } : null;
     }
-    case "interactive":
-      return { kind: "text", body: "Interactive reply" };
+    case "interactive": {
+      // A tap on a reply button or list row: use its title as the message text.
+      const interactive = isRecord(message.interactive) ? message.interactive : null;
+      const reply = interactive && isRecord(interactive.button_reply) ? interactive.button_reply : interactive && isRecord(interactive.list_reply) ? interactive.list_reply : null;
+      const title = reply && typeof reply.title === "string" ? reply.title.trim() : "";
+      return { kind: "text", body: title || "Interactive reply" };
+    }
     case "location":
       return { kind: "text", body: "Location shared" };
     case "contacts":
@@ -171,6 +178,13 @@ function parseContent(message: Record<string, unknown>): InboundContent | null {
     default:
       return type ? { kind: "text", body: `WhatsApp ${type} message` } : null;
   }
+}
+
+/** The id of the quoted message when the user replied to an earlier message. */
+function quotedId(message: Record<string, unknown>): string | null {
+  const context = isRecord(message.context) ? message.context : null;
+  const id = context && typeof context.id === "string" ? context.id.trim() : "";
+  return id || null;
 }
 
 function parseMessage(message: unknown, names: Map<string, string>): InboundMessage | null {
@@ -187,6 +201,7 @@ function parseMessage(message: unknown, names: Map<string, string>): InboundMess
     profileName: names.get(message.from) ?? null,
     timestamp: parseTimestamp(message.timestamp),
     content,
+    quotedWaMessageId: quotedId(message),
   };
 }
 

@@ -1,0 +1,4 @@
+-- AlterTable
+ALTER TABLE "Message" ADD COLUMN "quotedWaMessageId" TEXT,
+ADD COLUMN "refKind" TEXT NOT NULL DEFAULT '',
+ADD COLUMN "refId" TEXT NOT NULL DEFAULT '';

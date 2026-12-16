@@ -13,7 +13,7 @@ test("name variants of the same party give the same key", () => {
 });
 
 test("finds the existing party by name variants, GSTIN or phone", () => {
-  for (const name of ["Ayush Ent.", "ayush enterprises", "AYUSH ENTERPRISES PVT LTD", "Ayush"]) {
+  for (const name of ["Ayush Ent.", "ayush enterprises", "AYUSH ENTERPRISES PVT LTD"]) {
     const found = matchParty(BOOK, { name });
     assert.equal(found.kind, "existing", name);
     assert.equal(found.kind === "existing" && found.party.id, "p1", name);
@@ -22,6 +22,13 @@ test("finds the existing party by name variants, GSTIN or phone", () => {
   assert.equal(byGstin.kind === "existing" && byGstin.by, "gstin");
   const byPhone = matchParty(BOOK, { name: "S Steel", phone: "+91 98765 43210" });
   assert.equal(byPhone.kind === "existing" && byPhone.party.id, "p2");
+});
+
+test("a name that only looks like an existing party is asked about, not swapped in", () => {
+  for (const name of ["Ayush", "Ayush Enterprses", "Sharma Steal"]) {
+    const found = matchParty(BOOK, { name });
+    assert.equal(found.kind, "choose", name);
+  }
 });
 
 test("no match means a new party, several close ones means ask", () => {

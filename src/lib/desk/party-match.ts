@@ -8,7 +8,7 @@ export type PartyMatch =
   | { kind: "new" };
 
 const SYNONYMS: Record<string, string> = {
-  ent: "enterprises", ents: "enterprises", entp: "enterprises", enterprise: "enterprises", entr: "enterprises", enterprize: "enterprises", enterprizes: "enterprises",
+  ent: "enterprises", ents: "enterprises", entp: "enterprises", enterprise: "enterprises", entr: "enterprises",
   trader: "traders", trading: "traders", trds: "traders", trd: "traders",
   bro: "brothers", bros: "brothers", brother: "brothers",
   ind: "industries", inds: "industries", industry: "industries",
@@ -89,7 +89,8 @@ export function matchParty(parties: PartyRecord[], wanted: { name: string; gstin
   if (same.length === 1) return { kind: "existing", party: same[0]!, by: "name" };
   if (same.length > 1) return { kind: "choose", parties: same };
   const close = parties.filter((party) => isClose(tokens, partyTokens(party.name)));
-  if (close.length === 1) return { kind: "existing", party: close[0]!, by: "close" };
+  // A name that only looks like an existing party is not swapped in silently: ask which one.
+  if (close.length === 1) return { kind: "choose", parties: close };
   if (close.length > 1) return { kind: "choose", parties: close.slice(0, 5) };
   return { kind: "new" };
 }

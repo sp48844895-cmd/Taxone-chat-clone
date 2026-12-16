@@ -135,7 +135,7 @@ test("undo, last entry, edits and categories", () => {
   assert.deepEqual(readMoneyCommand("last entry delete karo", now), { kind: "undo" });
   assert.deepEqual(readMoneyCommand("last entry", now), { kind: "last" });
   assert.deepEqual(readMoneyCommand("last entry amount 450", now), { kind: "edit_last", changes: { amount: 450 } });
-  assert.deepEqual(readMoneyCommand("last entry category travel", now), { kind: "edit_last", changes: { category: "Travel" } });
+  assert.deepEqual(readMoneyCommand("last entry category travel", now), { kind: "edit_last", changes: { category: "travel" } });
   assert.deepEqual(readMoneyCommand("categories", now), { kind: "categories" });
   assert.deepEqual(readMoneyCommand("category add Gym", now), { kind: "add_category", type: "EXPENSE", name: "Gym" });
   assert.deepEqual(readMoneyCommand("income category add Freelance", now), { kind: "add_category", type: "INCOME", name: "Freelance" });
@@ -147,7 +147,7 @@ test("edits on a waiting entry", () => {
   assert.deepEqual(readEdits("upi", now, known), { mode: "UPI" });
   assert.deepEqual(readEdits("kal", now, known), { date: "2026-12-14" });
   assert.deepEqual(readEdits("450", now, known), { amount: 450 });
-  assert.deepEqual(readEdits("category food", now, known), { category: "Food & Tea" });
+  assert.deepEqual(readEdits("category food", now, known), { category: "food" });
   assert.deepEqual(readEdits("party Sharma Petrol Pump", now, known), { party: "Sharma Petrol Pump" });
   const flipped = applyEdits({ ...draft, notes: "salary 5000", category: "Salary & Wages" }, { type: "INCOME" });
   assert.equal(flipped.category, "Salary");
@@ -155,7 +155,7 @@ test("edits on a waiting entry", () => {
 
 test("category helpers", () => {
   assert.equal(matchCategory("fuel", allCategories("EXPENSE", [])), "Fuel");
-  assert.equal(matchCategory("food", allCategories("EXPENSE", [])), "Food & Tea");
+  assert.equal(matchCategory("food", allCategories("EXPENSE", [])), "");
   assert.equal(matchCategory("Gym", allCategories("EXPENSE", [])), "");
   assert.equal(suggestCategory("zomato order 350", "EXPENSE").name, "Food & Tea");
   assert.equal(allCategories("EXPENSE", [{ type: "EXPENSE", name: "Gym" }]).at(-1), "Other Expense");
@@ -239,7 +239,7 @@ test("casual corrections to a waiting income / expense draft", () => {
   assert.deepEqual(readEdits("nahi 60 tha", now), { amount: 60 });
   assert.deepEqual(readEdits("amount 60", now), { amount: 60 });
   assert.deepEqual(readEdits("ye income hai", now), { type: "INCOME" });
-  assert.deepEqual(readEdits("category chai nashta", now), { category: "Chai Nashta" });
+  assert.deepEqual(readEdits("category chai nashta", now), { category: "chai nashta" });
   assert.deepEqual(readEdits("party Ramesh nahi Suresh", now), { party: "Suresh" });
   assert.deepEqual(readEdits("kal ka hai", now), { date: "2026-12-14" });
 });

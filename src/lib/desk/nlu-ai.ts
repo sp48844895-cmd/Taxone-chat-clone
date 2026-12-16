@@ -43,7 +43,7 @@ const TOOL = {
         enum: ["sale", "purchase", "payment", "receipt", "add_client", "report", "help", "greeting", "cancel", "confirm", "deny", "clarify_reply", "income", "expense", "unknown"],
       },
       kind_certain: { type: "boolean", description: "False when the entry type is a guess (money came in or went out, but sale vs payment is not said)." },
-      party: { type: ["string", "null"], description: "Party / firm / person name, cleaned, e.g. Ayush Enterprises." },
+      party: { type: ["string", "null"], description: "Party / firm / person name, copied exactly as the customer wrote it (same spelling and capital letters), e.g. Ayush Enterprises." },
       amount: { type: ["number", "null"], description: "Rupees as a number. 1 lac = 100000, 50k = 50000, dedh lakh = 150000." },
       gst_rate: { type: ["number", "null"], description: "GST percent, e.g. 18. 0 when they say no GST." },
       amount_includes_gst: { type: ["boolean", "null"], description: "true if the amount already includes GST (milake, inclusive, total), false if GST is on top (plus, extra, +18%), null if not said." },
@@ -97,6 +97,7 @@ export function systemPrompt(context: NluContext): string {
     "- When there is a pending entry and the message answers the bot's question or corrects a value (e.g. 'amount to 1 lac bola bhai', 'sale hai', 'milake', 'pehle wala'), use clarify_reply (or the entry type if they name it) and fill only the fields the message gives.",
     "- When the message names or answers the entry type (sale hai, payment tha, purchase), set intent to that type with kind_certain=true instead of clarify_reply.",
     "- Never invent values. Leave fields null when not said.",
+    "- Do not correct, translate or respell anything. Copy party names exactly as written, even if they look misspelled. Copy the amount exactly as written.",
     "- Keep the full party name exactly as written, including words like Party, Customer, Supplier, Traders (e.g. 'sale to Test Party' -> party 'Test Party').",
   ].join("\n") +
     "\n\nPending entry: " + describeDraft(context.draft);
@@ -166,6 +167,16 @@ function reconcile(ai: Extraction, rules: Extraction): Extraction {
   }
   if (entry.includes(result.intent) && result.kind_certain == null) {
     result.kind_certain = true;
+  }
+  // Party names stay as the customer typed them: when the rules read a name from the message, its spelling and capitals win.
+  if (rules.party && result.party && rules.party.trim().toLowerCase() !== result.party.trim().toLowerCase()) {
+    result.party = rules.party;
+  } else if (rules.party && result.party) {
+    result.party = rules.party;
+  }
+  // The amount written in the message wins over the model's reading.
+  if (rules.amount && result.amount && rules.amount !== result.amount) {
+    result.amount = rules.amount;
   }
   return result;
 }
