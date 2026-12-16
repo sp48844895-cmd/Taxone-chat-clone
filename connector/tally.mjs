@@ -324,7 +324,15 @@ export function decodeTallyBody(bytes) {
   return new TextDecoder("utf-8").decode(bytes);
 }
 
+export function isImportRequest(xml) {
+  return /<TALLYREQUEST>\s*Import/i.test(xml);
+}
+
 export async function postTally(tallyUrl, xml, timeoutMs = Number(process.env.TALLY_TIMEOUT_MS || 120000)) {
+  if (process.env.TALLY_READ_ONLY === "1" && isImportRequest(xml)) {
+    // Read-only mode: only pull from Tally. Pushes and undos fail here before anything reaches Tally.
+    throw new Error("The connector is in read-only mode (TALLY_READ_ONLY=1), so nothing was written to Tally.");
+  }
   let response;
   try {
     response = await fetch(tallyUrl, {

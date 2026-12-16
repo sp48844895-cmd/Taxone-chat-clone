@@ -102,6 +102,23 @@ test("push then pull: the pushed voucher comes back once, and a retried push doe
   });
 });
 
+test("read-only mode refuses every write before it reaches Tally", async () => {
+  await withMock(async (tally) => {
+    process.env.TALLY_READ_ONLY = "1";
+    try {
+      const job = { id: "j1", type: "PUSH_VOUCHERS", payload: { companyName: COMPANY, vouchers: [{ id: "v1", kind: "SALES", date: "20261004", number: "INV-77", partyLedger: "Mehta Traders", accountLedger: "Sales Accounts", amount: "10.00" }] } };
+      const result = await runJob(tally.url, job);
+      assert.equal(result.vouchers[0].ok, false);
+      assert.match(result.vouchers[0].error, /read-only/);
+      assert.ok(!tally.books.requests.includes("import"));
+      const pulled = await pullBooks(tally.url, { companyName: COMPANY, full: true }, async () => {}, () => {}, NOW);
+      assert.equal(pulled.counts.vouchers, 3);
+    } finally {
+      delete process.env.TALLY_READ_ONLY;
+    }
+  });
+});
+
 test("pull fails clearly when Tally is closed or the company is not open", async () => {
   await assert.rejects(() => pullBooks("http://127.0.0.1:9", { companyName: COMPANY, full: true }, async () => {}), /not reachable/);
   await withMock(async (tally) => {

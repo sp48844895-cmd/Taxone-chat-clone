@@ -197,6 +197,9 @@ async function loop() {
   log(`Taxone connector polling ${baseUrl}`);
   log(`Tally XML endpoint ${tallyUrl}`);
   log("Taxone queues a Tally pull every few minutes; pushes run as soon as they are queued.");
+  if (process.env.TALLY_READ_ONLY === "1") {
+    log("Read-only mode: pulls only. Push and undo jobs fail without writing to Tally.");
+  }
   let failures = 0;
   for (;;) {
     try {
