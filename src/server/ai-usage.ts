@@ -52,14 +52,27 @@ function finish(total: Totals): Totals {
  * Everything the AI usage page shows.
  * workspaceId null = every workspace (platform admin); otherwise that workspace plus calls with no workspace recorded.
  */
-export async function aiUsageSummary(workspaceId: string | null, now = new Date()) {
+export type UsageRange = "all" | "today" | "week" | "month" | "30d";
+
+export function parseRange(value: string | null): UsageRange {
+  return value === "today" || value === "week" || value === "month" || value === "30d" ? value : "all";
+}
+
+export const RANGE_LABELS: Record<UsageRange, string> = { all: "All time", today: "Today", week: "Last 7 days", month: "This month", "30d": "Last 30 days" };
+
+export async function aiUsageSummary(workspaceId: string | null, now = new Date(), range: UsageRange = "all") {
   const scope = workspaceId ? { OR: [{ workspaceId }, { workspaceId: null }] } : {};
   const todayStart = istDayStart(now);
   const weekStart = new Date(todayStart.getTime() - 6 * DAY_MS);
   const monthStart = istDayStart(new Date(istDate(now).slice(0, 8) + "01T12:00:00+05:30"));
   const chartStart = new Date(todayStart.getTime() - 29 * DAY_MS);
 
-  const rows = await prisma.aiUsage.findMany({
+  const rangeStart: Date | null =
+    range === "today" ? todayStart : range === "week" ? weekStart : range === "month" ? monthStart : range === "30d" ? chartStart : null;
+  const inRange = (at: Date) => rangeStart === null || at >= rangeStart;
+  const dateFilter = rangeStart ? { createdAt: { gte: rangeStart } } : {};
+
+  const allRows = await prisma.aiUsage.findMany({
     where: scope,
     select: {
       workspaceId: true, clientId: true, model: true, kind: true, feature: true, ok: true,
@@ -68,6 +81,8 @@ export async function aiUsageSummary(workspaceId: string | null, now = new Date(
     },
     orderBy: { createdAt: "asc" },
   });
+  // The period cards always show today / 7 days / month / all time; everything else follows the chosen range.
+  const rows = allRows.filter((row) => inRange(row.createdAt));
 
   const periods = { today: empty(), week: empty(), month: empty(), all: empty() };
   const kinds = new Map<string, Totals>();
@@ -75,13 +90,17 @@ export async function aiUsageSummary(workspaceId: string | null, now = new Date(
   const features = new Map<string, Totals>();
   const clients = new Map<string, Totals>();
   const days = new Map<string, Totals>();
+  const byUser = new Map<string, Totals & { kinds: Record<string, number>; replies: number; lastUsedAt: Date }>();
   for (let i = 0; i < 30; i++) days.set(istDate(new Date(chartStart.getTime() + i * DAY_MS + 1000)), empty());
 
-  for (const row of rows) {
+  for (const row of allRows) {
     add(periods.all, row);
     if (row.createdAt >= todayStart) add(periods.today, row);
     if (row.createdAt >= weekStart) add(periods.week, row);
     if (row.createdAt >= monthStart) add(periods.month, row);
+  }
+
+  for (const row of rows) {
     for (const [map, key] of [[kinds, row.kind], [models, row.model || "(unknown)"], [features, row.feature || "(unknown)"]] as const) {
       const total = map.get(key) ?? empty();
       add(total, row);
@@ -93,17 +112,60 @@ export async function aiUsageSummary(workspaceId: string | null, now = new Date(
     clients.set(clientKey, clientTotal);
     const day = days.get(istDate(row.createdAt));
     if (day) add(day, row);
+    // User-wise: the WhatsApp client whose message or file caused the call.
+    const userKey = row.clientId ?? "";
+    const user = byUser.get(userKey) ?? { ...empty(), kinds: {}, replies: 0, lastUsedAt: row.createdAt };
+    add(user, row);
+    user.kinds[row.kind] = (user.kinds[row.kind] ?? 0) + 1;
+    if (row.createdAt > user.lastUsedAt) user.lastUsedAt = row.createdAt;
+    byUser.set(userKey, user);
   }
 
   // Bot replies and incoming messages, to show cost per message and per reply.
   const messageScope = workspaceId ? { workspaceId } : {};
-  const [inbound, replies, clientRows] = await Promise.all([
-    prisma.message.groupBy({ by: ["type"], where: { ...messageScope, direction: "INBOUND" }, _count: { _all: true } }).catch(() => []),
-    prisma.message.count({ where: { ...messageScope, direction: "OUTBOUND", authorId: null } }),
-    prisma.client.findMany({ where: { id: { in: [...clients.keys()].filter(Boolean) } }, select: { id: true, name: true } }),
+  const [inbound, replies, clientRows, replyRows] = await Promise.all([
+    prisma.message.groupBy({ by: ["type"], where: { ...messageScope, ...dateFilter, direction: "INBOUND" }, _count: { _all: true } }).catch(() => []),
+    prisma.message.count({ where: { ...messageScope, ...dateFilter, direction: "OUTBOUND", authorId: null } }),
+    prisma.client.findMany({ where: { id: { in: [...new Set([...clients.keys(), ...byUser.keys()].map((key) => key.split("|")[0]!).filter(Boolean))] } }, select: { id: true, name: true, phone: true, workspace: { select: { name: true } } } }),
+    prisma.message.groupBy({ by: ["clientId"], where: { ...messageScope, ...dateFilter, direction: "OUTBOUND", authorId: null }, _count: { _all: true } }),
   ]);
   const inboundCount = inbound.reduce((sum, item) => sum + item._count._all, 0);
   const names = new Map(clientRows.map((client) => [client.id, client.name]));
+  for (const item of replyRows) {
+    const user = byUser.get(item.clientId);
+    if (user) user.replies = item._count._all;
+  }
+  const clientInfo = new Map(clientRows.map((client) => [client.id, client]));
+  const istTime = (at: Date) => new Date(at.getTime() + IST_OFFSET_MS).toISOString().slice(0, 16).replace("T", " ");
+  const users = [...byUser.entries()]
+    .map(([key, user]) => {
+      const info = key ? clientInfo.get(key) : undefined;
+      return {
+        key: key || "unknown",
+        name: key ? info?.name ?? "(deleted client)" : "Unknown",
+        phone: info?.phone ?? "",
+        workspace: info?.workspace.name ?? "",
+        calls: user.calls,
+        failed: user.failed,
+        kinds: {
+          "message-parse": user.kinds["message-parse"] ?? 0,
+          "pdf-analyse": user.kinds["pdf-analyse"] ?? 0,
+          "image-analyse": user.kinds["image-analyse"] ?? 0,
+          "excel-analyse": user.kinds["excel-analyse"] ?? 0,
+          other: Object.entries(user.kinds).filter(([kind]) => !KIND_ORDER.includes(kind)).reduce((sum, [, count]) => sum + count, 0),
+        },
+        replies: user.replies,
+        inputTokens: user.inputTokens,
+        outputTokens: user.outputTokens,
+        usd: r8(user.usd),
+        inr: r8(user.inr),
+        avgUsd: user.calls ? r8(user.usd / user.calls) : 0,
+        avgInr: user.calls ? r8(user.inr / user.calls) : 0,
+        lastUsedAt: user.lastUsedAt.toISOString(),
+        lastUsedIst: istTime(user.lastUsedAt),
+      };
+    })
+    .sort((a, b) => b.inr - a.inr || b.calls - a.calls);
 
   const kindRows = KIND_ORDER.filter((kind) => kind !== "other" || kinds.has("other")).map((kind) => {
     if (kind === "reply") {
@@ -137,6 +199,9 @@ export async function aiUsageSummary(workspaceId: string | null, now = new Date(
   return {
     rate: usdInrRate(),
     scope: workspaceId ? "workspace" : "all",
+    range,
+    rangeLabel: RANGE_LABELS[range],
+    users,
     periods: { today: finish(periods.today), week: finish(periods.week), month: finish(periods.month), all: finish(periods.all) },
     kinds: kindRows,
     perIncomingMessage: { count: inboundCount, avgUsd: inboundCount ? r8(periods.all.usd / inboundCount) : 0, avgInr: inboundCount ? r8(periods.all.inr / inboundCount) : 0 },

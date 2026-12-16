@@ -9,8 +9,19 @@ import { Page, Panel, StatCard } from "./ui-kit";
 type Totals = { calls: number; failed: number; inputTokens: number; outputTokens: number; tokens: number; usd: number; inr: number };
 type KindRow = { kind: string; label: string; count: number; calls: number; avgTokens: number; avgUsd: number; avgInr: number; totalUsd: number; totalInr: number; failed: number; aiWritten: boolean };
 type Group = Totals & { key: string; name?: string; avgUsd: number; avgInr: number };
+type Range = "all" | "today" | "week" | "month" | "30d";
+type UserRow = {
+  key: string; name: string; phone: string; workspace: string; calls: number; failed: number;
+  kinds: { "message-parse": number; "pdf-analyse": number; "image-analyse": number; "excel-analyse": number; other: number };
+  replies: number; inputTokens: number; outputTokens: number; usd: number; inr: number; avgUsd: number; avgInr: number; lastUsedAt: string; lastUsedIst: string;
+};
+type UserSort = "inr" | "calls" | "avgInr" | "inputTokens" | "outputTokens" | "lastUsedAt" | "name";
+const RANGES: [Range, string][] = [["today", "Today"], ["week", "Last 7 days"], ["month", "This month"], ["30d", "Last 30 days"], ["all", "All time"]];
 type Summary = {
   rate: number;
+  range: Range;
+  rangeLabel: string;
+  users: UserRow[];
   scope: "workspace" | "all";
   periods: { today: Totals; week: Totals; month: Totals; all: Totals };
   kinds: KindRow[];
@@ -31,6 +42,72 @@ function Th({ children, right = false }: { children: React.ReactNode; right?: bo
 }
 function Td({ children, right = false }: { children: React.ReactNode; right?: boolean }) {
   return <td className={"num px-3 py-2.5 " + (right ? "text-right" : "")}>{children}</td>;
+}
+
+function UserTable({ rows, showWorkspace, rangeLabel }: { rows: UserRow[]; showWorkspace: boolean; rangeLabel: string }) {
+  const [sort, setSort] = useState<UserSort>("inr");
+  const [desc, setDesc] = useState(true);
+  const sorted = [...rows].sort((a, b) => {
+    const result = sort === "name" ? a.name.localeCompare(b.name) : sort === "lastUsedAt" ? a.lastUsedAt.localeCompare(b.lastUsedAt) : a[sort] - b[sort];
+    return desc ? -result : result;
+  });
+  const pick = (key: UserSort) => {
+    if (key === sort) setDesc(!desc);
+    else { setSort(key); setDesc(key !== "name"); }
+  };
+  const arrow = (key: UserSort) => (sort === key ? (desc ? " ↓" : " ↑") : "");
+  const head = (key: UserSort, label: string, right = true) => (
+    <th className={"px-3 py-3 " + (right ? "text-right" : "")}>
+      <button type="button" className="font-bold hover:text-foreground" onClick={() => pick(key)}>{label}{arrow(key)}</button>
+    </th>
+  );
+  const hasOther = rows.some((row) => row.kinds.other);
+  const columns = 13 + (showWorkspace ? 1 : 0) + (hasOther ? 1 : 0);
+  return (
+    <Panel title="User-wise analysis" subtitle={"Each WhatsApp user (client) whose messages or files caused AI calls · " + rangeLabel + " · click a column heading to sort"}>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[1100px] text-left text-sm">
+          <thead className="bg-surface-low text-xs font-bold text-muted-foreground">
+            <tr>
+              {head("name", "User", false)}
+              {showWorkspace ? <Th>Workspace</Th> : null}
+              <Th right>Messages</Th><Th right>PDF</Th><Th right>Image</Th><Th right>Excel</Th>
+              {hasOther ? <Th right>Other</Th> : null}
+              <Th right>Replies</Th>
+              {head("calls", "AI calls")}
+              {head("inputTokens", "Input tokens")}
+              {head("outputTokens", "Output tokens")}
+              {head("inr", "Total ₹")}
+              <Th right>Total $</Th>
+              {head("avgInr", "Avg ₹ / call")}
+              <Th right>Avg $ / call</Th>
+              {head("lastUsedAt", "Last used (IST)")}
+            </tr>
+          </thead>
+          <tbody>
+            {sorted.length === 0 ? <tr><td colSpan={columns} className="px-5 py-6 text-center text-muted-foreground">No AI calls in this period.</td></tr> : null}
+            {sorted.map((row) => (
+              <tr key={row.key} className="border-t">
+                <td className="px-3 py-2.5"><span className="font-medium">{row.name}</span>{row.phone ? <span className="ml-2 text-xs text-muted-foreground">{row.phone}</span> : null}{row.failed ? <span className="ml-2 text-xs text-destructive">{row.failed} failed</span> : null}</td>
+                {showWorkspace ? <td className="px-3 py-2.5">{row.workspace || "—"}</td> : null}
+                <Td right>{int(row.kinds["message-parse"])}</Td><Td right>{int(row.kinds["pdf-analyse"])}</Td><Td right>{int(row.kinds["image-analyse"])}</Td><Td right>{int(row.kinds["excel-analyse"])}</Td>
+                {hasOther ? <Td right>{int(row.kinds.other)}</Td> : null}
+                <Td right>{int(row.replies)}</Td>
+                <Td right>{int(row.calls)}</Td>
+                <Td right>{int(row.inputTokens)}</Td><Td right>{int(row.outputTokens)}</Td>
+                <Td right>{inr(row.inr)}</Td><Td right>{usd(row.usd)}</Td>
+                <Td right>{inr(row.avgInr)}</Td><Td right>{usd(row.avgUsd)}</Td>
+                <Td right>{row.lastUsedIst}</Td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="border-t px-5 py-3 text-xs text-muted-foreground">
+        Messages, PDF, Image and Excel are the AI calls of that kind for the user. Replies are the bot messages sent to that user; bot replies are fixed text, so they add no AI cost.
+      </p>
+    </Panel>
+  );
 }
 
 function GroupTable({ title, subtitle, rows, nameHeader }: { title: string; subtitle?: string; rows: Group[]; nameHeader: string }) {
@@ -59,17 +136,18 @@ function GroupTable({ title, subtitle, rows, nameHeader }: { title: string; subt
 export function AiUsageScreen() {
   const [data, setData] = useState<Summary | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [range, setRange] = useState<Range>("all");
 
   useEffect(() => {
     let live = true;
     const load = () =>
-      api<Summary>("/api/ai-usage")
+      api<Summary>("/api/ai-usage?range=" + range)
         .then((next) => { if (live) { setData(next); setError(null); } })
         .catch((caught: unknown) => { if (live) setError(caught instanceof Error ? caught.message : "Could not load AI usage."); });
     load();
     const timer = window.setInterval(load, 60_000);
     return () => { live = false; window.clearInterval(timer); };
-  }, []);
+  }, [range]);
 
   if (error && !data) return <Page><p className="text-sm text-destructive">{error}</p></Page>;
   if (!data) return <Page><p className="text-sm text-muted-foreground">Loading AI usage…</p></Page>;
@@ -80,6 +158,15 @@ export function AiUsageScreen() {
 
   return (
     <Page wide>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-xs font-bold text-muted-foreground">Period</span>
+        {RANGES.map(([key, label]) => (
+          <button key={key} type="button" onClick={() => setRange(key)} className={"rounded-lg border px-3 py-1.5 text-xs font-bold " + (range === key ? "border-primary bg-primary text-primary-foreground" : "bg-card hover:border-primary/60")}>
+            {label}
+          </button>
+        ))}
+      </div>
+
       <p className="text-xs text-muted-foreground">
         Cost of every AI model call, from the tokens Anthropic reports for each call. Dollar to rupee rate used: ₹{data.rate} per $1
         {data.scope === "all" ? " · all workspaces" : ""}. Days are India time.
@@ -91,7 +178,7 @@ export function AiUsageScreen() {
         ))}
       </div>
 
-      <Panel title="Cost per type of work" subtitle="Average and total cost of each kind of AI work, all time">
+      <Panel title="Cost per type of work" subtitle={"Average and total cost of each kind of AI work · " + data.rangeLabel}>
         <div className="overflow-x-auto">
           <table className="w-full min-w-[860px] text-left text-sm">
             <thead className="bg-surface-low text-xs font-bold text-muted-foreground">
@@ -150,7 +237,7 @@ export function AiUsageScreen() {
         <GroupTable title="By model" rows={data.models} nameHeader="Model" />
         <GroupTable title="By reader" subtitle="Which part of the app made the call" rows={data.features} nameHeader="Reader" />
       </div>
-      <GroupTable title="By client" rows={data.clients} nameHeader="Client" />
+      <UserTable rows={data.users} showWorkspace={data.scope === "all"} rangeLabel={data.rangeLabel} />
     </Page>
   );
 }
