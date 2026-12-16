@@ -33,7 +33,7 @@ export async function matchLinesWithAi(lines: string[], itemNames: string[], set
   if (!aiEnabled(settings) || !lines.length || !itemNames.length) return result;
   const system = [
     "An Indian shop owner's invoice has item lines. Match each line to the same product in their stock item list, or null.",
-    "Only match when it is clearly the same product (spelling mistakes, short forms, Hindi/English names, pack size words are fine). A different size or variant is a different product.",
+    "Only match when the line names exactly the same product as a stock item. Do not match a different spelling, a short form or a similar name: return null, and the shop owner will be asked.",
     "Stock items: " + itemNames.slice(0, 300).join(" | "),
     "Call match_items once.",
   ].join("\n");
@@ -162,7 +162,7 @@ export async function readStockMessageWithAi(text: string, settings: AiSettings,
     "An Indian shop owner writes to a WhatsApp stock bot in Hinglish, Hindi or English.",
     "Decide if the message asks to add / create a new item (item add karo, item bana do, naya item, stock me daal do...).",
     "Messages about a sale, purchase, payment, expense, or stock coming in / going out of an existing item are intent other.",
-    "Give only the product name. Two bare numbers are sale price then opening stock. Call read_stock_message once.",
+    "Give only the product name, exactly as written (do not correct spelling or capitals). Two bare numbers are sale price then opening stock. Call read_stock_message once.",
     "An item can have a pack: 'Cement 1200kg, 30kg per bag, per bag 250 rupaye' is unit kg, pack_unit bag, pack_size 30, rate_per pack, sale_price 250, opening_stock 1200, opening_unit kg. Messy spacing and punctuation are normal.",
   ].join("\n");
   const input = await callTool(READ_TOOL, system, text, settings, fetchImpl);

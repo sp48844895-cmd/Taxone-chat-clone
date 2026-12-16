@@ -171,7 +171,8 @@ export async function applyVoucherStock(
       unsure.forEach((index, position) => {
         const name = byAi.get(position);
         const row = name ? rows.find((item) => item.name === name) : undefined;
-        if (row) matched.push({ row, qty: lines[index]!.qty, rate: lines[index]!.rate, unit: lines[index]!.unitGiven });
+        // Only the same name counts; a different spelling is left for the customer to decide.
+        if (row && normalizeName(row.name) === normalizeName(lines[index]!.name)) matched.push({ row, qty: lines[index]!.qty, rate: lines[index]!.rate, unit: lines[index]!.unitGiven });
         else unmatched.push(lines[index]!);
       });
     } else if (input.raw && items.length) {

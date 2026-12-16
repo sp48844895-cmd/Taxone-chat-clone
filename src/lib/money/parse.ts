@@ -120,10 +120,6 @@ const PARTY_STOP = new Set([
   "mile", "mila", "mili", "aaye", "diye", "galle", "galla", "gaye", "gaya", "dukaan", "dukan", "shop", "petrol", "diesel", "chai", "tea", "fees", "fee", "goods", "maal", "staff", "wages", "advance", "liye", "lie", "wala", "wali", "wale", "by", "via", "through", "on", "at",
 ]);
 
-function titleCase(value: string): string {
-  return value.toLowerCase().replace(/\b([a-z])/g, (letter) => letter.toUpperCase());
-}
-
 /** "to Ramesh", "Ramesh ko", "from Ayush Enterprises", "Ayush se". Empty when no name is clear. */
 export function moneyParty(text: string): string {
   const named = text.match(/\b(?:to|from|paid to|received from)\s+([A-Za-z][A-Za-z.&'-]*(?:\s+[A-Za-z][A-Za-z.&'-]*){0,3})/i);
@@ -133,7 +129,7 @@ export function moneyParty(text: string): string {
       if (isStopWord(word)) break;
       words.push(word);
     }
-    if (words.length && words.join("").length >= 2) return titleCase(words.join(" ")).slice(0, 80);
+    if (words.length && words.join("").length >= 2) return words.join(" ").slice(0, 80);
   }
   const tokens = text.split(/\s+/).map((word) => word.replace(/[.,;!?]+$/, ""));
   for (let at = 1; at < tokens.length; at += 1) {
@@ -144,7 +140,7 @@ export function moneyParty(text: string): string {
       if (!/^[A-Za-z][A-Za-z.&'-]*$/.test(word) || isStopWord(word)) break;
       kept.unshift(word);
     }
-    if (kept.length && kept.join("").length >= 2) return titleCase(kept.join(" ")).slice(0, 80);
+    if (kept.length && kept.join("").length >= 2) return kept.join(" ").slice(0, 80);
   }
   return "";
 }
@@ -356,7 +352,7 @@ export function readEdits(text: string, now: Date, known: string[] = []): Partia
     const name = category[1].replace(/\b(me|mein|daalo|karo|kar do|hai)\b/gi, "").trim();
     changes.category = matchCategory(name, known) || cleanCategoryName(name);
   }
-  const amountText = value.match(/\b(?:amount|amt|rs|₹|rupees?|paise|paisa)\s*(?:is|hai|:|-|=|to)?\s*([\d,.]+\s*(?:k|lac|lakh|l|hazar|thousand)?)/i);
+  const amountText = value.match(/\b(?:amount|amt|rs|₹|rupees?|paise|paisa)\s*(?:is|hai|:|-|=|to)?\s*([\d,.]+(?:\s*(?:k|lac|lakh|l|hazar|thousand)\b)?)/i);
   const corrected = !amountText && !/\b(party|naam|name|category|cat)\b/i.test(value) ? value.match(/^(?:nahi|nahin|nhi|not)?\s*(?:rs\.?|₹)?\s*([\d,]+(?:\.\d+)?)\s*(?:rs|rupaye|rupees)?\s*(?:hai|tha|thi|the|hoga|karo|kar do)?\s*$/i) : null;
   if (amountText?.[1]) {
     const amount = moneyAmount(amountText[1]);
@@ -370,8 +366,8 @@ export function readEdits(text: string, now: Date, known: string[] = []): Partia
   }
   const partyFix = value.match(/^(?:party|naam|name)?\s*(?:[A-Za-z][A-Za-z .&'-]*?\s+)?(?:nahi|nahin|nhi|not)\s+([A-Za-z][A-Za-z .&'-]{1,60}?)(?:\s+(?:hai|hain|tha|karo|likho))?\s*$/i);
   const party = value.match(/\b(?:party|naam|name|to|from)\s*(?:is|hai|:|-|=)?\s+([A-Za-z][A-Za-z .&'-]{1,60})$/i);
-  if (partyFix?.[1] && /\b(party|naam|name)\b/i.test(value) && !category) changes.party = titleCase(partyFix[1].trim());
-  else if (party?.[1] && !category) changes.party = titleCase(party[1].replace(/\s+(hai|hain)$/i, "").trim());
+  if (partyFix?.[1] && /\b(party|naam|name)\b/i.test(value) && !category) changes.party = partyFix[1].trim();
+  else if (party?.[1] && !category) changes.party = party[1].replace(/\s+(hai|hain)$/i, "").trim();
   const note = value.match(/\b(?:note|notes|remark|remarks|detail)\s*(?:is|hai|:|-|=)?\s*(.+)$/i);
   if (note?.[1]) changes.notes = note[1].trim().slice(0, 200);
   if (!category && !note) {

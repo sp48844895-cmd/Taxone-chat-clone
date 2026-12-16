@@ -45,6 +45,7 @@ export async function refineMoneyDraft(
     "Expense categories: " + categories.EXPENSE.join(", ") + ".",
     "Income categories: " + categories.INCOME.join(", ") + ".",
     "Never invent an amount or party. Call record_money once.",
+    "Do not correct, translate or respell anything. Copy party names exactly as written, even if they look misspelled.",
   ].join("\n");
   let lastError = "";
   for (const model of [settings.model, ...MODELS].filter((item, index, all) => item && all.indexOf(item) === index)) {
@@ -199,6 +200,7 @@ export async function readCasualMessage(text: string, categories: Record<MoneyTy
     "Expense categories: " + categories.EXPENSE.join(", ") + ".",
     "Income categories: " + categories.INCOME.join(", ") + ".",
     "Never invent an amount. Call read_shop_message once.",
+    "Do not correct, translate or respell anything. Copy party and item names exactly as written, even if they look misspelled.",
   ].join("\n");
   const input = await callTool(CASUAL_TOOL, system, text, settings, fetchImpl);
   if (!input) return null;

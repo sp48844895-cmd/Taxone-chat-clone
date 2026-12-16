@@ -240,7 +240,7 @@ async function ask(client: CustomerClient, intakeId: string, draft: EntryDraft, 
     if (found.kind === "existing") {
       next.partyId = found.party.id;
       next.partyStatus = "existing";
-      next.party = found.party.name;
+      // The party name stays as the customer typed it.
       next.gstin = next.gstin || found.party.gstin;
       next.partyFor = partyLookupKey(next);
     } else if (found.kind === "choose") {
@@ -294,7 +294,7 @@ async function ensureParty(client: CustomerClient, draft: EntryDraft): Promise<s
     if (Object.keys(updates).length) {
       await prisma.party.update({ where: { id: found.party.id }, data: updates });
     }
-    return found.party.name;
+    return draft.party || found.party.name;
   }
   await prisma.party.create({
     data: { workspaceId: client.workspaceId, clientId: client.id, name: draft.party, gstin, phone: draft.phone, state: gstin ? gstin.slice(0, 2) : "" },
@@ -398,7 +398,7 @@ async function saveLedger(client: CustomerClient, entry: LedgerEntry, raw: strin
   const known = await prisma.party.findFirst({
     where: { clientId: client.id, name: { equals: entry.party, mode: "insensitive" } },
   });
-  const party = known?.name ?? entry.party;
+  const party = entry.party;
   if (!known) {
     await prisma.party.create({ data: { workspaceId: client.workspaceId, clientId: client.id, name: party } });
   }

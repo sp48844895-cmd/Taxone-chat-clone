@@ -65,7 +65,8 @@ test("the live message: Cement 1200kg,  30kg per bag  per bag 250 rupaye", () =>
 test("free-form phrasings with any order and punctuation", () => {
   const same = (text: string) => {
     const spec = must(readFreeItem(text));
-    assert.deepEqual([spec.name, spec.unit, spec.packUnit, spec.packSize, spec.salePrice, spec.opening, spec.ratePer], ["Cement", "kg", "bag", 30, 250, 1200, "pack"], text);
+    // The item name is kept as typed ("cement" stays "cement").
+    assert.deepEqual([spec.name, spec.unit, spec.packUnit, spec.packSize, spec.salePrice, spec.opening, spec.ratePer], [text.startsWith("cement") ? "cement" : "Cement", "kg", "bag", 30, 250, 1200, "pack"], text);
   };
   same("Cement 1200kg, 30kg per bag, per bag 250 rupaye");
   same("cement 1200 kg 30 kg per bag 250 rs per bag");

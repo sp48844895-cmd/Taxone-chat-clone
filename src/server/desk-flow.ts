@@ -122,7 +122,6 @@ async function beginIntake(
   });
   if (known) {
     draft.partyKnown = true;
-    draft.party = known.name;
     draft.gstin = known.gstin || draft.gstin;
   }
   const conflict = draft.gstin && draft.gstin !== "UNREGISTERED"
