@@ -7,7 +7,7 @@ import type { MoneyType as DbMoneyType, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { aiEnabled, aiSettingsFromEnv, type FetchLike } from "@/lib/desk/nlu-ai";
 import { readMoneyEditWithAi, refineMoneyDraft } from "@/lib/money/ai";
-import { allCategories, cleanCategoryName, DEFAULT_CATEGORIES, matchCategory, MONEY_MODES, OTHER, suggestCategory, type MoneyType } from "@/lib/money/categories";
+import { allCategories, cleanCategoryName, DEFAULT_CATEGORIES, matchCategory, MONEY_MODES, normalizeMode, OTHER, suggestCategory, type MoneyType } from "@/lib/money/categories";
 import { applyEdits, dmy, entryDate, moneyMode, readEdits, readEntry, readMoneyCommand, type MoneyDraft } from "@/lib/money/parse";
 import { draftText, reportText, rowText, savedText, series, summarize, type MoneyRow } from "@/lib/money/report";
 import { indiaDate } from "@/lib/desk/nlu";
@@ -37,7 +37,7 @@ function categoryLists(custom: { type: MoneyType; name: string }[]): Record<Mone
 }
 
 function toRow(entry: { id: string; type: DbMoneyType; amount: Prisma.Decimal | number; category: string; entryDate: string; mode: string; party: string; notes: string }): MoneyRow {
-  return { id: entry.id, type: entry.type as MoneyType, amount: Number(entry.amount), category: entry.category, date: entry.entryDate, mode: entry.mode, party: entry.party, notes: entry.notes };
+  return { id: entry.id, type: entry.type as MoneyType, amount: Number(entry.amount), category: entry.category, date: entry.entryDate, mode: normalizeMode(entry.mode), party: entry.party, notes: entry.notes };
 }
 
 /** Saves a category the customer used that is not built in, so it shows up in their list. */
@@ -100,7 +100,7 @@ export async function handleMoneyIntake(client: Target, intake: { id: string; pa
         amount: draft.amount,
         category: draft.category,
         entryDate: draft.date,
-        mode: draft.mode,
+        mode: normalizeMode(draft.mode),
         party: draft.party,
         notes: draft.notes,
         source: "WHATSAPP",
@@ -218,7 +218,7 @@ export async function handleMoneyText(client: Target, body: string, options: { n
       const next = applyEdits({ type: before.type, amount: before.amount, category: before.category, date: before.date, mode: before.mode as MoneyDraft["mode"], party: before.party, notes: before.notes }, command.changes, custom);
       await prisma.moneyEntry.update({
         where: { id: last.id },
-        data: { type: next.type, amount: next.amount, category: next.category, entryDate: next.date, mode: next.mode, party: next.party, notes: next.notes },
+        data: { type: next.type, amount: next.amount, category: next.category, entryDate: next.date, mode: normalizeMode(next.mode), party: next.party, notes: next.notes },
       });
       await rememberCategory(client, next.type, next.category);
       await botReply(client, "✏️ Pichli entry badal di: " + rowText({ ...before, ...next }));
@@ -427,7 +427,7 @@ function cleanInput(input: MoneyInput) {
     amount: Math.round(input.amount * 100) / 100,
     category,
     entryDate: input.date,
-    mode: MONEY_MODES.includes(input.mode as (typeof MONEY_MODES)[number]) ? input.mode : "Cash",
+    mode: normalizeMode(input.mode),
     party: (input.party ?? "").trim().slice(0, 80),
     notes: (input.notes ?? "").trim().slice(0, 300),
   };
@@ -559,7 +559,7 @@ export async function startMoneyFromCasual(
     amount: Math.round(read.amount * 100) / 100,
     category: suggestion.guessed ? aiCategory || suggestion.name : suggestion.name,
     date: read.date ?? entryDate(body, now),
-    mode: moneyMode(body) || (MONEY_MODES.includes(read.mode as MoneyDraft["mode"]) ? (read.mode as MoneyDraft["mode"]) : "Cash"),
+    mode: moneyMode(body) || (read.mode ? normalizeMode(read.mode) : "Cash"),
     party: (read.party ?? "").slice(0, 80),
     notes: body.slice(0, 200),
   };

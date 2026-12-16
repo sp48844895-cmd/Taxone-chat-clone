@@ -1,9 +1,17 @@
 /** Income and expense categories. The defaults are built in; a customer can add their own. */
 
 export type MoneyType = "INCOME" | "EXPENSE";
-export type MoneyMode = "Cash" | "UPI" | "Bank" | "Card";
+export type MoneyMode = "Cash" | "UPI" | "Bank";
 
-export const MONEY_MODES: MoneyMode[] = ["Cash", "UPI", "Bank", "Card"];
+export const MONEY_MODES: MoneyMode[] = ["Cash", "UPI", "Bank"];
+
+/** Any mode, including old ones such as Card, as one of the three modes. */
+export function normalizeMode(mode: unknown): MoneyMode {
+  const value = typeof mode === "string" ? mode.trim().toLowerCase() : "";
+  if (value === "upi") return "UPI";
+  if (value === "cash" || value === "") return "Cash";
+  return "Bank";
+}
 
 export const OTHER: Record<MoneyType, string> = { INCOME: "Other Income", EXPENSE: "Other Expense" };
 

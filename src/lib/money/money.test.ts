@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { allCategories, matchCategory, suggestCategory } from "./categories";
-import { applyEdits, readEdits, readMoneyCommand, readRange, type MoneyDraft } from "./parse";
+import { allCategories, matchCategory, MONEY_MODES, normalizeMode, suggestCategory } from "./categories";
+import { applyEdits, moneyMode, readEdits, readMoneyCommand, readRange, type MoneyDraft } from "./parse";
 import { reportText, series, summarize, type MoneyRow } from "./report";
 
 // 15 Dec 2026, 12:00 IST
@@ -43,10 +43,27 @@ test("explicit income word and a party", () => {
   assert.deepEqual([draft.type, draft.amount, draft.category, draft.party], ["INCOME", 8000, "Sales", "Ramesh"]);
 });
 
-test("written dates and card payments", () => {
+test("written dates and card payments, which are Bank", () => {
   const draft = entry("10 dec ko bijli bill 1800 card se bhara");
-  assert.deepEqual([draft.type, draft.amount, draft.category, draft.mode, draft.date], ["EXPENSE", 1800, "Electricity & Utilities", "Card", "2026-12-10"]);
+  assert.deepEqual([draft.type, draft.amount, draft.category, draft.mode, draft.date], ["EXPENSE", 1800, "Electricity & Utilities", "Bank", "2026-12-10"]);
   assert.equal(entry("chai 40 on 3-12-2026").date, "2026-12-03");
+});
+
+test("only three payment modes: Cash, UPI and Bank", () => {
+  assert.deepEqual(MONEY_MODES, ["Cash", "UPI", "Bank"]);
+  for (const text of ["phonepe se 200 bheja", "gpay se chai 30", "google pay se 500", "paytm 100", "qr se 250", "bhim upi 90"]) assert.equal(moneyMode(text), "UPI", text);
+  for (const text of ["cheque se 5000 diya", "chq 5000", "neft se 2000", "rtgs 10000", "imps se 700", "account transfer 3000", "net banking se 800", "online transfer 400", "debit card se 300", "credit card 900", "swipe kiya 150", "bank se 1200"]) assert.equal(moneyMode(text), "Bank", text);
+  for (const text of ["cash 500", "nakad 200", "nagad 300"]) assert.equal(moneyMode(text), "Cash", text);
+  assert.equal(moneyMode("petrol 500"), "");
+  assert.equal(entry("cheque se rent 12000 diya").mode, "Bank");
+  assert.equal(entry("neft se 5000 bijli bill bhara").mode, "Bank");
+  assert.equal(entry("phonepe se 200 kharcha").mode, "UPI");
+  assert.deepEqual(readEdits("cheque", now, []), { mode: "Bank" });
+  assert.deepEqual(readEdits("rtgs", now, []), { mode: "Bank" });
+  assert.equal(normalizeMode("Card"), "Bank");
+  assert.equal(normalizeMode("Cheque"), "Bank");
+  assert.equal(normalizeMode("UPI"), "UPI");
+  assert.equal(normalizeMode("Cash"), "Cash");
 });
 
 test("interest and refunds are income without a verb", () => {

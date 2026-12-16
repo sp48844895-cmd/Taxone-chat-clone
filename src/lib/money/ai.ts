@@ -2,7 +2,7 @@ import { aiEnabled, type AiSettings, type FetchLike } from "@/lib/desk/nlu-ai";
 import { indiaDate } from "@/lib/desk/nlu";
 
 
-import { cleanCategoryName, matchCategory, type MoneyMode, type MoneyType } from "./categories";
+import { cleanCategoryName, matchCategory, MONEY_MODES, type MoneyMode, type MoneyType } from "./categories";
 import { isCasualIncome, type MoneyDraft } from "./parse";
 
 const MODELS = ["claude-haiku-4-5", "claude-sonnet-4-6"];
@@ -18,7 +18,7 @@ const TOOL = {
       category: { type: "string", description: "Best category. Prefer one from the list given; a short new name only when none fits." },
       party: { type: ["string", "null"], description: "Person, shop or firm the money went to or came from, if named." },
       date: { type: ["string", "null"], description: "YYYY-MM-DD. aaj = today, kal (past tense) = yesterday." },
-      mode: { type: ["string", "null"], enum: ["Cash", "UPI", "Bank", "Card", null] },
+      mode: { type: ["string", "null"], enum: ["Cash", "UPI", "Bank", null] },
     },
     required: ["type", "category"],
   },
@@ -93,7 +93,7 @@ export function mergeAi(draft: MoneyDraft, input: Record<string, unknown>, categ
   const category = rawCategory ? matchCategory(rawCategory, categories[type]) || cleanCategoryName(rawCategory) : draft.category;
   const party = typeof input.party === "string" && input.party.trim() && input.party !== "null" ? input.party.trim().slice(0, 80) : draft.party;
   const date = typeof input.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(input.date) ? input.date : draft.date;
-  const mode = (["Cash", "UPI", "Bank", "Card"] as MoneyMode[]).includes(input.mode as MoneyMode) ? (input.mode as MoneyMode) : draft.mode;
+  const mode = MONEY_MODES.includes(input.mode as MoneyMode) ? (input.mode as MoneyMode) : draft.mode;
   const amount = draft.amount || (typeof input.amount === "number" && input.amount > 0 ? input.amount : 0);
   return { ...draft, type, category: category || draft.category, party, date, mode, amount };
 }
@@ -109,7 +109,7 @@ const CASUAL_TOOL = {
       category: { type: ["string", "null"] },
       party: { type: ["string", "null"] },
       date: { type: ["string", "null"], description: "YYYY-MM-DD" },
-      mode: { type: ["string", "null"], enum: ["Cash", "UPI", "Bank", "Card", null] },
+      mode: { type: ["string", "null"], enum: ["Cash", "UPI", "Bank", null] },
       item_name: { type: ["string", "null"], description: "For add_item: only the product name." },
       unit: { type: ["string", "null"], description: "For add_item: the unit stock is kept in (kg for '1200kg, 30kg per bag'), never the pack." },
       sale_price: { type: ["number", "null"] },
@@ -135,7 +135,7 @@ const EDIT_TOOL = {
       category: { type: ["string", "null"] },
       party: { type: ["string", "null"] },
       date: { type: ["string", "null"] },
-      mode: { type: ["string", "null"], enum: ["Cash", "UPI", "Bank", "Card", null] },
+      mode: { type: ["string", "null"], enum: ["Cash", "UPI", "Bank", null] },
     },
     required: ["correction"],
   },
@@ -244,7 +244,8 @@ export async function readMoneyEditWithAi(text: string, draft: MoneyDraft, categ
   const party = strOrNull(input.party);
   if (party) changes.party = party;
   if (typeof input.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(input.date)) changes.date = input.date;
-  if (["Cash", "UPI", "Bank", "Card"].includes(String(input.mode))) changes.mode = input.mode as MoneyMode;
+  if (MONEY_MODES.includes(input.mode as MoneyMode)) changes.mode = input.mode as MoneyMode;
+  else if (typeof input.mode === "string" && /card|cheque|bank|neft|rtgs|imps/i.test(input.mode)) changes.mode = "Bank";
   return { correction: input.correction === true && Object.keys(changes).length > 0, changes };
 }
 

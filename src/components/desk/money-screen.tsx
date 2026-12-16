@@ -161,7 +161,7 @@ export function MoneyScreen({ preset }: { preset?: MoneyType }) {
         <Field label="From"><input type="date" className="h-9 rounded-lg border bg-card px-2 text-sm font-normal text-foreground" value={range.from} onChange={(event) => event.target.value && setRange({ ...range, from: event.target.value })} /></Field>
         <Field label="To"><input type="date" className="h-9 rounded-lg border bg-card px-2 text-sm font-normal text-foreground" value={range.to} onChange={(event) => event.target.value && setRange({ ...range, to: event.target.value })} /></Field>
         <Field label="Category"><Select value={category} onChange={setCategory} options={[["", "All categories"], ...categoryOptions.map((name) => [name, name] as [string, string])]} /></Field>
-        <Field label="Mode"><Select value={mode} onChange={setMode} options={[["", "All modes"], ...(data?.modes ?? ["Cash", "UPI", "Bank", "Card"]).map((item) => [item, item] as [string, string])]} /></Field>
+        <Field label="Mode"><Select value={mode} onChange={setMode} options={[["", "All modes"], ...(data?.modes ?? ["Cash", "UPI", "Bank"]).map((item) => [item, item] as [string, string])]} /></Field>
         <Field label="Search"><input className="h-9 w-40 rounded-lg border bg-card px-2 text-sm font-normal text-foreground" placeholder="Party or note" value={q} onChange={(event) => setQ(event.target.value)} /></Field>
         <div className="ml-auto flex flex-wrap gap-2">
           <Button variant="outline" render={<a href={exportBase + "&format=csv"} />}><Download />CSV</Button>
@@ -277,7 +277,7 @@ export function MoneyScreen({ preset }: { preset?: MoneyType }) {
               <Field label="Category">
                 <Select value={form.category} onChange={(value) => setForm({ ...form, category: value })} options={[...[...new Set([...(data?.categories[form.type] ?? []), ...(form.category && form.category !== NEW_CATEGORY ? [form.category] : [])])].map((name) => [name, name] as [string, string]), [NEW_CATEGORY, "+ New category…"]]} />
               </Field>
-              <Field label="Mode"><Select value={form.mode} onChange={(value) => setForm({ ...form, mode: value })} options={(data?.modes ?? ["Cash", "UPI", "Bank", "Card"]).map((item) => [item, item] as [string, string])} /></Field>
+              <Field label="Mode"><Select value={form.mode} onChange={(value) => setForm({ ...form, mode: value })} options={(data?.modes ?? ["Cash", "UPI", "Bank"]).map((item) => [item, item] as [string, string])} /></Field>
             </div>
             {form.category === NEW_CATEGORY ? <Field label="New category name"><input className="h-9 rounded-lg border bg-card px-2 text-sm font-normal text-foreground" value={form.newCategory} onChange={(event) => setForm({ ...form, newCategory: event.target.value })} placeholder="e.g. Gym" /></Field> : null}
             <Field label="Party (optional)"><input className="h-9 rounded-lg border bg-card px-2 text-sm font-normal text-foreground" value={form.party} onChange={(event) => setForm({ ...form, party: event.target.value })} placeholder="Shop, person or firm" /></Field>

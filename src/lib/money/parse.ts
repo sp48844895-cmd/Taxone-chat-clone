@@ -48,8 +48,8 @@ const OUT_VERB = /\b(diya|diye|di|de diya|de di|paid|pay|pays|bhara|bhari|bhare|
 export function moneyMode(text: string): MoneyMode | "" {
   const lower = text.toLowerCase();
   if (/\b(upi|gpay|g pay|google pay|phonepe|phone pe|paytm|bhim|qr|scan)\b/.test(lower)) return "UPI";
-  if (/\b(card|credit card|debit card|swipe|atm card)\b/.test(lower)) return "Card";
-  if (/\b(bank|neft|imps|rtgs|cheque|check|transfer|net banking|netbanking|online)\b/.test(lower)) return "Bank";
+  // Card, cheque, NEFT, RTGS and other account payments are all Bank.
+  if (/\b(bank|neft|rtgs|imps|cheque|cheques|check|chq|account transfer|net banking|netbanking|net-banking|online transfer|online|transfer|card|debit card|credit card|swipe|atm card)\b/.test(lower)) return "Bank";
   if (/\b(cash|nakad|nagad|naqad)\b/.test(lower)) return "Cash";
   return "";
 }
