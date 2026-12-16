@@ -5,6 +5,7 @@ import { fieldError } from "@/lib/validators";
 import { viewerFrom } from "@/server/access";
 import { handle, jsonError, requireAuth } from "@/server/http";
 import { queueUndo } from "@/server/autopost";
+import { queuePullNow } from "@/server/tally-pull";
 import { enqueueTallyJob, importVoucherRows, linkCompany, pushVouchers, tallySnapshot } from "@/server/tally";
 
 const linkSchema = z.object({
@@ -37,7 +38,12 @@ const undoSchema = z.object({
   auditId: z.string().min(1),
 });
 
-const actionSchema = z.discriminatedUnion("action", [linkSchema, enqueueSchema, importSchema, pushSchema, undoSchema]);
+const pullSchema = z.object({
+  action: z.literal("pull"),
+  clientId: z.string().min(1),
+});
+
+const actionSchema = z.discriminatedUnion("action", [linkSchema, enqueueSchema, importSchema, pushSchema, undoSchema, pullSchema]);
 
 export async function GET(request: Request) {
   return handle(async () => {
@@ -74,6 +80,8 @@ export async function POST(request: Request) {
       await pushVouchers(workspaceId, body.clientId, body.voucherIds, viewer);
     } else if (body.action === "undo") {
       await queueUndo(workspaceId, body.auditId, viewer);
+    } else if (body.action === "pull") {
+      await queuePullNow(workspaceId, body.clientId, viewer);
     } else {
       const unreachable: never = body;
       return unreachable;

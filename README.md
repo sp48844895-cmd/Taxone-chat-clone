@@ -140,6 +140,20 @@ What real Tally still needs before you trust a posting:
 - Workbook bytes are still not downloaded from WhatsApp. Paste the rows. Automatic Excel parsing is still the later mapping step.
 - The connector is a Node script with a `.cmd` launcher, not a signed Windows installer.
 
+### Pull from Tally into Taxone
+
+The same connector also reads the books back. Taxone queues a `PULL_BOOKS` job for every linked Tally company every `TALLY_PULL_MINUTES` (default 10, `0` turns it off), and **Sync now** on the Tally screen queues one straight away.
+
+- Read: company details, groups, ledgers with opening and closing balance and party GSTIN / address / state, stock items with closing quantity, rate and value, and vouchers with their ledger and item lines.
+- Only Export requests go to Tally during a pull. Nothing is written.
+- Masters are read in full each time. Vouchers are read month by month on a full pull (Sync now, and once a day), otherwise only vouchers whose Tally ALTERID is above the last one stored.
+- Rows are keyed by Tally GUID, so a second pull updates them. A full pull drops vouchers and masters that were deleted in Tally.
+- Pulled vouchers live in their own table and are never pushed back. A voucher Taxone pushed is marked "sent from Taxone" when it comes back.
+- Before a push, the connector looks the voucher up in Tally by type, number and date, so a retried job does not post a second copy.
+- If Tally is closed the job fails with a clear message on the Tally screen and the next pull tries again.
+
+On WhatsApp a linked client can ask `tally Ramesh ka balance`, `tally outstanding`, `tally kitna lena hai`, `tally cash`, `tally bank` or `tally stock cement`. Only messages with the word "tally" are read this way.
+
 ## Automatic Tally posting
 
 After a bank statement, sales or purchase bill, or party list is extracted, Practiq posts it without a second click. Each client chooses **Post automatically** or **Hold every row for review**. Automatic is the default. A row posts only when its confidence is at least the client's threshold (default 0.80). A clear keyword match or a specific bank rule clears that bar. A mock-AI guess such as `Bill #`, or a narration parked in Suspense, stays on the review grid.

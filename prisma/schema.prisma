@@ -95,6 +95,10 @@ model Workspace {
   tallyJobs     TallyJob[]
   tallyCompanies TallyCompany[]
   tallyLedgers  TallyLedger[]
+  tallySyncs    TallySync[]
+  tallyGroups   TallyGroup[]
+  tallyStock    TallyStockItem[]
+  tallyVouchers TallyVoucher[]
   tallyLinks    TallyLink[]
   vouchers      VoucherDraft[]
   unknownNumbers UnregisteredAttempt[]
@@ -287,6 +291,7 @@ enum TallyJobType {
   FETCH_LEDGERS
   PUSH_VOUCHERS
   UNDO
+  PULL_BOOKS
 }
 
 enum TallyJobStatus {
@@ -495,14 +500,118 @@ model TallyCompany {
 }
 
 model TallyLedger {
-  id          String    @id @default(cuid())
-  workspaceId String
-  companyName String
-  name        String
-  parent      String    @default("")
-  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  id             String    @id @default(cuid())
+  workspaceId    String
+  companyName    String
+  name           String
+  parent         String    @default("")
+  /// Filled by a pull from Tally. Balances use Tally's sign: negative is Dr, positive is Cr.
+  guid           String?
+  alterId        Int       @default(0)
+  primaryGroup   String    @default("")
+  openingBalance Decimal   @default(0) @db.Decimal(18, 2)
+  closingBalance Decimal   @default(0) @db.Decimal(18, 2)
+  gstin          String    @default("")
+  state          String    @default("")
+  address        String    @default("")
+  pincode        String    @default("")
+  phone          String    @default("")
+  email          String    @default("")
+  pullJobId      String?
+  syncedAt       DateTime?
+  workspace      Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
   @@unique([workspaceId, companyName, name])
+  @@unique([workspaceId, companyName, guid])
+}
+
+/// One row per Tally company that is pulled into Taxone.
+model TallySync {
+  id            String    @id @default(cuid())
+  workspaceId   String
+  companyName   String
+  companyInfo   Json      @default("{}")
+  booksFrom     String    @default("")
+  balanceDate   String    @default("")
+  lastAlterId   Int       @default(0)
+  counts        Json      @default("{}")
+  lastPullAt    DateTime?
+  lastFullAt    DateTime?
+  lastAttemptAt DateTime?
+  lastError     String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  workspace     Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, companyName])
+}
+
+model TallyGroup {
+  id           String    @id @default(cuid())
+  workspaceId  String
+  companyName  String
+  guid         String
+  name         String
+  parent       String    @default("")
+  primaryGroup String    @default("")
+  isRevenue    Boolean   @default(false)
+  pullJobId    String?
+  workspace    Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, companyName, guid])
+}
+
+model TallyStockItem {
+  id           String    @id @default(cuid())
+  workspaceId  String
+  companyName  String
+  guid         String
+  name         String
+  parent       String    @default("")
+  unit         String    @default("")
+  hsn          String    @default("")
+  openingQty   Decimal   @default(0) @db.Decimal(18, 3)
+  openingValue Decimal   @default(0) @db.Decimal(18, 2)
+  closingQty   Decimal   @default(0) @db.Decimal(18, 3)
+  closingRate  Decimal   @default(0) @db.Decimal(18, 2)
+  closingValue Decimal   @default(0) @db.Decimal(18, 2)
+  alterId      Int       @default(0)
+  pullJobId    String?
+  syncedAt     DateTime  @default(now())
+  workspace    Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, companyName, guid])
+}
+
+/// A voucher read from Tally. Kept apart from VoucherDraft so it is never pushed back to Tally.
+model TallyVoucher {
+  id               String    @id @default(cuid())
+  workspaceId      String
+  companyName      String
+  guid             String
+  masterId         String    @default("")
+  alterId          Int       @default(0)
+  date             String
+  voucherType      String
+  baseType         String    @default("")
+  number           String    @default("")
+  party            String    @default("")
+  narration        String    @default("")
+  amount           Decimal   @default(0) @db.Decimal(18, 2)
+  cancelled        Boolean   @default(false)
+  optional         Boolean   @default(false)
+  ledgerEntries    Json      @default("[]")
+  inventoryEntries Json      @default("[]")
+  /// TALLY when it was made in Tally, TAXONE when Taxone pushed it there first.
+  origin           String    @default("TALLY")
+  voucherDraftId   String?
+  pullJobId        String?
+  syncedAt         DateTime  @default(now())
+  workspace        Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, companyName, guid])
+  @@index([workspaceId, companyName, date])
+  @@index([workspaceId, companyName, party])
 }
 
 model TallyLink {

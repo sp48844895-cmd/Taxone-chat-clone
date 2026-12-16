@@ -12,7 +12,10 @@ import {
   fetchCompanies,
   fetchLedgers,
   pushVoucher,
+  voucherTypeFor,
 } from "./tally.mjs";
+import { pullBooks } from "./pull.mjs";
+import { findVoucher } from "./tally-read.mjs";
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 
@@ -71,13 +74,34 @@ async function finish(baseUrl, token, jobId, payload) {
   }
 }
 
+async function sendImport(baseUrl, token, jobId, kind, body) {
+  const response = await fetch(`${baseUrl}/api/connector/import`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ jobId, kind, ...body }),
+  });
+  if (!response.ok) {
+    const reply = await response.json().catch(() => ({}));
+    throw new Error(reply.error || `Taxone rejected the ${kind} batch (${response.status}).`);
+  }
+}
+
 function noteCreated(created, result, item) {
   if (result.created > 0) {
     created.push(item);
   }
 }
 
-export async function runJob(tallyUrl, job) {
+export async function runJob(tallyUrl, job, context = {}) {
+  if (job.type === "PULL_BOOKS") {
+    const send = context.send ?? (() => {
+      throw new Error("No Taxone connection for the pull.");
+    });
+    return pullBooks(tallyUrl, job.payload, (kind, body) => send(kind, body), context.log ?? (() => {}));
+  }
   if (job.type === "LIST_COMPANIES") {
     return { companies: await fetchCompanies(tallyUrl) };
   }
@@ -122,6 +146,15 @@ export async function runJob(tallyUrl, job) {
     const vouchers = [];
     for (const voucher of job.payload.vouchers ?? []) {
       try {
+        // Tally does not refuse a second voucher with the same number, so look first: a retried job must not post twice.
+        const typeName = voucherTypeFor(voucher.kind);
+        const existing = typeName && voucher.number && voucher.date
+          ? await findVoucher(tallyUrl, companyName, { date: voucher.date, number: voucher.number, typeName })
+          : null;
+        if (existing) {
+          vouchers.push({ id: voucher.id, ok: true, tallyVoucherId: existing.masterId || null, error: null, duplicate: true });
+          continue;
+        }
         const result = await pushVoucher(tallyUrl, companyName, voucher);
         noteCreated(created, result, {
           kind: "VOUCHER",
@@ -144,33 +177,54 @@ export async function runJob(tallyUrl, job) {
   throw new Error(`Unknown job type ${job.type}.`);
 }
 
+function stamp() {
+  return new Date().toLocaleString("en-IN", { hour12: false });
+}
+
+function log(message) {
+  console.log(`[${stamp()}] ${message}`);
+}
+
+function logError(message) {
+  console.error(`[${stamp()}] ${message}`);
+}
+
 async function loop() {
   await loadEnvFile();
   const baseUrl = required("PRACTIQ_URL");
   const token = required("PRACTIQ_TOKEN");
   const tallyUrl = process.env.TALLY_URL?.trim() || "http://127.0.0.1:9000";
-  console.log(`Practiq connector polling ${baseUrl}`);
-  console.log(`Tally XML endpoint ${tallyUrl}`);
+  log(`Taxone connector polling ${baseUrl}`);
+  log(`Tally XML endpoint ${tallyUrl}`);
+  log("Taxone queues a Tally pull every few minutes; pushes run as soon as they are queued.");
+  let failures = 0;
   for (;;) {
     try {
       const job = await poll(baseUrl, token);
+      failures = 0;
       if (!job) {
         await delay(3000);
         continue;
       }
-      console.log(`Job ${job.id} ${job.type}`);
+      log(`Job ${job.id} ${job.type}${job.payload?.companyName ? ` (${job.payload.companyName})` : ""}`);
       try {
-        const result = await runJob(tallyUrl, job);
+        const result = await runJob(tallyUrl, job, {
+          send: (kind, body) => sendImport(baseUrl, token, job.id, kind, body),
+          log,
+        });
         await finish(baseUrl, token, job.id, { ok: true, result });
-        console.log(`Job ${job.id} finished`);
+        log(`Job ${job.id} finished`);
       } catch (error) {
         const message = error instanceof Error ? error.message : "The Tally job failed.";
-        await finish(baseUrl, token, job.id, { ok: false, error: message });
-        console.error(`Job ${job.id} failed: ${message}`);
+        logError(`Job ${job.id} failed: ${message}`);
+        await finish(baseUrl, token, job.id, { ok: false, error: message.slice(0, 1900) }).catch((reportError) => {
+          logError(reportError instanceof Error ? reportError.message : String(reportError));
+        });
       }
     } catch (error) {
-      console.error(error instanceof Error ? error.message : error);
-      await delay(5000);
+      failures += 1;
+      logError(`Taxone poll failed: ${error instanceof Error ? error.message : error}`);
+      await delay(Math.min(60000, 5000 * failures));
     }
   }
 }

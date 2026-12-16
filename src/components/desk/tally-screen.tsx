@@ -11,6 +11,7 @@ import type { Role } from "@/lib/types";
 import { matchLedger, accountParent, partyParent } from "@/lib/tally/mapping";
 
 import { api } from "./api";
+import { TallyBooks } from "./tally-books";
 
 const SAMPLE = `date,number,party,ledger,amount,type
 2026-10-04,INV-104,Mehta Traders,Sales Accounts,11800,sales
@@ -171,6 +172,7 @@ export function TallyScreen({ role }: { role: Role }) {
                 {snapshot.link ? ` for ${snapshot.link.companyName}` : ""}. Latest job: {snapshot.jobs[0] ? `${snapshot.jobs[0].type} · ${snapshot.jobs[0].status}` : "none"}.
               </p>
             </section>
+            {snapshot.link ? <TallyBooks clientId={active.id} /> : null}
             <section className="rounded-xl border bg-card p-4">
               <h2 className="font-medium">Rows from the workbook</h2>
               <p className="mt-1 text-sm text-muted-foreground">

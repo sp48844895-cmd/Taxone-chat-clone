@@ -27,8 +27,9 @@ test("mock Tally lists companies, creates a missing ledger, and posts a sales vo
       narration: "Practiq test",
     });
     assert.ok(pushed.voucherId);
-    assert.equal(tally.books.vouchers.length, 1);
-    assert.equal(tally.books.vouchers[0]?.party, "Mehta Traders");
+    const posted = () => tally.books.vouchers.filter((voucher) => voucher.number === "INV-104");
+    assert.equal(posted().length, 1);
+    assert.equal(posted()[0]?.party, "Mehta Traders");
 
     const again = await pushVoucher(tally.url, "Sharma & Associates Books", {
       kind: "SALES",
@@ -40,7 +41,7 @@ test("mock Tally lists companies, creates a missing ledger, and posts a sales vo
       narration: "retry",
     });
     assert.equal(again.created, 0);
-    assert.equal(tally.books.vouchers.length, 1);
+    assert.equal(posted().length, 1);
 
     const company = await ensureCompany(tally.url, "BluePeak Books");
     assert.equal(company.created, 1);

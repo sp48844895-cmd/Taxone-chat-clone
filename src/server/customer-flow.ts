@@ -30,6 +30,7 @@ import { aiEnabled, aiSettingsFromEnv, type FetchLike } from "@/lib/desk/nlu-ai"
 import { allCategories } from "@/lib/money/categories";
 import { STOCK_HELP } from "@/lib/stock/report";
 import { handleStockIntake, handleStockText, isStockIntake, startItemFromAi } from "@/server/stock";
+import { handleTallyText } from "@/server/tally-bot";
 
 type CustomerClient = NonNullable<Awaited<ReturnType<typeof loadClient>>>;
 
@@ -123,6 +124,9 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
   }
   if (!draft && isPdfRequest(body)) {
     await handlePdfRequest(client, body);
+    return;
+  }
+  if (!draft && (await handleTallyText(client, body))) {
     return;
   }
   if (!draft && (await handleStockText(client, body))) {

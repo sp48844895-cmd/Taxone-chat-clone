@@ -16,6 +16,7 @@ import { clientScope, type Viewer } from "@/server/access";
 import { describeLedger, markUndone, recordCreated, resolveCompany, voucherTypeName } from "@/server/autopost";
 import { notifyPostedJob } from "@/server/receipt";
 import { ChatError } from "@/server/errors";
+import { failPull, finishPull, scheduleAutoPulls } from "@/server/tally-pull";
 
 function sessionSecret(): string {
   const secret = process.env.SESSION_SECRET?.trim();
@@ -266,6 +267,11 @@ export async function pushVouchers(workspaceId: string, clientId: string, vouche
 }
 
 export async function claimNextJob(workspaceId: string) {
+  try {
+    await scheduleAutoPulls(workspaceId);
+  } catch (error) {
+    console.error("[tally] could not queue the automatic pull", error);
+  }
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const staleBefore = new Date(Date.now() - 10 * 60 * 1000);
     await prisma.tallyJob.updateMany({
@@ -310,6 +316,9 @@ export async function completeJob(
     await prisma.syncLog.create({
       data: { workspaceId, clientId: job.clientId, jobId: job.id, status: "FAILED", message: body.error || "The connector reported a failure." },
     });
+    if (job.type === "PULL_BOOKS") {
+      await failPull(workspaceId, job.payload, body.error || "The connector reported a failure.");
+    }
     if (job.type === "PUSH_VOUCHERS") {
       await prisma.voucherDraft.updateMany({
         where: { clientId: job.clientId ?? "", status: "QUEUED" },
@@ -322,7 +331,11 @@ export async function completeJob(
     }
     return;
   }
-  await applyJobResult(job.type, workspaceId, job.clientId, body.result);
+  if (job.type === "PULL_BOOKS") {
+    await finishPull(workspaceId, job.id, job.payload, body.result);
+  } else {
+    await applyJobResult(job.type, workspaceId, job.clientId, body.result);
+  }
   if (job.type === "UNDO") {
     await markUndone(workspaceId, job.payload);
   }
@@ -369,11 +382,15 @@ async function applyJobResult(type: TallyJobType, workspaceId: string, clientId:
       return;
     }
     const ledgers = readLedgers(result);
+    // Keep balances and party details a pull stored; only names and parents come from this list.
+    const names = ledgers.map((ledger) => ledger.name);
     await prisma.$transaction([
-      prisma.tallyLedger.deleteMany({ where: { workspaceId, companyName } }),
-      prisma.tallyLedger.createMany({
-        data: ledgers.map((ledger) => ({ workspaceId, companyName, name: ledger.name, parent: ledger.parent })),
-      }),
+      prisma.tallyLedger.deleteMany({ where: { workspaceId, companyName, name: { notIn: names } } }),
+      ...ledgers.map((ledger) => prisma.tallyLedger.upsert({
+        where: { workspaceId_companyName_name: { workspaceId, companyName, name: ledger.name } },
+        create: { workspaceId, companyName, name: ledger.name, parent: ledger.parent },
+        update: { parent: ledger.parent },
+      })),
     ]);
     return;
   }

@@ -122,6 +122,10 @@ const VCH_TYPE = {
   CONTRA: "Contra",
 };
 
+export function voucherTypeFor(kind) {
+  return VCH_TYPE[kind] || "";
+}
+
 export function createVoucherXml(companyName, voucher) {
   const typeName = VCH_TYPE[voucher.kind];
   if (!typeName) {
@@ -240,7 +244,7 @@ function envelope(request, type, id, companyName, extra) {
 
 export function tagValues(xml, tag) {
   const values = [];
-  const pattern = new RegExp(`<${tag}>([^<]*)</${tag}>`, "gi");
+  const pattern = new RegExp(`<${tag}(?:\\s[^>]*)?>([^<]*)</${tag}>`, "gi");
   for (const match of xml.matchAll(pattern)) {
     values.push(decodeXml(match[1] ?? ""));
   }
@@ -268,20 +272,25 @@ export function parseImportResult(xml) {
 }
 
 export function parseCompanies(xml) {
-  return unique(blocks(xml, "COMPANY").flatMap((block) => tagValues(block, "NAME")));
+  // Real Tally puts the name in the NAME attribute (<COMPANY NAME="...">) and may add aliases inside.
+  const pattern = /<COMPANY\b([^>]*)>([\s\S]*?)<\/COMPANY>/gi;
+  return unique([...xml.matchAll(pattern)].map((match) => {
+    const fromAttr = /\bNAME="([^"]*)"/i.exec(match[1] ?? "");
+    return fromAttr ? decodeXml(fromAttr[1]) : (tagValues(match[2] ?? "", "NAME")[0] ?? "");
+  }));
 }
 
 export function parseLedgers(xml) {
-  return blocks(xml, "LEDGER").map((block) => ({
-    name: tagValue(block, "NAME"),
-    parent: tagValue(block, "PARENT"),
-  })).filter((ledger) => ledger.name);
+  const pattern = /<LEDGER\b([^>]*)>([\s\S]*?)<\/LEDGER>/gi;
+  return [...xml.matchAll(pattern)].map((match) => {
+    const fromAttr = /\bNAME="([^"]*)"/i.exec(match[1] ?? "");
+    return {
+      name: (fromAttr ? decodeXml(fromAttr[1]) : tagValue(match[2] ?? "", "NAME")).trim(),
+      parent: tagValue(match[2] ?? "", "PARENT").trim(),
+    };
+  }).filter((ledger) => ledger.name);
 }
 
-function blocks(xml, tag) {
-  const pattern = new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)</${tag}>`, "gi");
-  return [...xml.matchAll(pattern)].map((match) => match[1] ?? "");
-}
 
 function unique(values) {
   return [...new Set(values.map((value) => value.trim()).filter(Boolean))];
@@ -289,19 +298,46 @@ function unique(values) {
 
 function decodeXml(value) {
   return value
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => numericChar(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec) => numericChar(Number(dec)))
     .replaceAll("&quot;", '"')
     .replaceAll("&gt;", ">")
     .replaceAll("&lt;", "<")
     .replaceAll("&amp;", "&");
 }
 
-export async function postTally(tallyUrl, xml) {
-  const response = await fetch(tallyUrl, {
-    method: "POST",
-    headers: { "content-type": "text/xml; charset=utf-8" },
-    body: xml,
-  });
-  const text = await response.text();
+function numericChar(code) {
+  return code < 32 && code !== 9 && code !== 10 && code !== 13 ? "" : String.fromCodePoint(code);
+}
+
+export function decodeTallyBody(bytes) {
+  // ERP 9 and some TallyPrime setups answer in UTF-16 with a byte-order mark.
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    return new TextDecoder("utf-16le").decode(bytes.subarray(2));
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    return new TextDecoder("utf-16be").decode(bytes.subarray(2));
+  }
+  if (bytes.length >= 4 && bytes[1] === 0 && bytes[3] === 0) {
+    return new TextDecoder("utf-16le").decode(bytes);
+  }
+  return new TextDecoder("utf-8").decode(bytes);
+}
+
+export async function postTally(tallyUrl, xml, timeoutMs = Number(process.env.TALLY_TIMEOUT_MS || 120000)) {
+  let response;
+  try {
+    response = await fetch(tallyUrl, {
+      method: "POST",
+      headers: { "content-type": "text/xml; charset=utf-8" },
+      body: xml,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (error) {
+    const reason = error instanceof Error ? (error.cause?.code || error.name || error.message) : String(error);
+    throw new Error(`Tally is not reachable at ${tallyUrl} (${reason}). Check that Tally is open and its XML server port is on.`);
+  }
+  const text = decodeTallyBody(new Uint8Array(await response.arrayBuffer()));
   if (!response.ok) {
     throw new Error(`Tally returned HTTP ${response.status}.`);
   }
