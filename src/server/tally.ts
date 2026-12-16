@@ -101,7 +101,7 @@ export async function tallySnapshot(workspaceId: string, clientId: string | null
     return { clients, companies: companies.map((company) => company.name), link: null, ledgers: [], vouchers: [], jobs: [], audit: [] };
   }
   const client = await requireVisibleClient(workspaceId, clientId, viewer);
-  const [link, vouchers, jobs, audit] = await Promise.all([
+  const [link, vouchers, jobs, audit, tokens] = await Promise.all([
     prisma.tallyLink.findUnique({ where: { clientId: client.id } }),
     prisma.voucherDraft.findMany({ where: { clientId: client.id }, orderBy: { createdAt: "asc" } }),
     prisma.tallyJob.findMany({
@@ -114,7 +114,16 @@ export async function tallySnapshot(workspaceId: string, clientId: string | null
       orderBy: { createdAt: "desc" },
       take: 30,
     }),
+    prisma.connectorToken.findMany({ where: { workspaceId, revokedAt: null }, select: { lastSeenAt: true } }),
   ]);
+  const seen = tokens.map((token) => token.lastSeenAt?.getTime() ?? 0);
+  const lastSeen = seen.length ? Math.max(...seen) : 0;
+  const pushJobs = await prisma.tallyJob.findMany({
+    where: { workspaceId, clientId: client.id, type: "PUSH_VOUCHERS" },
+    orderBy: { createdAt: "desc" },
+    take: 200,
+    select: { id: true, status: true, error: true, attempts: true, payload: true, createdAt: true },
+  });
   const ledgers = link
     ? await prisma.tallyLedger.findMany({
         where: { workspaceId, companyName: link.companyName },
@@ -125,8 +134,13 @@ export async function tallySnapshot(workspaceId: string, clientId: string | null
     clients,
     companies: companies.map((company) => company.name),
     link: link ? { companyName: link.companyName } : null,
+    connector: {
+      tokens: tokens.length,
+      lastSeenAt: lastSeen ? new Date(lastSeen).toISOString() : null,
+      online: lastSeen > 0 && Date.now() - lastSeen < 90_000,
+    },
     ledgers: ledgers.map((ledger) => ({ name: ledger.name, parent: ledger.parent })),
-    vouchers: vouchers.map(serializeVoucher),
+    vouchers: vouchers.map((voucher) => ({ ...serializeVoucher(voucher), queue: queueState(voucher, pushJobs) })),
     jobs: jobs.map((job) => ({
       id: job.id,
       type: job.type,
@@ -217,24 +231,129 @@ export async function importVoucherRows(workspaceId: string, clientId: string, c
   }
 }
 
+type PushJobRow = { id: string; status: string; error: string | null; attempts: number; payload: Prisma.JsonValue };
+
+function jobVoucherIdsOf(payload: Prisma.JsonValue): string[] {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload) || !Array.isArray(payload.vouchers)) {
+    return [];
+  }
+  return payload.vouchers.flatMap((item) => (item && typeof item === "object" && !Array.isArray(item) && typeof item.id === "string" ? [item.id] : []));
+}
+
+/** Why a QUEUED voucher is still waiting, from the push jobs that carry it. */
+function queueState(voucher: { id: string; status: string }, jobs: PushJobRow[]) {
+  if (voucher.status !== "QUEUED") {
+    return null;
+  }
+  const mine = jobs.filter((job) => jobVoucherIdsOf(job.payload).includes(voucher.id));
+  if (mine.some((job) => job.status === "CLAIMED")) {
+    return { state: "SENDING", detail: "The connector is sending it to Tally now." };
+  }
+  if (mine.some((job) => job.status === "QUEUED")) {
+    return { state: "WAITING", detail: "Waiting for the Tally connector." };
+  }
+  const failed = mine.find((job) => job.status === "FAILED");
+  if (failed) {
+    return { state: "STOPPED", detail: failed.error || "The push failed." };
+  }
+  return { state: "NO_JOB", detail: "No push is waiting for this voucher. Select it and press Push selected." };
+}
+
+function taxesOf(voucher: { cgst: string; sgst: string; igst: string }) {
+  return [
+    Number(voucher.cgst) > 0 ? { ledger: "CGST", amount: voucher.cgst } : null,
+    Number(voucher.sgst) > 0 ? { ledger: "SGST", amount: voucher.sgst } : null,
+    Number(voucher.igst) > 0 ? { ledger: "IGST", amount: voucher.igst } : null,
+  ].filter((item): item is { ledger: string; amount: string } => item !== null);
+}
+
+function taxLedgerNames(voucher: { cgst: string; sgst: string; igst: string }): string[] {
+  return taxesOf(voucher).map((tax) => tax.ledger);
+}
+
+/**
+ * Queues the selected vouchers for the connector. DRAFT and FAILED rows get a new push job.
+ * QUEUED rows are already waiting: their waiting jobs are updated so missing ledgers are created
+ * first, and a row whose push stopped is queued again. Rows already in Tally are left alone.
+ */
 export async function pushVouchers(workspaceId: string, clientId: string, voucherIds: string[], viewer: Viewer) {
   const client = await requireVisibleClient(workspaceId, clientId, viewer);
   const company = await resolveCompany(workspaceId, client);
   const vouchers = await prisma.voucherDraft.findMany({
-    where: { id: { in: voucherIds }, clientId: client.id, status: { in: ["DRAFT", "FAILED"] } },
+    where: { id: { in: voucherIds }, clientId: client.id, status: { in: ["DRAFT", "FAILED", "QUEUED"] } },
   });
   if (vouchers.length === 0) {
-    throw new ChatError("Choose at least one draft or failed voucher.", 400);
+    throw new ChatError("Choose at least one voucher that is not in Tally yet.", 400);
   }
   const ledgers = await prisma.tallyLedger.findMany({
     where: { workspaceId, companyName: company.companyName },
   });
   const ledgerRefs: LedgerRef[] = ledgers.map((ledger) => ({ name: ledger.name, parent: ledger.parent }));
-  const ledgersToCreate = missingLedgers(vouchers, ledgerRefs);
+  const known = new Set(ledgers.map((ledger) => ledger.name.trim().toLowerCase()));
   const parties = vouchers.map((voucher) => ({
     name: voucher.partyLedger,
     gstin: voucher.partyLedger.toLowerCase() === client.name.toLowerCase() ? (client.gstin ?? "") : "",
   }));
+  const ledgersFor = (rows: typeof vouchers) => {
+    const list = missingLedgers(rows, ledgerRefs).map((ledger) => describeLedger(ledger, parties));
+    for (const row of rows) {
+      for (const name of taxLedgerNames(row)) {
+        if (!known.has(name.toLowerCase()) && !list.some((ledger) => ledger.name.toLowerCase() === name.toLowerCase())) {
+          list.push(describeLedger({ name, parent: "Duties & Taxes" }, parties));
+        }
+      }
+    }
+    return list;
+  };
+  const toPayloadVoucher = (voucher: (typeof vouchers)[number]) => {
+    const taxes = taxesOf(voucher);
+    return {
+      id: voucher.id,
+      kind: voucher.kind,
+      date: tallyDate(voucher.voucherDate),
+      number: voucher.voucherNumber,
+      partyLedger: voucher.partyLedger,
+      accountLedger: voucher.accountLedger,
+      amount: voucher.amount,
+      ...(taxes.length > 0 && voucher.taxable ? { taxable: voucher.taxable, taxes } : {}),
+      narration: voucher.narration,
+      dedupeKey: voucher.dedupeKey,
+    };
+  };
+
+  const queued = vouchers.filter((voucher) => voucher.status === "QUEUED");
+  const fresh = vouchers.filter((voucher) => voucher.status !== "QUEUED");
+  const requeue: typeof vouchers = [...fresh];
+  if (queued.length > 0) {
+    const jobs = await prisma.tallyJob.findMany({
+      where: { workspaceId, clientId: client.id, type: "PUSH_VOUCHERS", status: { in: ["QUEUED", "CLAIMED", "FAILED"] } },
+      orderBy: { createdAt: "asc" },
+    });
+    for (const voucher of queued) {
+      const mine = jobs.filter((job) => jobVoucherIdsOf(job.payload).includes(voucher.id));
+      const waiting = mine.filter((job) => job.status === "QUEUED");
+      if (waiting.length === 0) {
+        if (!mine.some((job) => job.status === "CLAIMED")) {
+          requeue.push(voucher);
+        }
+        continue;
+      }
+      for (const job of waiting) {
+        const payload = job.payload as Prisma.JsonObject;
+        const existing = Array.isArray(payload.ledgersToCreate) ? payload.ledgersToCreate : [];
+        const names = new Set(existing.flatMap((item) => (item && typeof item === "object" && !Array.isArray(item) && typeof item.name === "string" ? [item.name.toLowerCase()] : [])));
+        const add = ledgersFor([voucher]).filter((ledger) => !names.has(ledger.name.toLowerCase()));
+        // Put the waiting push first in line so it runs on the next poll.
+        await prisma.tallyJob.update({
+          where: { id: job.id },
+          data: { payload: { ...payload, ledgersToCreate: [...existing, ...add] } as Prisma.InputJsonValue, createdAt: new Date(0) },
+        });
+      }
+    }
+  }
+  if (requeue.length === 0) {
+    return "";
+  }
   const job = await prisma.tallyJob.create({
     data: {
       workspaceId,
@@ -243,24 +362,14 @@ export async function pushVouchers(workspaceId: string, clientId: string, vouche
       payload: {
         companyName: company.companyName,
         ensureCompany: company.ensureCompany,
-        voucherTypes: [...new Set(vouchers.map((voucher) => voucherTypeName(voucher.kind)))],
-        ledgersToCreate: ledgersToCreate.map((ledger) => describeLedger(ledger, parties)),
-        vouchers: vouchers.map((voucher) => ({
-          id: voucher.id,
-          kind: voucher.kind,
-          date: tallyDate(voucher.voucherDate),
-          number: voucher.voucherNumber,
-          partyLedger: voucher.partyLedger,
-          accountLedger: voucher.accountLedger,
-          amount: voucher.amount,
-          narration: voucher.narration,
-          dedupeKey: voucher.dedupeKey,
-        })),
+        voucherTypes: [...new Set(requeue.map((voucher) => voucherTypeName(voucher.kind)))],
+        ledgersToCreate: ledgersFor(requeue),
+        vouchers: requeue.map(toPayloadVoucher),
       },
     },
   });
   await prisma.voucherDraft.updateMany({
-    where: { id: { in: vouchers.map((voucher) => voucher.id) } },
+    where: { id: { in: requeue.map((voucher) => voucher.id) } },
     data: { status: "QUEUED", error: null },
   });
   return job.id;

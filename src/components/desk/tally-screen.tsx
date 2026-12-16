@@ -33,8 +33,10 @@ type Snapshot = {
     status: string;
     error: string | null;
     tallyVoucherId: string | null;
+    queue?: { state: "SENDING" | "WAITING" | "STOPPED" | "NO_JOB"; detail: string } | null;
   }[];
   jobs: { id: string; type: string; status: string; error: string | null }[];
+  connector?: { tokens: number; lastSeenAt: string | null; online: boolean };
   audit: { id: string; kind: string; name: string; undoneAt: string | null; createdAt: string }[];
 };
 
@@ -188,65 +190,13 @@ export function TallyScreen({ role }: { role: Role }) {
                 Add rows for review
               </Button>
             </section>
-            <section className="overflow-hidden rounded-xl border bg-card">
-              <div className="flex items-center justify-between px-4 py-3">
-                <h2 className="font-medium">Review</h2>
-                <Button
-                  disabled={pending || selected.length === 0}
-                  onClick={() => void post({ action: "push", clientId: active.id, voucherIds: selected }, "Push queued for the connector.")}
-                >
-                  Push selected
-                </Button>
-              </div>
-              <table className="w-full text-left text-sm">
-                <thead className="border-y text-xs tracking-wide text-muted-foreground uppercase">
-                  <tr>
-                    <th className="px-3 py-2" />
-                    <th className="px-3 py-2">Voucher</th>
-                    <th className="px-3 py-2">Ledgers</th>
-                    <th className="px-3 py-2">Status</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {snapshot.vouchers.map((voucher) => {
-                    const party = matchLedger(voucher.partyLedger, snapshot.ledgers, partyParent(voucher.kind));
-                    const account = matchLedger(voucher.accountLedger, snapshot.ledgers, accountParent(voucher.kind));
-                    const selectable = voucher.status === "DRAFT" || voucher.status === "FAILED";
-                    return (
-                      <tr key={voucher.id} className="border-b last:border-0">
-                        <td className="px-3 py-2">
-                          <input
-                            type="checkbox"
-                            aria-label={`Select ${voucher.voucherNumber}`}
-                            disabled={!selectable}
-                            checked={selected.includes(voucher.id)}
-                            onChange={(event) => {
-                              setSelected((current) => event.target.checked
-                                ? [...current, voucher.id]
-                                : current.filter((id) => id !== voucher.id));
-                            }}
-                          />
-                        </td>
-                        <td className="px-3 py-2">
-                          <p className="font-medium">{voucher.voucherNumber}</p>
-                          <p className="text-xs text-muted-foreground">{voucher.kind} · {voucher.voucherDate} · ₹{voucher.amount}</p>
-                        </td>
-                        <td className="px-3 py-2 text-xs">
-                          <p>{party.name} {party.create ? <Badge variant="outline">Create {party.parent}</Badge> : null}</p>
-                          <p className="mt-1">{account.name} {account.create ? <Badge variant="outline">Create {account.parent}</Badge> : null}</p>
-                        </td>
-                        <td className="px-3 py-2">
-                          <Badge variant={voucher.status === "FAILED" ? "destructive" : "secondary"}>{voucher.status}</Badge>
-                          {voucher.tallyVoucherId ? <p className="mt-1 text-xs">Tally {voucher.tallyVoucherId}</p> : null}
-                          {voucher.error ? <p className="mt-1 text-xs text-destructive">{voucher.error}</p> : null}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-              {snapshot.vouchers.length === 0 ? <p className="px-4 py-6 text-sm text-muted-foreground">No voucher rows yet.</p> : null}
-            </section>
+            <ReviewTable
+              snapshot={snapshot}
+              selected={selected}
+              setSelected={setSelected}
+              pending={pending}
+              onPush={() => void post({ action: "push", clientId: active.id, voucherIds: selected }, "Push queued. Missing ledgers are created in Tally first, then the vouchers.")}
+            />
             <section className="rounded-xl border bg-card p-4">
               <h2 className="font-medium">What Tally created</h2>
               <p className="mt-1 text-sm text-muted-foreground">
@@ -280,5 +230,143 @@ export function TallyScreen({ role }: { role: Role }) {
         ) : null}
       </div>
     </div>
+  );
+}
+
+type Snap = Snapshot;
+type VoucherRow = Snapshot["vouchers"][number];
+
+function canSelect(voucher: VoucherRow): boolean {
+  return voucher.status !== "PUSHED";
+}
+
+function seenText(value: string | null | undefined): string {
+  if (!value) return "never";
+  return new Date(value).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: true }) + " IST";
+}
+
+function ReviewTable({
+  snapshot,
+  selected,
+  setSelected,
+  pending,
+  onPush,
+}: {
+  snapshot: Snap;
+  selected: string[];
+  setSelected: (update: (current: string[]) => string[]) => void;
+  pending: boolean;
+  onPush: () => void;
+}) {
+  const selectableIds = snapshot.vouchers.filter(canSelect).map((voucher) => voucher.id);
+  const allSelected = selectableIds.length > 0 && selectableIds.every((id) => selected.includes(id));
+  const connector = snapshot.connector;
+  const waiting = snapshot.vouchers.filter((voucher) => voucher.status === "QUEUED").length;
+  const chosen = snapshot.vouchers.filter((voucher) => selected.includes(voucher.id));
+  const missing = new Set<string>();
+  for (const voucher of chosen.length ? chosen : snapshot.vouchers.filter(canSelect)) {
+    const party = matchLedger(voucher.partyLedger, snapshot.ledgers, partyParent(voucher.kind));
+    const account = matchLedger(voucher.accountLedger, snapshot.ledgers, accountParent(voucher.kind));
+    if (party.create) missing.add(party.name);
+    if (account.create) missing.add(account.name);
+  }
+
+  return (
+    <section className="overflow-hidden rounded-xl border bg-card">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+        <h2 className="font-medium">Review</h2>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={selectableIds.length === 0}
+            onClick={() => setSelected(() => (allSelected ? [] : selectableIds))}
+          >
+            {allSelected ? "Clear selection" : "Select all"}
+          </Button>
+          <Button disabled={pending || selected.length === 0} onClick={onPush}>
+            Push selected{selected.length ? " (" + selected.length + ")" : ""}
+          </Button>
+        </div>
+      </div>
+      <div className="grid gap-1 border-t px-4 py-3 text-sm">
+        {!snapshot.link ? (
+          <p className="text-amber-600 dark:text-amber-400">No Tally company is linked to this client yet. Choose the company above and press Save link. Until then the push uses a company with the client&apos;s name.</p>
+        ) : null}
+        {connector && connector.tokens === 0 ? (
+          <p className="text-amber-600 dark:text-amber-400">No connector token yet. Open Settings → Tally connector, create a token, and start the connector on the Tally PC.</p>
+        ) : connector && !connector.online ? (
+          <p className="text-amber-600 dark:text-amber-400">
+            The Tally connector is not running (last seen {seenText(connector.lastSeenAt)}). Rows you push wait here as QUEUED until it runs on the Tally PC with Tally open.
+          </p>
+        ) : connector ? (
+          <p className="text-muted-foreground">Connector online, last seen {seenText(connector.lastSeenAt)}.</p>
+        ) : null}
+        {waiting > 0 ? (
+          <p className="text-muted-foreground">{waiting} row{waiting === 1 ? " is" : "s are"} already QUEUED: saved from WhatsApp or pushed earlier and waiting for the connector. You can still select them and press Push selected to send them again.</p>
+        ) : null}
+        {missing.size > 0 ? (
+          <p className="text-muted-foreground">{missing.size} ledger{missing.size === 1 ? "" : "s"} marked “Create” {missing.size === 1 ? "is" : "are"} not in Tally yet. Push selected creates them under the group shown, then sends the vouchers.</p>
+        ) : null}
+      </div>
+      <table className="w-full text-left text-sm">
+        <thead className="border-y text-xs tracking-wide text-muted-foreground uppercase">
+          <tr>
+            <th className="px-3 py-2">
+              <input
+                type="checkbox"
+                aria-label="Select all vouchers"
+                disabled={selectableIds.length === 0}
+                checked={allSelected}
+                onChange={() => setSelected(() => (allSelected ? [] : selectableIds))}
+              />
+            </th>
+            <th className="px-3 py-2">Voucher</th>
+            <th className="px-3 py-2">Ledgers</th>
+            <th className="px-3 py-2">Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          {snapshot.vouchers.map((voucher) => {
+            const party = matchLedger(voucher.partyLedger, snapshot.ledgers, partyParent(voucher.kind));
+            const account = matchLedger(voucher.accountLedger, snapshot.ledgers, accountParent(voucher.kind));
+            const selectable = canSelect(voucher);
+            return (
+              <tr key={voucher.id} className="border-b last:border-0">
+                <td className="px-3 py-2">
+                  <input
+                    type="checkbox"
+                    aria-label={`Select ${voucher.voucherNumber}`}
+                    title={selectable ? undefined : "Already in Tally"}
+                    disabled={!selectable}
+                    checked={selected.includes(voucher.id)}
+                    onChange={(event) => {
+                      setSelected((current) => event.target.checked
+                        ? [...current, voucher.id]
+                        : current.filter((id) => id !== voucher.id));
+                    }}
+                  />
+                </td>
+                <td className="px-3 py-2">
+                  <p className="font-medium">{voucher.voucherNumber}</p>
+                  <p className="text-xs text-muted-foreground">{voucher.kind} · {voucher.voucherDate} · ₹{voucher.amount}</p>
+                </td>
+                <td className="px-3 py-2 text-xs">
+                  <p>{party.name} {party.create ? <Badge variant="outline">Create {party.parent}</Badge> : null}</p>
+                  <p className="mt-1">{account.name} {account.create ? <Badge variant="outline">Create {account.parent}</Badge> : null}</p>
+                </td>
+                <td className="px-3 py-2">
+                  <Badge variant={voucher.status === "FAILED" ? "destructive" : "secondary"}>{voucher.status}</Badge>
+                  {voucher.queue ? <p className="mt-1 text-xs text-muted-foreground">{voucher.queue.detail}</p> : null}
+                  {voucher.tallyVoucherId ? <p className="mt-1 text-xs">Tally {voucher.tallyVoucherId}</p> : null}
+                  {voucher.error ? <p className="mt-1 text-xs text-destructive">{voucher.error}</p> : null}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      {snapshot.vouchers.length === 0 ? <p className="px-4 py-6 text-sm text-muted-foreground">No voucher rows yet.</p> : null}
+    </section>
   );
 }
