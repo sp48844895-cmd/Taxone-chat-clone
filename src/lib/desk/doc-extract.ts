@@ -1,3 +1,4 @@
+import { aiFetch, documentKind } from "@/lib/ai-usage/record";
 import * as XLSX from "xlsx";
 
 import { aiEnabled, type AiSettings, type FetchLike } from "@/lib/desk/nlu-ai";
@@ -247,7 +248,7 @@ export async function readDocumentWithAi(
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), Math.max(settings.timeoutMs, 45000));
     try {
-      const response = await fetchImpl((process.env.ANTHROPIC_BASE_URL?.trim() || "https://api.anthropic.com") + "/v1/messages", {
+      const response = await aiFetch(documentKind(input), "document-read", fetchImpl, (process.env.ANTHROPIC_BASE_URL?.trim() || "https://api.anthropic.com") + "/v1/messages", {
         method: "POST",
         headers: { "content-type": "application/json", "x-api-key": settings.apiKey, "anthropic-version": "2023-06-01" },
         body: JSON.stringify({

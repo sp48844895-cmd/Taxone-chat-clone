@@ -1,0 +1,156 @@
+"use client";
+
+import { Coins, FileImage, FileText, MessageSquare, Reply } from "lucide-react";
+import { useEffect, useState } from "react";
+
+import { api } from "./api";
+import { Page, Panel, StatCard } from "./ui-kit";
+
+type Totals = { calls: number; failed: number; inputTokens: number; outputTokens: number; tokens: number; usd: number; inr: number };
+type KindRow = { kind: string; label: string; count: number; calls: number; avgTokens: number; avgUsd: number; avgInr: number; totalUsd: number; totalInr: number; failed: number; aiWritten: boolean };
+type Group = Totals & { key: string; name?: string; avgUsd: number; avgInr: number };
+type Summary = {
+  rate: number;
+  scope: "workspace" | "all";
+  periods: { today: Totals; week: Totals; month: Totals; all: Totals };
+  kinds: KindRow[];
+  perIncomingMessage: { count: number; avgUsd: number; avgInr: number };
+  perBotReply: { count: number; avgUsd: number; avgInr: number };
+  models: Group[];
+  features: Group[];
+  clients: Group[];
+  days: (Totals & { date: string })[];
+};
+
+const usd = (value: number) => "$" + (value === 0 ? "0" : value < 0.01 ? value.toFixed(6) : value.toFixed(4));
+const inr = (value: number) => "₹" + (value === 0 ? "0" : value < 1 ? value.toFixed(4) : value.toFixed(2));
+const int = (value: number) => value.toLocaleString("en-IN");
+
+function Th({ children, right = false }: { children: React.ReactNode; right?: boolean }) {
+  return <th className={"px-3 py-3 " + (right ? "text-right" : "")}>{children}</th>;
+}
+function Td({ children, right = false }: { children: React.ReactNode; right?: boolean }) {
+  return <td className={"num px-3 py-2.5 " + (right ? "text-right" : "")}>{children}</td>;
+}
+
+function GroupTable({ title, subtitle, rows, nameHeader }: { title: string; subtitle?: string; rows: Group[]; nameHeader: string }) {
+  return (
+    <Panel title={title} subtitle={subtitle}>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[640px] text-left text-sm">
+          <thead className="bg-surface-low text-xs font-bold text-muted-foreground">
+            <tr><Th>{nameHeader}</Th><Th right>Calls</Th><Th right>Tokens</Th><Th right>Avg ₹</Th><Th right>Avg $</Th><Th right>Total ₹</Th><Th right>Total $</Th></tr>
+          </thead>
+          <tbody>
+            {rows.length === 0 ? <tr><td colSpan={7} className="px-5 py-6 text-center text-muted-foreground">No AI calls yet.</td></tr> : null}
+            {rows.map((row) => (
+              <tr key={row.key} className="border-t">
+                <td className="px-3 py-2.5">{row.name ?? row.key}{row.failed ? <span className="ml-2 text-xs text-destructive">{row.failed} failed</span> : null}</td>
+                <Td right>{int(row.calls)}</Td><Td right>{int(row.tokens)}</Td><Td right>{inr(row.avgInr)}</Td><Td right>{usd(row.avgUsd)}</Td><Td right>{inr(row.inr)}</Td><Td right>{usd(row.usd)}</Td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Panel>
+  );
+}
+
+export function AiUsageScreen() {
+  const [data, setData] = useState<Summary | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    const load = () =>
+      api<Summary>("/api/ai-usage")
+        .then((next) => { if (live) { setData(next); setError(null); } })
+        .catch((caught: unknown) => { if (live) setError(caught instanceof Error ? caught.message : "Could not load AI usage."); });
+    load();
+    const timer = window.setInterval(load, 60_000);
+    return () => { live = false; window.clearInterval(timer); };
+  }, []);
+
+  if (error && !data) return <Page><p className="text-sm text-destructive">{error}</p></Page>;
+  if (!data) return <Page><p className="text-sm text-muted-foreground">Loading AI usage…</p></Page>;
+
+  const periods: [string, Totals][] = [["Today", data.periods.today], ["Last 7 days", data.periods.week], ["This month", data.periods.month], ["All time", data.periods.all]];
+  const maxDay = Math.max(...data.days.map((day) => day.inr), 0);
+  const kind = (name: string) => data.kinds.find((row) => row.kind === name);
+
+  return (
+    <Page wide>
+      <p className="text-xs text-muted-foreground">
+        Cost of every AI model call, from the tokens Anthropic reports for each call. Dollar to rupee rate used: ₹{data.rate} per $1
+        {data.scope === "all" ? " · all workspaces" : ""}. Days are India time.
+      </p>
+
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {periods.map(([label, total]) => (
+          <StatCard key={label} label={label} value={inr(total.inr)} hint={usd(total.usd) + " · " + int(total.calls) + " calls · " + int(total.tokens) + " tokens" + (total.failed ? " · " + total.failed + " failed" : "")} icon={Coins} />
+        ))}
+      </div>
+
+      <Panel title="Cost per type of work" subtitle="Average and total cost of each kind of AI work, all time">
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[860px] text-left text-sm">
+            <thead className="bg-surface-low text-xs font-bold text-muted-foreground">
+              <tr><Th>Kind</Th><Th right>Count</Th><Th right>Avg tokens</Th><Th right>Avg ₹</Th><Th right>Avg $</Th><Th right>Total ₹</Th><Th right>Total $</Th></tr>
+            </thead>
+            <tbody>
+              {data.kinds.map((row) => (
+                <tr key={row.kind} className="border-t">
+                  <td className="px-3 py-2.5"><span className="font-medium">{row.label}</span> <span className="ml-1 font-mono text-xs text-muted-foreground">{row.kind}</span>{row.failed ? <span className="ml-2 text-xs text-destructive">{row.failed} failed</span> : null}</td>
+                  <Td right>{int(row.count)}</Td>
+                  <Td right>{row.aiWritten ? int(row.avgTokens) : "0"}</Td>
+                  <Td right>{inr(row.avgInr)}</Td>
+                  <Td right>{usd(row.avgUsd)}</Td>
+                  <Td right>{inr(row.totalInr)}</Td>
+                  <Td right>{usd(row.totalUsd)}</Td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="border-t px-5 py-3 text-xs text-muted-foreground">
+          Count is the number of AI calls of that kind (a retry with another model counts as its own call). Bot replies are written by the app from fixed text, so no AI model is called for a reply and the reply cost is ₹0.
+        </p>
+      </Panel>
+
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <StatCard label="Per incoming message" value={inr(kind("message-parse")?.avgInr ?? 0)} hint={usd(kind("message-parse")?.avgUsd ?? 0) + " per message read by AI"} icon={MessageSquare} tone="info" />
+        <StatCard label="Per bot reply" value="₹0" hint="$0 · replies use no AI" icon={Reply} tone="whatsapp" />
+        <StatCard label="Per PDF analysed" value={inr(kind("pdf-analyse")?.avgInr ?? 0)} hint={usd(kind("pdf-analyse")?.avgUsd ?? 0) + " · " + int(kind("pdf-analyse")?.count ?? 0) + " PDFs"} icon={FileText} tone="warning" />
+        <StatCard label="Per image analysed" value={inr(kind("image-analyse")?.avgInr ?? 0)} hint={usd(kind("image-analyse")?.avgUsd ?? 0) + " · " + int(kind("image-analyse")?.count ?? 0) + " images"} icon={FileImage} tone="primary" />
+      </div>
+      <p className="-mt-3 text-xs text-muted-foreground">
+        All AI cost divided by all incoming WhatsApp messages ({int(data.perIncomingMessage.count)}): {inr(data.perIncomingMessage.avgInr)} ({usd(data.perIncomingMessage.avgUsd)}) per incoming message.
+      </p>
+
+      <Panel title="Daily AI cost" subtitle="Last 30 days">
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[640px] text-left text-sm">
+            <thead className="bg-surface-low text-xs font-bold text-muted-foreground">
+              <tr><Th>Date</Th><th className="w-1/3 px-3 py-3"></th><Th right>Calls</Th><Th right>Tokens</Th><Th right>₹</Th><Th right>$</Th></tr>
+            </thead>
+            <tbody>
+              {[...data.days].reverse().map((day) => (
+                <tr key={day.date} className="border-t">
+                  <td className="num px-3 py-2">{day.date}</td>
+                  <td className="px-3 py-2"><div className="h-2 rounded bg-primary/70" style={{ width: (maxDay ? Math.max(day.inr ? 2 : 0, (day.inr / maxDay) * 100) : 0) + "%" }} /></td>
+                  <Td right>{int(day.calls)}</Td><Td right>{int(day.tokens)}</Td><Td right>{inr(day.inr)}</Td><Td right>{usd(day.usd)}</Td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </Panel>
+
+      <div className="grid gap-6 lg:grid-cols-2">
+        <GroupTable title="By model" rows={data.models} nameHeader="Model" />
+        <GroupTable title="By reader" subtitle="Which part of the app made the call" rows={data.features} nameHeader="Reader" />
+      </div>
+      <GroupTable title="By client" rows={data.clients} nameHeader="Client" />
+    </Page>
+  );
+}

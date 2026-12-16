@@ -1,5 +1,8 @@
 import "server-only";
 
+import { aiUsageContext, withAiUsageContext } from "@/lib/ai-usage/record";
+import "@/server/ai-usage-store";
+
 import * as XLSX from "xlsx";
 
 import type { Prisma, StockMoveType, VoucherSource } from "@prisma/client";
@@ -139,6 +142,7 @@ export async function applyVoucherStock(
   input: { items?: DocItem[]; raw?: string; source?: VoucherSource },
   fetchImpl?: FetchLike,
 ): Promise<VoucherStock> {
+  if (!aiUsageContext()) return withAiUsageContext({ workspaceId: client.workspaceId, clientId: client.id }, () => applyVoucherStock(client, voucher, input, fetchImpl));
   const empty = { note: "", unmatched: [] };
   if (voucher.kind !== "SALES" && voucher.kind !== "PURCHASE") return empty;
   try {

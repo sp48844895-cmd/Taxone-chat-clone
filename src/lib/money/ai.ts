@@ -1,3 +1,4 @@
+import { aiFetch } from "@/lib/ai-usage/record";
 import { aiEnabled, type AiSettings, type FetchLike } from "@/lib/desk/nlu-ai";
 import { indiaDate } from "@/lib/desk/nlu";
 
@@ -55,7 +56,7 @@ export async function refineMoneyDraft(
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), settings.timeoutMs);
     try {
-      const response = await fetchImpl("https://api.anthropic.com/v1/messages", {
+      const response = await aiFetch("message-parse", "money-refine", fetchImpl, "https://api.anthropic.com/v1/messages", {
         method: "POST",
         headers: { "content-type": "application/json", "x-api-key": settings.apiKey, "anthropic-version": "2023-06-01" },
         body: JSON.stringify({
@@ -169,7 +170,7 @@ async function callTool(tool: { name: string }, system: string, content: string,
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), settings.timeoutMs);
     try {
-      const response = await fetchImpl("https://api.anthropic.com/v1/messages", {
+      const response = await aiFetch("message-parse", "money-read", fetchImpl, "https://api.anthropic.com/v1/messages", {
         method: "POST",
         headers: { "content-type": "application/json", "x-api-key": settings.apiKey, "anthropic-version": "2023-06-01" },
         body: JSON.stringify({ model, max_tokens: 400, temperature: 0, system, tools: [tool], tool_choice: { type: "tool", name: tool.name }, messages: [{ role: "user", content: content.slice(0, 600) }] }),

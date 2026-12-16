@@ -1,3 +1,4 @@
+import { aiFetch } from "@/lib/ai-usage/record";
 import { extractionSchema, indiaDate, ruleExtract, type EntryDraft, type Extraction, type NluContext } from "./nlu";
 
 /** The model call is plain fetch so tests can hand in a fake. */
@@ -198,7 +199,7 @@ export async function understandMessage(
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), settings.timeoutMs);
     try {
-      const response = await fetchImpl("https://api.anthropic.com/v1/messages", {
+      const response = await aiFetch("message-parse", "understand-message", fetchImpl, "https://api.anthropic.com/v1/messages", {
         method: "POST",
         headers: {
           "content-type": "application/json",

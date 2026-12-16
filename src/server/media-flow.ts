@@ -1,5 +1,8 @@
 import "server-only";
 
+import { aiUsageContext, withAiUsageContext } from "@/lib/ai-usage/record";
+import "@/server/ai-usage-store";
+
 import {
   batchPreview,
   entryProblem,
@@ -60,6 +63,7 @@ export async function handleCustomerMedia(
   file: InboundFile,
   options: { fetchImpl?: FetchLike; now?: Date } = {},
 ): Promise<void> {
+  if (!aiUsageContext()) return withAiUsageContext({ workspaceId, clientId }, () => handleCustomerMedia(workspaceId, clientId, file, options));
   const client = await prisma.client.findFirst({ where: { id: clientId, workspaceId } });
   if (!client) return;
   const now = options.now ?? new Date();

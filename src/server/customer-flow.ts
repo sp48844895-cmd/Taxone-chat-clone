@@ -1,5 +1,8 @@
 import "server-only";
 
+import { aiUsageContext, withAiUsageContext } from "@/lib/ai-usage/record";
+import "@/server/ai-usage-store";
+
 import { prisma } from "@/lib/db";
 import { HELP_TEXT, type LedgerEntry, type PartyDetails } from "@/lib/desk/customer-commands";
 import { emptyDraft, type IntakeDraft } from "@/lib/desk/fields";
@@ -77,6 +80,7 @@ async function recentHistory(client: CustomerClient) {
  * summary and are saved only on "haan".
  */
 export async function handleCustomerText(workspaceId: string, clientId: string, body: string): Promise<void> {
+  if (!aiUsageContext()) return withAiUsageContext({ workspaceId, clientId }, () => handleCustomerText(workspaceId, clientId, body));
   const client = await loadClient(workspaceId, clientId);
   if (!client) {
     return;

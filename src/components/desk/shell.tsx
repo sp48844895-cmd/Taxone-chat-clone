@@ -14,6 +14,7 @@ import {
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  Coins,
   Package,
   ReceiptText,
   ScrollText,
@@ -65,6 +66,7 @@ const ITEMS: Record<string, NavItem> = {
   portal: { href: "/portal", label: "Portal", icon: ReceiptText },
   money: { href: "/income-expense", label: "Income & Expense", icon: Wallet },
   stock: { href: "/stock", label: "Stock", icon: Package },
+  aiUsage: { href: "/ai-usage", label: "AI Usage", icon: Coins },
 };
 
 const TITLES: Record<string, string> = {
@@ -84,6 +86,7 @@ const TITLES: Record<string, string> = {
   "/portal": "My Books",
   "/income-expense": "Income & Expense",
   "/stock": "Stock",
+  "/ai-usage": "AI Usage",
   "/income": "Income",
   "/expenses": "Expenses",
 };
@@ -93,7 +96,7 @@ function navFor(session: SessionView, pending: number): NavGroup[] {
   const pick = (...keys: string[]) => keys.map((key) => ITEMS[key]!);
   if (role === "CLIENT") return [{ items: pick("portal") }];
   if (role === "SUPER_ADMIN") {
-    const main = pick("dashboard", "approvals", "customers", "whatsapp", "settings").map((item) =>
+    const main = pick("dashboard", "approvals", "customers", "whatsapp", "aiUsage", "settings").map((item) =>
       item.href === "/approvals" && pending > 0 ? { ...item, badge: pending } : item,
     );
     return [
@@ -104,11 +107,11 @@ function navFor(session: SessionView, pending: number): NavGroup[] {
   if (session.workspace.customer) {
     return [
       { items: pick("dashboard", "inbox", "books", "money", "stock", "parties", "registers", "statements") },
-      { title: "More", items: role === "ADMIN" ? pick("tally", "settings") : pick("tally") },
+      { title: "More", items: role === "ADMIN" ? pick("tally", "aiUsage", "settings") : pick("tally") },
     ];
   }
   const items = pick("dashboard", "inbox", "clients", "books", "money", "stock", "parties", "tally", "statements", "registers");
-  return [{ items: role === "ADMIN" ? [...items, ...pick("outbox", "settings")] : items }];
+  return [{ items: role === "ADMIN" ? [...items, ...pick("outbox", "aiUsage", "settings")] : items }];
 }
 
 function titleFor(pathname: string): string {

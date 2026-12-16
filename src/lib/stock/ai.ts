@@ -1,3 +1,4 @@
+import { aiFetch } from "@/lib/ai-usage/record";
 import { aiEnabled, type AiSettings, type FetchLike } from "@/lib/desk/nlu-ai";
 
 const MODELS = ["claude-haiku-4-5", "claude-sonnet-4-6"];
@@ -42,7 +43,7 @@ export async function matchLinesWithAi(lines: string[], itemNames: string[], set
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), settings.timeoutMs);
     try {
-      const response = await fetchImpl("https://api.anthropic.com/v1/messages", {
+      const response = await aiFetch("message-parse", "stock-match", fetchImpl, "https://api.anthropic.com/v1/messages", {
         method: "POST",
         headers: { "content-type": "application/json", "x-api-key": settings.apiKey, "anthropic-version": "2023-06-01" },
         body: JSON.stringify({ model, max_tokens: 600, temperature: 0, system, tools: [TOOL], tool_choice: { type: "tool", name: TOOL.name }, messages: [{ role: "user", content }] }),
@@ -120,7 +121,7 @@ async function callTool(tool: object & { name: string }, system: string, content
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), settings.timeoutMs);
     try {
-      const response = await fetchImpl("https://api.anthropic.com/v1/messages", {
+      const response = await aiFetch("message-parse", "stock-read", fetchImpl, "https://api.anthropic.com/v1/messages", {
         method: "POST",
         headers: { "content-type": "application/json", "x-api-key": settings.apiKey, "anthropic-version": "2023-06-01" },
         body: JSON.stringify({ model, max_tokens: 400, temperature: 0, system, tools: [tool], tool_choice: { type: "tool", name: tool.name }, messages: [{ role: "user", content: content.slice(0, 600) }] }),
