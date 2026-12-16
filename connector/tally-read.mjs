@@ -35,7 +35,10 @@ export function voucherTypesXml(companyName) {
 
 export function ledgersFullXml(companyName, fromDate, toDate) {
   return exportEnvelope("TxLedgers", companyName, collection("TxLedgers", "Ledger",
-    "Name, Parent, GUID, AlterID, OpeningBalance, ClosingBalance, PartyGSTIN, LedGSTRegDetails, LedMailingDetails, Address, LedStateName, StateName, PinCode, LedgerPhone, LedgerMobile, Email"),
+    process.env.TALLY_LEDGER_DETAILS === "full"
+      ? "Name, Parent, GUID, AlterID, OpeningBalance, ClosingBalance, PartyGSTIN, LedGSTRegDetails, LedMailingDetails, Address, LedStateName, PinCode, LedgerPhone, LedgerMobile, Email"
+      // Plain fields only by default: GST and mailing sub-lists on every ledger make Tally slow on big companies.
+      : "Name, Parent, GUID, AlterID, OpeningBalance, ClosingBalance, PartyGSTIN, Address, LedStateName, PinCode, LedgerPhone, LedgerMobile, Email"),
   { SVFROMDATE: fromDate, SVTODATE: toDate });
 }
 
