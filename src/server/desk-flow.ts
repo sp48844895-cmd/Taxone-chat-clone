@@ -232,7 +232,7 @@ export async function postIntake(
   intakeId: string,
   draft: IntakeDraft,
   exact?: { taxable: string; tax: string },
-  options: { quiet?: boolean; items?: DocItem[]; raw?: string; stockNotes?: string[] } = {},
+  options: { quiet?: boolean; items?: DocItem[]; raw?: string; stockNotes?: string[]; settle?: { amount: number; mode: string } } = {},
 ): Promise<"saved" | "duplicate"> {
   const kind = draft.kind || "SALES";
   const rate = Number(draft.gstRate || "0");
@@ -327,6 +327,7 @@ export async function postIntake(
     data: { workspaceId: client.workspaceId, clientId: client.id, voucherId: voucher.id, status: "QUEUED", message: "Waiting for the Tally connector." },
   });
   const stock = existing ? { note: "", unmatched: [] } : await applyVoucherStock(client, voucher, { items: options.items, raw: options.raw });
+  const settled = options.settle && options.settle.amount > 0 ? await settleBill(client, voucher, options.settle, options.raw ?? "") : null;
   if (options.quiet) {
     if (stock.note) options.stockNotes?.push(stock.note.trim());
     return "saved";
@@ -334,8 +335,55 @@ export async function postIntake(
   await prisma.intake.update({ where: { id: intakeId }, data: { status: "POSTED", parsed: draft } });
   const ask = stock.unmatched.length ? await offerNewItems(client, voucher, stock.unmatched) : "";
   const label = kind === "PURCHASE" ? "Purchase" : "Sale";
-  await reply(client, `✅ ${label} save ho gaya: ${draft.party}, ₹${Number(draft.amount || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}, ${voucher.voucherNumber}. PDF chahiye to 'pdf bhejo' likhiye.` + stock.note + ask);
+  const rupees = (value: number) => "₹" + value.toLocaleString("en-IN", { maximumFractionDigits: 2 });
+  const settledNote = settled && settled.amount > 0
+    ? "\n" + (kind === "PURCHASE" ? "Paid" : "Received") + " " + rupees(settled.amount) + " (" + settled.number + ", " + settled.mode + ") · Baaki " + rupees(Math.max(0, Number(draft.amount || 0) - settled.total)) + "."
+    : "";
+  await reply(client, `✅ ${label} save ho gaya: ${draft.party}, ₹${Number(draft.amount || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}, ${voucher.voucherNumber}.` + settledNote + " PDF chahiye to 'pdf bhejo' likhiye." + stock.note + ask);
   return "saved";
+}
+
+/**
+ * Money taken at bill time ("2 lakh ka bill, 1 lakh mila"): a receipt for a sale, a payment for a purchase,
+ * tied to the bill so the invoice shows it as received and the party balance drops by it.
+ */
+async function settleBill(
+  client: { id: string; workspaceId: string },
+  bill: { id: string; kind: string; voucherNumber: string; voucherDate: string; partyLedger: string; amount: string },
+  settle: { amount: number; mode: string },
+  raw: string,
+): Promise<{ amount: number; number: string; mode: string; total: number }> {
+  const kind = bill.kind === "PURCHASE" ? "PAYMENT" : "RECEIPT";
+  const earlier = await prisma.voucherDraft.findMany({ where: { clientId: client.id, billId: bill.id }, select: { amount: true } });
+  const already = earlier.reduce((sum, row) => sum + (Number(row.amount) || 0), 0);
+  const room = Math.max(0, Math.round((Number(bill.amount || 0) - already) * 100) / 100);
+  const amount = Math.min(Math.round(settle.amount * 100) / 100, room);
+  const mode = settle.mode === "Bank" ? "Bank" : "Cash";
+  if (amount <= 0) {
+    return { amount: 0, number: "", mode, total: already };
+  }
+  const count = await prisma.voucherDraft.count({ where: { clientId: client.id, kind } });
+  const number = (kind === "PAYMENT" ? "PMT-" : "RCT-") + String(count + 1).padStart(4, "0");
+  const label = kind === "PAYMENT" ? "Payment" : "Receipt";
+  await prisma.voucherDraft.create({
+    data: {
+      workspaceId: client.workspaceId,
+      clientId: client.id,
+      kind,
+      voucherDate: bill.voucherDate,
+      voucherNumber: number,
+      partyLedger: bill.partyLedger,
+      accountLedger: mode,
+      amount: amount.toFixed(2),
+      taxable: amount.toFixed(2),
+      source: "WHATSAPP",
+      status: "DRAFT",
+      billId: bill.id,
+      narration: ("Against " + bill.voucherNumber + " (taken at bill time). " + raw).slice(0, 240),
+      lines: { create: [{ description: label + " against " + bill.voucherNumber + " " + (kind === "PAYMENT" ? "to " : "from ") + bill.partyLedger, amount: amount.toFixed(2) }] },
+    },
+  });
+  return { amount, number, mode, total: already + amount };
 }
 
 async function replySelfService(

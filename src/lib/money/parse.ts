@@ -1,4 +1,5 @@
 import { indiaDate, parseAmount, resolveDate } from "@/lib/desk/nlu";
+import { daySpan } from "@/lib/desk/period";
 
 import { bankTypeOf, fitDetails, readPaymentDetails, referenceOf, withoutReference } from "./details";
 
@@ -263,6 +264,9 @@ export function readRange(text: string, now: Date): MoneyRange {
   const lower = text.toLowerCase();
   const today = indiaDate(now);
   const { year, month } = todayParts(now);
+  // "1-15 dec", "16-31": days of one month.
+  const days = daySpan(text, now);
+  if (days) return days;
   const dates = findDates(text, now);
   if (dates.length >= 2) {
     const [a, b] = [dates[0]!, dates[1]!].sort();
@@ -316,7 +320,7 @@ const OTHER_REPORTS = /\b(sale|sales|bikri|purchase|purchases|kharid|khareed|out
 export function readQuery(text: string, now: Date): MoneyCommand | null {
   const lower = text.toLowerCase().trim();
   if (!QUERY_WORDS.test(lower) || OTHER_REPORTS.test(lower)) return null;
-  const withoutTop = lower.replace(/\btop\s*\d{1,2}\b/g, " ");
+  const withoutTop = lower.replace(/\btop\s*\d{1,2}\b/g, " ").replace(daySpan(text, now) ? /\b\d{1,2}(?:st|nd|rd|th)?\s*(?:-|–|to|se)\s*\d{1,2}(?:st|nd|rd|th)?\b/g : /$^/g, " ");
   const amount = moneyAmount(withoutTop.replace(/\b(last|pichle|pichhle)\s+\d{1,3}\s*(days|din)\b/g, " "));
   if (amount && !findDates(text, now).length) return null;
   const hasIncome = /\b(income|aamdani|amdani|kamai|kamaai)\b/.test(lower);

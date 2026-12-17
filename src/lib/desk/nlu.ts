@@ -46,13 +46,17 @@ export const extractionSchema = z.object({
   report_kind: z.enum(["sales", "purchases", "outstanding", "bank", "gst"]).nullish(),
   /** Income / expense category, e.g. Fuel, Rent, Salary. */
   category: nullableString,
+  /** Sale / purchase bill only: money taken from (sale) or paid to (purchase) the party at bill time, e.g. an advance or part payment. */
+  received_amount: z.number().min(0).max(1e12).nullish(),
+  /** Sale / purchase bill only: the whole bill was paid at bill time. */
+  received_full: z.boolean().nullish(),
 });
 
 export type Extraction = z.infer<typeof extractionSchema>;
 
 /** "in" = money came from the party (sale or receipt), "out" = money went to the party (purchase or payment). */
 export type EntryKind = "sale" | "purchase" | "payment" | "receipt" | "in" | "out" | "";
-export type AskField = "kind" | "party" | "amount" | "gstRate" | "gstIncluded" | "partyChoice" | "";
+export type AskField = "kind" | "party" | "amount" | "gstRate" | "gstIncluded" | "partyChoice" | "received" | "";
 
 export type EntryDraft = {
   v: 2;
@@ -74,6 +78,10 @@ export type EntryDraft = {
   /** Name|GSTIN|phone the party lookup was done for; a change means look again. */
   partyFor: string;
   partyChoices: { id: string; name: string }[];
+  /** Sale / purchase only: advance or part payment taken at bill time (received for a sale, paid for a purchase). */
+  received: number | null;
+  /** Sale / purchase only: the whole bill was paid at bill time. */
+  receivedFull: boolean;
   /** Item lines read from a bill photo / PDF, used to move stock when the invoice is saved. */
   items?: { name: string; qty: number | null; unit: string; rate: number | null; gstRate: number | null; amount: number | null }[];
 };
@@ -85,7 +93,7 @@ export type NluContext = {
 };
 
 export function emptyEntryDraft(raw = ""): EntryDraft {
-  return { v: 2, kind: "", party: "", amount: null, gstRate: null, gstIncluded: null, invoiceNo: "", date: "", mode: "", gstin: "", phone: "", asking: "", raw, partyId: "", partyStatus: "", partyFor: "", partyChoices: [] };
+  return { v: 2, kind: "", party: "", amount: null, gstRate: null, gstIncluded: null, invoiceNo: "", date: "", mode: "", gstin: "", phone: "", asking: "", raw, partyId: "", partyStatus: "", partyFor: "", partyChoices: [], received: null, receivedFull: false };
 }
 
 export function readEntryDraft(value: unknown): EntryDraft | null {
@@ -264,6 +272,7 @@ function parseKind(text: string): EntryKind {
   if (/\bpayment\b/.test(lower) && /\b(diya|diye|di|kiya|bheja|paid|kar diya)\b/.test(lower)) return "payment";
   if (/\b(purchase|purchased|kharid|kharida|kharidi|khareed|khareeda|bought|maal liya|maal mangaya)\b/.test(lower)) return "purchase";
   if (/\b(sale|sales|sold|sell|becha|bechi|bech|bikri|bika)\b/.test(lower)) return "sale";
+  if (/\b(?:bill|invoice)\s+(?:bana|bna|banaya|bnaya|banayi|bnayi|banaa|kata|kaata|kaati|kati)\b/.test(lower)) return "sale";
   if (/\bse\b/.test(lower) && /\b(aaya|aaye|aayi|aya|mila|mile|mili|received|aa gaya|aagaya)\b/.test(lower)) return "in";
   if (/\bko\b/.test(lower) && /\b(diya|diye|di|bheja|bheje|de diya|transfer kiya)\b/.test(lower)) return "out";
   return "";
@@ -319,6 +328,49 @@ function kindIntent(kind: EntryKind): { intent: Intent; kind_certain: boolean } 
   }
 }
 
+const PAID_WORDS = "(?:advance|adv|received|receive|recd|rcvd|mila|mile|mili|mil gaya|mil gaye|aaya|aaye|aayi|aya|jama|de diya|de diye|de di|diya|diye|dia|paid|pay kiya|pay kar diya|cash me|cash mein|nakad)";
+const AMOUNT_TOKEN = "(?:rs\\.?|inr|₹)?\\s*\\d[\\d,]*(?:\\.\\d+)?\\s*(?:cr|crore|lac|lacs|lakh|lakhs|lk|l|k|thousand|hazar|hazaar|hajar)?\\b(?:\\s*(?:rs|rupaye|rupees|rupee|rupya|rupay))?";
+
+export type ReceivedPart = { amount: number | null; full: boolean; start: number; end: number };
+
+/**
+ * The advance / part payment in a bill message: "2 lakh ka bill, party ne 1 lakh de diya", "1 lac advance mila",
+ * "received 50000", "poora payment mil gaya". The span lets the caller read the bill amount from the rest.
+ */
+export function parseReceived(text: string): ReceivedPart | null {
+  const lower = text.toLowerCase();
+  const full = lower.match(/\b(?:poora|pura|poori|puri|full|pure|poore|sara|saara|sab|total)\s+(?:payment|paisa|paise|amount|rakam|bill)\s+(?:mila|mil gaya|mil gaye|aa gaya|aagaya|received|de diya|diya|paid|jama|ho gaya|clear)\b|\b(?:fully|full)\s+paid\b|\bpayment\s+(?:full|poora|pura)\b/);
+  if (full) {
+    return { amount: null, full: true, start: full.index ?? 0, end: (full.index ?? 0) + full[0].length };
+  }
+  const after = new RegExp("(" + AMOUNT_TOKEN + ")\\s*(?:ka|ki|ke)?\\s*(?:payment|paisa|paise|amount|cash|nakad|upi|bank se|online)?\\s*" + PAID_WORDS + "\\b", "gi");
+  const before = new RegExp("\\b(?:advance|adv|received|recd|rcvd|jama|paid)\\s*(?:amount|payment|of|:|-|=)?\\s*(" + AMOUNT_TOKEN + ")", "gi");
+  const hits: ReceivedPart[] = [];
+  for (const match of lower.matchAll(after)) {
+    const amount = parseAmount(match[1] ?? "");
+    if (amount) hits.push({ amount, full: false, start: match.index ?? 0, end: (match.index ?? 0) + match[0].length });
+  }
+  for (const match of lower.matchAll(before)) {
+    const amount = parseAmount(match[1] ?? "");
+    if (amount) hits.push({ amount, full: false, start: match.index ?? 0, end: (match.index ?? 0) + match[0].length });
+  }
+  if (!hits.length) return null;
+  // The last paid phrase is the part payment; "2 lakh ka maal becha" never ends in a paid word.
+  return hits.sort((a, b) => b.start - a.start)[0]!;
+}
+
+function withoutSpan(text: string, part: ReceivedPart): string {
+  return text.slice(0, part.start) + " " + text.slice(part.end);
+}
+
+/** What was taken at bill time for a sale / purchase draft: the whole bill, the part payment, or nothing. */
+export function receivedNow(draft: Pick<EntryDraft, "kind" | "amount" | "gstRate" | "gstIncluded" | "received" | "receivedFull">): number {
+  if (draft.kind !== "sale" && draft.kind !== "purchase") return 0;
+  const total = totals(draft).total;
+  if (draft.receivedFull) return total;
+  return Math.max(0, Math.min(draft.received ?? 0, total));
+}
+
 /** Rule-based understanding, used when the AI extractor is off or fails. */
 export function ruleExtract(text: string, context: NluContext): Extraction {
   const value = text.trim();
@@ -333,9 +385,32 @@ export function ruleExtract(text: string, context: NluContext): Extraction {
   if (partyCommand) {
     return { intent: "add_client", party: partyCommand.name || null, gstin: partyCommand.gstin || null, phone: partyCommand.phone || null, email: partyCommand.email || null };
   }
-  const amount = parseAmount(value);
+  let amount = parseAmount(value);
   if (looksLikeReportRequest(value) && !amount) {
     return { intent: "report", report_kind: reportKind(value) };
+  }
+  // "2 lakh ka bill, 1 lakh mila": the bill amount and type come from the rest of the message.
+  const paid = parseReceived(value);
+  let rest = value;
+  let received: number | null = null;
+  let receivedFull = false;
+  const pendingBill = Boolean(draft && (draft.kind === "sale" || draft.kind === "purchase") && draft.amount);
+  if (paid?.full) {
+    rest = withoutSpan(value, paid);
+    receivedFull = true;
+  } else if (paid?.amount) {
+    const remaining = parseAmount(withoutSpan(value, paid));
+    const billWords = /\b(bill|invoice|sale|becha|bechi|bikri|purchase|kharid|kharida|khareeda|maal)\b/i.test(withoutSpan(value, paid));
+    if (remaining && billWords) {
+      rest = withoutSpan(value, paid);
+      received = paid.amount;
+      amount = remaining;
+    } else if (!remaining && pendingBill && /\b(advance|adv|received|recd|rcvd|jama|mila|mil gaya|de diya|diya|paid)\b/i.test(value) && !/\bamount\b/i.test(value.replace(/\b(?:received|paid)\s+amount\b/i, ""))) {
+      // "1 lakh advance mila tha" for the bill being entered.
+      rest = withoutSpan(value, paid);
+      received = paid.amount;
+      amount = null;
+    }
   }
   const fields: Extraction = {
     intent: "unknown",
@@ -345,11 +420,13 @@ export function ruleExtract(text: string, context: NluContext): Extraction {
     invoice_no: parseInvoice(value) || null,
     date: resolveDate(value, context.now) || null,
     payment_mode: (parseMode(value).toLowerCase() || null) as Extraction["payment_mode"],
-    party: parseParty(value) || null,
+    party: parseParty(rest) || null,
   };
+  if (received !== null) fields.received_amount = received;
+  if (receivedFull) fields.received_full = true;
   const gst = value.toUpperCase().match(/\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b/);
   if (gst) fields.gstin = gst[0];
-  const kind = withGstKind(parseKind(value), fields.gst_rate);
+  const kind = withGstKind(parseKind(rest), fields.gst_rate);
   if (kind) {
     return { ...fields, ...kindIntent(kind) };
   }
@@ -360,6 +437,10 @@ export function ruleExtract(text: string, context: NluContext): Extraction {
     }
     if (draft.asking === "party" && !fields.party && !amount && value.length <= 80 && /[a-z]/i.test(value)) {
       fields.party = cleanParty(value.split(/\s+/)) || value.trim();
+    }
+    if (draft.asking === "received" && fields.received_amount == null && amount) {
+      fields.received_amount = amount;
+      fields.amount = null;
     }
     if (draft.asking === "gstRate" && fields.gst_rate == null) {
       const bare = value.match(/^\s*(\d{1,2}(?:\.\d+)?)\s*$/);
@@ -426,10 +507,22 @@ export function applyExtraction(base: EntryDraft, extraction: Extraction, now: D
   if (extraction.payment_mode) next.mode = extraction.payment_mode === "cash" ? "Cash" : extraction.payment_mode === "bank" ? "Bank" : "Credit";
   if (extraction.gstin) next.gstin = extraction.gstin.toUpperCase();
   if (extraction.phone) next.phone = normalizePhone(extraction.phone) ?? "";
+  if (extraction.received_full) {
+    next.receivedFull = true;
+    next.received = null;
+  } else if (extraction.received_amount !== null && extraction.received_amount !== undefined) {
+    next.received = extraction.received_amount;
+    next.receivedFull = false;
+  }
   next.kind = withGstKind(next.kind, next.gstRate);
   if (!next.date) next.date = indiaDate(now);
   if ((next.kind === "payment" || next.kind === "receipt") && next.gstRate === null) {
     next.gstRate = 0;
+  }
+  if (next.kind === "payment" || next.kind === "receipt") {
+    // A payment or receipt is itself the money; there is no part payment on it.
+    next.received = null;
+    next.receivedFull = false;
   }
   return next;
 }
@@ -452,6 +545,12 @@ export function nextQuestion(draft: EntryDraft): { field: AskField; text: string
   }
   if ((draft.kind === "sale" || draft.kind === "purchase") && draft.gstRate === null) {
     return { field: "gstRate", text: "GST kitna % hai? (0, 5, 12, 18 ya 28)" };
+  }
+  if ((draft.kind === "sale" || draft.kind === "purchase") && !draft.receivedFull && (draft.received ?? 0) > totals(draft).total + 0.5) {
+    return {
+      field: "received",
+      text: (draft.kind === "sale" ? "Received " : "Paid ") + inr(draft.received) + " bill total " + inr(totals(draft).total) + " se zyada hai. Abhi kitna " + (draft.kind === "sale" ? "mila" : "diya") + "? (amount likhiye, ya 0)",
+    };
   }
   return null;
 }
@@ -538,8 +637,14 @@ export function confirmationText(draft: EntryDraft, info: { ownGstin?: string } 
     lines.push("Amount: " + inr(t.total) + (bill ? " (GST 0%)" : ""));
   }
   lines.push("Mode: " + (draft.mode || defaultMode(draft.kind)));
+  const paidNow = receivedNow(draft);
+  if (bill && paidNow > 0) {
+    const sale = draft.kind === "sale";
+    lines.push((sale ? "Received abhi (advance / payment): " : "Paid abhi (advance / payment): ") + inr(paidNow) + (sale ? " (iski receipt bhi save hogi)" : " (iska payment bhi save hoga)"));
+    lines.push("Baaki: " + inr(Math.max(0, totals(draft).total - paidNow)));
+  }
   if (draft.invoiceNo) lines.push("Invoice: " + draft.invoiceNo);
   if (bill) lines.push("GSTIN: " + (draft.gstin || "nahi diya, unregistered maana (GSTIN ho to likh dijiye)"));
-  lines.push("", "Save karne ke liye haan likhiye. Badalna ho to likh dijiye (jaise: receipt hai, purchase hai, date 12-12-2026, cash), ya cancel.");
+  lines.push("", "Save karne ke liye haan likhiye. Badalna ho to likh dijiye (jaise: receipt hai, purchase hai, date 12-12-2026, cash" + (bill ? ", 50000 advance mila" : "") + "), ya cancel.");
   return lines.join("\n");
 }

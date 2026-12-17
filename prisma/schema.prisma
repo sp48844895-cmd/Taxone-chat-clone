@@ -652,6 +652,8 @@ model VoucherDraft {
   status         VoucherStatus @default(DRAFT)
   tallyVoucherId String?
   error          String?
+  /// Receipt / payment taken at bill time: the sale or purchase voucher it was taken against.
+  billId         String?
   lines          VoucherLine[]
   stockMoves     StockMovement[]
   createdAt      DateTime      @default(now())
@@ -661,6 +663,7 @@ model VoucherDraft {
 
   @@unique([workspaceId, dedupeKey])
   @@index([clientId, createdAt])
+  @@index([billId])
 }
 
 model OutboundFile {

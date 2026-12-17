@@ -212,7 +212,8 @@ export function taxInvoicePdf(model: InvoiceModel): Buffer {
   if (inter) rows.push(["IGST @ " + model.rate + "%", model.totals.igst]);
   else if (model.rate > 0) rows.push(["CGST @ " + half + "%", model.totals.cgst], ["SGST @ " + half + "%", model.totals.sgst]);
   rows.push(["Round Off", model.totals.roundOff]);
-  const totalsH = rows.length * 13 + 34;
+  const paidH = model.paid ? 34 : 0;
+  const totalsH = rows.length * 13 + 34 + paidH;
   c.rect(tx, ty - 10, tw, totalsH, C.low, C.outline);
   rows.forEach(([label, value], index) => {
     c.text(tx + 10, ty + 4 + index * 13, label, 8.5, "F1", C.muted);
@@ -222,6 +223,12 @@ export function taxInvoicePdf(model: InvoiceModel): Buffer {
   c.line(tx + 10, gy - 6, R - 10, gy - 6);
   c.text(tx + 10, gy + 8, "Grand Total", 10, "F2", C.text);
   c.text(R - 10, gy + 9, rs(model.totals.grand), 13, "F3", C.primary, "right");
+  if (model.paid) {
+    c.text(tx + 10, gy + 26, model.paid.label + " (advance / payment)", 8.5, "F1", C.muted);
+    c.text(R - 10, gy + 26, rs(model.paid.amount), 8.5, "F4", C.text, "right");
+    c.text(tx + 10, gy + 40, "Balance Due", 9.5, "F2", C.text);
+    c.text(R - 10, gy + 40, rs(model.paid.balance), 10, "F2", C.text, "right");
+  }
   const sigY = ty - 10 + totalsH + 10;
   c.rect(tx, sigY, tw, 56, undefined, C.outline);
   c.text(R - 10, sigY + 16, "For " + model.seller.name, 8.5, "F2", C.text, "right");

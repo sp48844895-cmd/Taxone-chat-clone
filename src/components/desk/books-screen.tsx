@@ -63,6 +63,8 @@ export function BooksScreen() {
   const [kind, setKind] = useState("");
   const [status, setStatus] = useState("");
   const [source, setSource] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
   const [data, setData] = useState<Payload | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -72,13 +74,15 @@ export function BooksScreen() {
     if (kind) query.set("kind", kind);
     if (status) query.set("status", status);
     if (source) query.set("source", source);
+    if (from) query.set("from", from);
+    if (to) query.set("to", to);
     const timer = window.setTimeout(() => {
       api<Payload>("/api/books?" + query.toString())
         .then(setData)
         .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : "Could not load books."));
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [clientId, kind, status, source]);
+  }, [clientId, kind, status, source, from, to]);
 
   useEffect(() => {
     if (!voucherId) {
@@ -144,7 +148,7 @@ export function BooksScreen() {
       </div>
     );
   }
-  const exportQuery = clientId ? "&clientId=" + clientId : "";
+  const exportQuery = [clientId ? "&clientId=" + clientId : "", kind ? "&kind=" + kind : "", status ? "&status=" + status : "", source ? "&source=" + source : "", from ? "&from=" + from : "", to ? "&to=" + to : ""].join("");
   return (
     <Page wide>
       <section className="flex flex-wrap items-end gap-3 rounded-xl border bg-card p-4">
@@ -152,6 +156,7 @@ export function BooksScreen() {
         {(data?.clients.length ?? 0) > 1 ? <Field label="Client"><Select value={clientId} onChange={setClientId} options={[["", "All clients"], ...(data?.clients ?? []).map((client) => [client.id, client.name] as [string, string])]} /></Field> : null}
         <Field label="Status"><Select value={status} onChange={setStatus} options={[["", "All statuses"], ["DRAFT", "Draft"], ["QUEUED", "Queued"], ["PUSHED", "Synced"], ["FAILED", "Failed"]]} /></Field>
         <Field label="Source"><Select value={source} onChange={setSource} options={[["", "All sources"], ["WHATSAPP", "WhatsApp"], ["EXCEL", "Excel"], ["BANK", "Bank"], ["PASTE", "Chat entry"], ["MANUAL", "Manual"]]} /></Field>
+        <DateRange from={from} to={to} onFrom={setFrom} onTo={setTo} />
         <div className="ml-auto flex gap-2">
           <Button variant="outline" render={<a href={"/api/books?format=csv" + exportQuery} />}><Download />CSV</Button>
           <Button render={<a href={"/api/books?format=xlsx" + exportQuery} />}><Download />Export Excel</Button>
@@ -209,6 +214,18 @@ export function BooksScreen() {
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return <label className="grid gap-1 text-xs font-bold text-muted-foreground">{label}{children}</label>;
+}
+
+/** From / To dates; one day is the same date in both, "1-15" is the 1st and the 15th. */
+function DateRange({ from, to, onFrom, onTo }: { from: string; to: string; onFrom: (value: string) => void; onTo: (value: string) => void }) {
+  const input = "h-9 rounded-lg border bg-card px-2 text-sm font-normal text-foreground";
+  return (
+    <>
+      <Field label="From"><input type="date" className={input} value={from} max={to || undefined} onChange={(event) => onFrom(event.target.value)} /></Field>
+      <Field label="To"><input type="date" className={input} value={to} min={from || undefined} onChange={(event) => onTo(event.target.value)} /></Field>
+      {from || to ? <Button variant="ghost" className="self-end" onClick={() => { onFrom(""); onTo(""); }}>Clear dates</Button> : null}
+    </>
+  );
 }
 
 function Select({ value, onChange, options }: { value: string; onChange: (value: string) => void; options: [string, string][] }) {

@@ -56,6 +56,11 @@ const TOOL = {
       email: { type: ["string", "null"] },
       report_kind: { type: ["string", "null"], enum: ["sales", "purchases", "outstanding", "bank", "gst", null] },
       category: { type: ["string", "null"], description: "For income / expense only: a short category such as Fuel, Rent, Salary, Food & Tea, Travel, Interest." },
+      received_amount: {
+        type: ["number", "null"],
+        description: "Sale or purchase bill only: rupees already received from the party (sale) or paid to the party (purchase) at bill time, i.e. advance or part payment. '2 lakh ka bill bana, party ne 1 lakh de diya' -> amount 200000, received_amount 100000. Null when not said.",
+      },
+      received_full: { type: ["boolean", "null"], description: "Sale or purchase bill only: true when they say the whole bill was paid at bill time (poora payment mil gaya, full paid)." },
     },
     required: ["intent"],
   },
@@ -72,6 +77,7 @@ function describeDraft(draft: EntryDraft | null): string {
     "gst_rate=" + (draft.gstRate ?? "?"),
     "amount_includes_gst=" + (draft.gstIncluded ?? "?"),
     "date=" + (draft.date || "?"),
+    "received_amount=" + (draft.receivedFull ? "full" : draft.received ?? "?"),
   ];
   const asking = draft.asking ? " The bot just asked about: " + draft.asking + "." : " The bot showed the summary and asked for haan to save.";
   return parts.join(", ") + "." + asking + " (type in = money came from the party, out = money went to the party)";
@@ -97,6 +103,9 @@ export function systemPrompt(context: NluContext): string {
     "- '1 lac aaya + 18% gst' means amount 100000 with GST on top: amount_includes_gst=false, gst_rate=18.",
     "- When there is a pending entry and the message answers the bot's question or corrects a value (e.g. 'amount to 1 lac bola bhai', 'sale hai', 'milake', 'pehle wala'), use clarify_reply (or the entry type if they name it) and fill only the fields the message gives.",
     "- When the message names or answers the entry type (sale hai, payment tha, purchase), set intent to that type with kind_certain=true instead of clarify_reply.",
+    "- A bill with money taken at the same time ('2 lakh ka bill bana aur party ne 1 lakh de diya', '50k advance mila') stays a sale (or purchase): amount is the bill amount and received_amount is the advance / part payment.",
+    "- A statement with an amount ('Ramesh ka 5000 baki hai', 'Suresh ko 2000 dena hai') is not a report. Use report only when they clearly ask to see a summary, hisab, list, details or statement.",
+    "- When you cannot tell what entry the customer wants, use unknown. Do not guess a report for it.",
     "- Never invent values. Leave fields null when not said.",
     "- Do not correct, translate or respell anything. Copy party names exactly as written, even if they look misspelled. Copy the amount exactly as written.",
     "- Keep the full party name exactly as written, including words like Party, Customer, Supplier, Traders (e.g. 'sale to Test Party' -> party 'Test Party').",
@@ -174,6 +183,18 @@ function reconcile(ai: Extraction, rules: Extraction): Extraction {
     result.party = rules.party;
   } else if (rules.party && result.party) {
     result.party = rules.party;
+  }
+  // "2 lakh ka bill, 1 lakh mila": the rules split the bill amount from the part payment, so they win on both.
+  if (rules.received_amount != null || rules.received_full) {
+    result.received_amount = rules.received_amount ?? null;
+    result.received_full = rules.received_full ?? null;
+    if (entry.includes(rules.intent) && (rules.intent === "sale" || rules.intent === "purchase") && rules.kind_certain === true) {
+      result.intent = rules.intent;
+      result.kind_certain = true;
+    }
+  } else if (result.received_amount != null && result.amount != null && result.received_amount === result.amount && !rules.received_full) {
+    // The model read the bill amount twice; nothing was said about a part payment.
+    result.received_amount = null;
   }
   // The amount written in the message wins over the model's reading.
   if (rules.amount && result.amount && rules.amount !== result.amount) {

@@ -11,10 +11,13 @@ import {
   confirmationText,
   defaultMode,
   emptyEntryDraft,
+  looksLikeReportRequest,
   nextQuestion,
+  parseAmount,
   partyChoiceText,
   partyLookupKey,
   readEntryDraft,
+  receivedNow,
   totals,
   type EntryDraft,
   type Extraction,
@@ -40,14 +43,25 @@ type CustomerClient = NonNullable<Awaited<ReturnType<typeof loadClient>>>;
 const INTAKE_MS = 2 * 60 * 60 * 1000;
 const ENTRY_INTENTS = new Set(["sale", "purchase", "payment", "receipt", "clarify_reply"]);
 
-const UNSURE_TEXT = [
-  "Maaf kijiye, ye samajh nahi aaya, kuch save nahi kiya.",
-  "Aise likh sakte ho:",
-  "• chai 50",
-  "• maal becha 2000",
-  "• item add Cement 250 rs 1200 bag",
-  "Saare tarike: help",
-].join("\n");
+/** Asked back when the bot cannot tell what entry the customer wants: nothing is saved and no report is sent. */
+function unsureText(body: string): string {
+  const said = body.trim().replace(/\s+/g, " ");
+  return [
+    "Maaf kijiye, samajh nahi aaya ki kaunsi entry karni hai, isliye kuch save nahi kiya.",
+    said ? "Aapne likha: \"" + (said.length > 120 ? said.slice(0, 117) + "..." : said) + "\"" : "",
+    "",
+    "Kya karna hai? Isi tarah likh kar bhejiye:",
+    "• Sale (bikri): Ramesh ko 5000 ka maal becha",
+    "• Bill + advance: 2 lakh ka bill Ramesh, 1 lakh mila",
+    "• Purchase (kharid): Suresh se 10000 ka maal kharida",
+    "• Payment mila: Ramesh se 2000 payment mila",
+    "• Payment diya: Suresh ko 3000 payment diya",
+    "• Kharcha: petrol 500 · Income: commission 2000 mila",
+    "• Stock item: item add Cement 250 rs 1200 bag",
+    "• Dekhna ho: 11 dec ki entries · 1-15 dec ka hisab · details of Ramesh",
+    "Saare tarike: help",
+  ].filter((line, index) => index !== 1 || line).join("\n");
+}
 
 async function loadClient(workspaceId: string, clientId: string) {
   return prisma.client.findFirst({ where: { id: clientId, workspaceId } });
@@ -136,6 +150,11 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
   if (!draft && (await handleStockText(client, body))) {
     return;
   }
+  // "Details of XYZ Enterprises", "Ramesh ka hisab", "11 dec ki entries": books questions go before the
+  // income / expense reader, which would otherwise answer "hisab" with an income-expense summary.
+  if (!draft && (await answerBooksQuestion(client, body, { early: true }))) {
+    return;
+  }
   if (!draft && (await handleMoneyText(client, body))) {
     return;
   }
@@ -144,7 +163,15 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
   if (understood.error) {
     console.warn("[nlu] fell back to rules:", understood.error);
   }
-  const extraction = understood.extraction;
+  let extraction = understood.extraction;
+  // "Ramesh ka 5000 baki hai" carries an amount and asks for nothing: it is an entry whose type must be asked,
+  // never an outstanding report.
+  if (extraction.intent === "report" && !looksLikeReportRequest(body) && !/\?|\b(dikhao|dikhaiye|batao|bataiye|bhejo|bhejiye|show|send|list)\b/i.test(body)) {
+    const amount = extraction.amount ?? parseAmount(body);
+    if (amount) {
+      extraction = { ...extraction, intent: "unknown", report_kind: null, amount };
+    }
+  }
   const intent = extraction.intent;
 
   if (intent === "help") {
@@ -230,7 +257,7 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
       return;
     }
   }
-  await botReply(client, UNSURE_TEXT, false);
+  await botReply(client, unsureText(body), false);
 }
 
 function hasEntryFields(extraction: Extraction): boolean {
@@ -337,7 +364,12 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
     kind,
     payment: mode,
   };
-  await postIntake(client, intakeId, legacy, { taxable: t.taxable.toFixed(2), tax: t.gst.toFixed(2) }, { items: draft.items, raw: draft.raw });
+  const paidNow = receivedNow(draft);
+  await postIntake(client, intakeId, legacy, { taxable: t.taxable.toFixed(2), tax: t.gst.toFixed(2) }, {
+    items: draft.items,
+    raw: draft.raw,
+    settle: paidNow > 0 ? { amount: paidNow, mode: draft.mode === "Bank" ? "Bank" : "Cash" } : undefined,
+  });
 }
 
 async function sendReport(client: CustomerClient, body: string, extraction: Extraction) {

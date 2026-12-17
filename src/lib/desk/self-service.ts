@@ -1,3 +1,6 @@
+import { indiaDate } from "./nlu";
+import { readPeriod } from "./period";
+
 export type SelfServiceKind = "sales" | "purchases" | "outstanding" | "bank" | "gst";
 
 export type SelfServiceAsk = {
@@ -27,18 +30,12 @@ export function classifySelfService(text: string, now: Date): SelfServiceAsk | n
 }
 
 function periodRange(text: string, now: Date): { from: string; to: string } {
-  const month = text.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s*(20\d{2})?/i);
-  if (month) {
-    const names = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
-    const index = names.indexOf((month[1] ?? "").slice(0, 3).toLowerCase());
-    const year = Number(month[2] ?? now.getUTCFullYear());
-    return monthBounds(year, index);
+  const asked = readPeriod(text, now);
+  if (asked) {
+    return { from: asked.from, to: asked.to };
   }
-  if (/last month|pichle mahine|pichhla/.test(text)) {
-    const date = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
-    return monthBounds(date.getUTCFullYear(), date.getUTCMonth());
-  }
-  return monthBounds(now.getUTCFullYear(), now.getUTCMonth());
+  const [year, month] = indiaDate(now).split("-").map(Number) as [number, number];
+  return monthBounds(year, month - 1);
 }
 
 function monthBounds(year: number, month: number): { from: string; to: string } {

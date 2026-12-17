@@ -154,7 +154,7 @@ function jobVoucherIds(payload: unknown): string[] {
   return Array.isArray(vouchers) ? vouchers.map((item) => (item as { id?: unknown })?.id).filter((id): id is string => typeof id === "string") : [];
 }
 
-export async function exportBooks(workspaceId: string, viewer: Viewer, format: "csv" | "xlsx", filters: { clientId?: string }) {
+export async function exportBooks(workspaceId: string, viewer: Viewer, format: "csv" | "xlsx", filters: { clientId?: string; from?: string; to?: string; kind?: string; status?: string; source?: string }) {
   const data = await listBooks(workspaceId, viewer, filters);
   const rows = [["Date", "Number", "Client", "Party", "Type", "Source", "Status", "Taxable", "CGST", "SGST", "IGST", "Total"], ...data.vouchers.map((voucher) => [
     voucher.date, voucher.number, voucher.clientName, voucher.party, voucher.kind, voucher.source, voucher.status, voucher.taxable, voucher.cgst, voucher.sgst, voucher.igst, voucher.amount,

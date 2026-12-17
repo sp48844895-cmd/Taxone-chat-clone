@@ -129,6 +129,15 @@ export function InvoiceView({ invoice }: { invoice: InvoiceModel }) {
                 <span className="text-[14px] font-bold">Grand Total</span>
                 <span className="font-display text-[26px] font-bold text-[#247A4B]">{rs(t.grand)}</span>
               </div>
+              {invoice.paid ? (
+                <>
+                  <Row label={invoice.paid.label + " (advance / payment)"} value={rs(invoice.paid.amount)} />
+                  <div className="flex items-baseline justify-between font-bold">
+                    <span className="text-[13px]">Balance Due</span>
+                    <span className="text-[15px]">{rs(invoice.paid.balance)}</span>
+                  </div>
+                </>
+              ) : null}
             </div>
             <div className="space-y-5 rounded-lg border border-[#C0C9BE] p-3.5 text-right">
               <p className="text-[12px] text-[#404941]">For <span className="font-bold text-[#191C19]">{invoice.seller.name}</span></p>

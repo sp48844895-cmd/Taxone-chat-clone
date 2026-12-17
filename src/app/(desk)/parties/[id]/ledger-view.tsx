@@ -17,6 +17,7 @@ type Ledger = {
   client: { id: string; name: string };
   rows: Row[];
   closing: number;
+  opening?: number;
 };
 
 const TABS = [["", "All"], ["SALES", "Sales"], ["PURCHASE", "Purchase"], ["PAYMENT", "Payment"], ["RECEIPT", "Receipt"]] as const;
@@ -26,23 +27,29 @@ export default function LedgerView() {
   const router = useRouter();
   const id = decodeURIComponent(params.id);
   const [kind, setKind] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
   const [data, setData] = useState<Ledger | null>(null);
   const [error, setError] = useState("");
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      api<Ledger>("/api/parties/" + encodeURIComponent(id) + "/ledger" + (kind ? "?kind=" + kind : ""))
+      const query = new URLSearchParams();
+      if (kind) query.set("kind", kind);
+      if (from) query.set("from", from);
+      if (to) query.set("to", to);
+      api<Ledger>("/api/parties/" + encodeURIComponent(id) + "/ledger" + (query.size ? "?" + query.toString() : ""))
         .then(setData)
         .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : "Could not load the party."));
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [id, kind]);
+  }, [id, kind, from, to]);
 
   if (error) return <Page><p className="text-sm text-destructive">{error}</p></Page>;
   if (!data) return <Page><p className="text-sm text-muted-foreground">Loading…</p></Page>;
   const p = data.party;
   const base = "/api/parties/" + encodeURIComponent(id) + "/ledger";
-  const q = kind ? "&kind=" + kind : "";
+  const q = (kind ? "&kind=" + kind : "") + (from ? "&from=" + from : "") + (to ? "&to=" + to : "");
   const balanceTone = data.closing > 0.004 ? "text-primary" : data.closing < -0.004 ? "text-warning" : "";
   return (
     <Page wide>
@@ -68,7 +75,12 @@ export default function LedgerView() {
       </div>
       <section className="overflow-hidden rounded-xl border bg-card">
         <header className="flex flex-wrap items-center justify-between gap-3 border-b px-5 py-3">
-          <h2 className="font-display text-xl font-semibold">Ledger</h2>
+          <div className="flex flex-wrap items-end gap-3">
+            <h2 className="font-display text-xl font-semibold">Ledger</h2>
+            <label className="grid gap-1 text-xs font-bold text-muted-foreground">From<input type="date" className="h-8 rounded-lg border bg-card px-2 text-sm font-normal text-foreground" value={from} max={to || undefined} onChange={(event) => setFrom(event.target.value)} /></label>
+            <label className="grid gap-1 text-xs font-bold text-muted-foreground">To<input type="date" className="h-8 rounded-lg border bg-card px-2 text-sm font-normal text-foreground" value={to} min={from || undefined} onChange={(event) => setTo(event.target.value)} /></label>
+            {from || to ? <Button variant="ghost" size="sm" onClick={() => { setFrom(""); setTo(""); }}>Clear dates</Button> : null}
+          </div>
           <div className="flex rounded-lg border bg-surface-low p-0.5 text-sm">
             {TABS.map(([key, label]) => (
               <button key={key || "all"} type="button" onClick={() => setKind(key)} className={"rounded-md px-3 py-1.5 font-bold " + (kind === key ? "bg-primary text-primary-foreground" : "text-muted-foreground")}>{label}</button>
@@ -90,6 +102,14 @@ export default function LedgerView() {
               </tr>
             </thead>
             <tbody className="divide-y">
+              {from ? (
+                <tr className="bg-surface-low/60">
+                  <td className="num px-5 py-3 whitespace-nowrap">{shortDate(from)}</td>
+                  <td className="px-3 py-3 font-bold" colSpan={5}>Opening balance</td>
+                  <td className="num px-3 py-3 text-right font-mono text-[13px] font-bold">{inr(Math.abs(data.opening ?? 0), 2)} {(data.opening ?? 0) > 0.004 ? "Dr" : (data.opening ?? 0) < -0.004 ? "Cr" : ""}</td>
+                  <td className="px-5 py-3" />
+                </tr>
+              ) : null}
               {data.rows.map((row) => (
                 <tr key={row.id} className="hover:bg-surface-low">
                   <td className="num px-5 py-3 whitespace-nowrap">{shortDate(row.date)}</td>
@@ -102,7 +122,7 @@ export default function LedgerView() {
                   <td className="px-5 py-3"><StatusBadge status={row.status} /></td>
                 </tr>
               ))}
-              {data.rows.length === 0 ? <tr><td colSpan={8} className="px-5 py-10 text-center text-muted-foreground">No entries for this party.</td></tr> : null}
+              {data.rows.length === 0 ? <tr><td colSpan={8} className="px-5 py-10 text-center text-muted-foreground">{from || to ? "No entries for this party in these dates." : "No entries for this party."}</td></tr> : null}
             </tbody>
           </table>
         </div>

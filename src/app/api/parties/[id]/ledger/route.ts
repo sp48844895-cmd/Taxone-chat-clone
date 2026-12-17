@@ -18,8 +18,24 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     const { id } = await context.params;
     const url = new URL(request.url);
     const kind = url.searchParams.get("kind") || "";
-    const ledger = await partyLedger(auth.ctx.workspace.id, viewerFrom(auth.ctx), decodeURIComponent(id));
-    const rows = kind ? ledger.rows.filter((row) => row.kind === kind) : ledger.rows;
+    const day = /^\d{4}-\d{2}-\d{2}$/;
+    const from = day.test(url.searchParams.get("from") ?? "") ? url.searchParams.get("from")! : "";
+    const to = day.test(url.searchParams.get("to") ?? "") ? url.searchParams.get("to")! : "";
+    const full = await partyLedger(auth.ctx.workspace.id, viewerFrom(auth.ctx), decodeURIComponent(id));
+    // Date-wise: the balance carried in from before "from", the rows inside the dates, and the balance on "to".
+    const before = from ? full.rows.filter((row) => row.date < from) : [];
+    const opening = before.length ? before[before.length - 1]!.balance : 0;
+    const upto = to ? full.rows.filter((row) => row.date <= to) : full.rows;
+    const dated = full.rows.filter((row) => (!from || row.date >= from) && (!to || row.date <= to));
+    const sum = (k: string, field: "debit" | "credit") => dated.filter((row) => row.kind === k).reduce((total, row) => total + row[field], 0);
+    const ledger = from || to
+      ? {
+          ...full,
+          closing: upto.length ? upto[upto.length - 1]!.balance : 0,
+          party: { ...full.party, sales: sum("SALES", "debit"), purchases: sum("PURCHASE", "credit"), payments: sum("PAYMENT", "debit"), receipts: sum("RECEIPT", "credit"), entries: dated.length, lastDate: dated.length ? dated[dated.length - 1]!.date : "" },
+        }
+      : full;
+    const rows = kind ? dated.filter((row) => row.kind === kind) : dated;
     const format = url.searchParams.get("format");
     const safe = ledger.party.name.replace(/[^A-Za-z0-9-_]+/g, "_");
     if (format === "xlsx") {
@@ -27,6 +43,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
         [ledger.client.name + " - Party ledger: " + ledger.party.name],
         ["GSTIN", ledger.party.gstin || "Unregistered", "Phone", ledger.party.phone || ""],
         [],
+        ...(from || to ? [["Period", (from || "start") + " to " + (to || "today"), "Opening", "", "", "", opening]] : []),
         ["Date", "Type", "Voucher No.", "Debit", "Credit", "GST", "Balance"],
         ...rows.map((row) => [row.date, KIND[row.kind] ?? row.kind, row.number, row.debit || "", row.credit || "", row.gst || "", row.balance]),
         [],
@@ -44,7 +61,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
         gstin: ledger.client.gstin ?? "",
         title: "Party Ledger",
         subtitle: p.name + (p.gstin ? "  |  GSTIN: " + p.gstin : "  |  Unregistered") + (p.phone ? "  |  " + p.phone : ""),
-        period: rows.length ? rows[0]!.date + " to " + rows[rows.length - 1]!.date : "",
+        period: from || to ? (from || "start") + " to " + (to || "today") + "  |  Opening " + bal(opening) : rows.length ? rows[0]!.date + " to " + rows[rows.length - 1]!.date : "",
         kpis: [
           { label: "Sales", value: inrPdf(p.sales) },
           { label: "Purchases", value: inrPdf(p.purchases) },
@@ -67,6 +84,6 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       });
       return new NextResponse(new Uint8Array(pdf), { headers: { "content-type": "application/pdf", "content-disposition": "inline; filename=" + safe + "-ledger.pdf" } });
     }
-    return NextResponse.json({ ...ledger, rows });
+    return NextResponse.json({ ...ledger, rows, opening, from, to });
   });
 }

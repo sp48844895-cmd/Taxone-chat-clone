@@ -24,6 +24,8 @@ export type InvoiceInput = {
   seller: InvoiceParty;
   buyer: InvoiceParty | null;
   bank?: { bankName: string; bankAccount: string; bankIfsc: string; upiId: string } | null;
+  /** Receipts (sale) or payments (purchase) taken against this bill at bill time. */
+  received?: number;
 };
 
 export type InvoiceItem = { index: number; description: string; hsn: string; quantity: string; rate: string; taxable: number; cgst: number; sgst: number; igst: number; amount: number };
@@ -40,6 +42,8 @@ export type InvoiceModel = {
   rate: number;
   items: InvoiceItem[];
   totals: { taxable: number; cgst: number; sgst: number; igst: number; roundOff: number; grand: number };
+  /** Advance / part payment taken against the bill, and what is still due. Null when nothing was taken. */
+  paid: { label: string; amount: number; balance: number } | null;
   amountInWords: string;
   statusLabel: string;
   generatedFromWhatsapp: boolean;
@@ -163,6 +167,7 @@ export function buildInvoice(input: InvoiceInput): InvoiceModel {
     rate,
     items,
     totals: { taxable, cgst, sgst, igst, roundOff: round2(grand - exact), grand },
+    paid: paidOf(voucher.kind, input.received ?? 0, grand),
     amountInWords: amountInWords(grand),
     statusLabel: STATUS[voucher.status] ?? voucher.status,
     generatedFromWhatsapp: voucher.source === "WHATSAPP" || voucher.source === "PASTE",
@@ -172,6 +177,12 @@ export function buildInvoice(input: InvoiceInput): InvoiceModel {
     upiQr: null,
     upiLink: "",
   };
+}
+
+export function paidOf(kind: string, received: number, grand: number): InvoiceModel["paid"] {
+  const amount = round2(Math.min(Math.max(received, 0), grand));
+  if (amount <= 0 || (kind !== "SALES" && kind !== "PURCHASE")) return null;
+  return { label: kind === "PURCHASE" ? "Paid" : "Received", amount, balance: round2(grand - amount) };
 }
 
 export function bankOf(bank: InvoiceInput["bank"]): InvoiceModel["bank"] {
