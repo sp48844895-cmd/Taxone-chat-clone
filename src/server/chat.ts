@@ -21,7 +21,7 @@ import { SERVICE_WINDOW_MS } from "@/lib/whatsapp/window";
 import type { ClientView, MessageView, Role, TemplateView } from "@/lib/types";
 import { clientScope, type Viewer } from "@/server/access";
 import { ChatError, isUniqueViolation } from "@/server/errors";
-import { findForeignIdentifiers } from "@/lib/tally/mapping";
+import { findForeignIdentifiers } from "@/lib/books/helpers";
 import { handleClientText } from "@/server/desk-flow";
 import { handleCustomerText } from "@/server/customer-flow";
 import { botReply, rememberLanguage } from "@/server/bot-reply";
@@ -142,8 +142,6 @@ export async function listClients(workspaceId: string, viewer: Viewer): Promise<
       gstin: client.gstin,
       notes: client.notes,
       unreadCount: client.unreadCount,
-      tallyMode: client.tallyMode,
-      tallyConfidence: client.tallyConfidence,
       summaryLanguage: client.summaryLanguage,
       lastMessageAt: client.lastMessageAt?.toISOString() ?? null,
       assignees: client.assignments.map((assignment) => ({
@@ -256,8 +254,6 @@ export async function updateClient(
     phone?: string;
     gstin?: string;
     notes?: string;
-    tallyMode?: "AUTO" | "REVIEW";
-    tallyConfidence?: number;
     summaryLanguage?: "HINGLISH" | "HINDI" | "ENGLISH";
   },
   viewer: Viewer,
@@ -278,12 +274,6 @@ export async function updateClient(
   }
   if (input.notes !== undefined) {
     data.notes = input.notes.trim();
-  }
-  if (input.tallyMode !== undefined) {
-    data.tallyMode = input.tallyMode;
-  }
-  if (input.tallyConfidence !== undefined) {
-    data.tallyConfidence = input.tallyConfidence;
   }
   if (input.summaryLanguage !== undefined) {
     data.summaryLanguage = input.summaryLanguage;

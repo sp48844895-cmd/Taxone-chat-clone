@@ -244,7 +244,7 @@ export function taxInvoicePdf(model: InvoiceModel): Buffer {
   c.line(0, H - 30, W, H - 30);
   c.rect(L, H - 22, 14, 14, C.primary);
   c.text(L + 20, H - 11, "Practiq", 11, "F3", C.text);
-  c.text(L + 62, H - 11, "-  WhatsApp-first Accounting & Tally Sync", 8, "F1", C.muted);
+  c.text(L + 62, H - 11, "-  WhatsApp-first Accounting", 8, "F1", C.muted);
   if (model.generatedFromWhatsapp) c.text(R, H - 11, "Generated from WhatsApp chat", 7.5, "F4", C.muted, "right");
 
   return pdfDocument(c.ops.join("\n"));

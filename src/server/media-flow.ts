@@ -285,9 +285,9 @@ async function saveBatch(client: Target, entries: DocEntry[]): Promise<string> {
   for (const [kind, sum] of done) {
     lines.push("• " + (KIND_WORD[kind as keyof typeof KIND_WORD] ?? kind) + ": " + sum.count + (sum.count === 1 ? " entry, ₹" : " entries, ₹") + sum.total.toLocaleString("en-IN", { maximumFractionDigits: 2 }));
   }
-  if (duplicates) lines.push(duplicates + " entries pehle se Tally queue me thi, dobara nahi daali.");
+  if (duplicates) lines.push(duplicates + " entries pehle se saved thi, dobara nahi daali.");
   if (failed) lines.push(failed + " entries save nahi ho payi, unhe dobara bhej dijiye.");
-  lines.push("Books / Parties me dekh sakte ho. Sab Tally queue me hain.");
+  lines.push("Books / Parties me dekh sakte ho.");
   if (stockNotes.length) lines.push("", ...stockNotes.slice(0, 10));
   return lines.join("\n");
 }

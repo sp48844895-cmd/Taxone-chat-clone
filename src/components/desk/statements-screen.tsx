@@ -134,7 +134,7 @@ function StatementsBody() {
       });
       setSnapshot(next);
       setSelected([]);
-      toast.success("Transactions queued for the Tally connector.");
+      toast.success("Transactions saved to Books.");
     } catch (caught) {
       toast.error(caught instanceof Error ? caught.message : "Could not queue the vouchers.");
     } finally {
@@ -197,11 +197,11 @@ function StatementsBody() {
                 <Input
                   value={bankLedger}
                   onChange={(event) => setBankLedger(event.target.value)}
-                  aria-label="Bank ledger in Tally"
+                  aria-label="Bank account name"
                   className="w-48"
                 />
                 <Button disabled={pending || selected.length === 0} onClick={() => void push()}>
-                  Post to Tally
+                  Save to Books
                 </Button>
               </div>
             </div>

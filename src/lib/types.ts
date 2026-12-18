@@ -45,8 +45,6 @@ export type ClientView = {
   gstin: string | null;
   notes: string;
   unreadCount: number;
-  tallyMode: "AUTO" | "REVIEW";
-  tallyConfidence: number;
   summaryLanguage: "HINGLISH" | "HINDI" | "ENGLISH";
   lastMessageAt: string | null;
   preview: MessagePreview | null;

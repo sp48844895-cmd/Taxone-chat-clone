@@ -116,7 +116,7 @@ export function initials(name: string): string {
 }
 
 const TITLES: Record<string, string> = { SALES: "Tax Invoice", PURCHASE: "Purchase Bill", PAYMENT: "Payment Voucher", RECEIPT: "Receipt Voucher" };
-const STATUS: Record<string, string> = { PUSHED: "Synced to Tally", QUEUED: "Queued for Tally", DRAFT: "Draft", FAILED: "Tally sync failed" };
+const STATUS: Record<string, string> = { PUSHED: "Saved", QUEUED: "Saved", DRAFT: "Draft", FAILED: "Failed" };
 
 export function buildInvoice(input: InvoiceInput): InvoiceModel {
   const { voucher } = input;

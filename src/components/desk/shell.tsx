@@ -6,7 +6,6 @@ import {
   FileSpreadsheet,
   Inbox,
   LayoutDashboard,
-  Landmark,
   LogOut,
   Mail,
   Menu,
@@ -59,7 +58,6 @@ const ITEMS: Record<string, NavItem> = {
   clients: { href: "/clients", label: "Clients", icon: Users },
   books: { href: "/books", label: "Books", icon: BookOpen },
   parties: { href: "/parties", label: "Parties", icon: Users },
-  tally: { href: "/tally", label: "Tally Sync", icon: Landmark },
   statements: { href: "/statements", label: "Statements", icon: ScrollText },
   registers: { href: "/registers", label: "Reports", icon: FileSpreadsheet },
   outbox: { href: "/outbox", label: "Outbox", icon: Mail },
@@ -79,7 +77,6 @@ const TITLES: Record<string, string> = {
   "/clients": "Clients",
   "/books": "Books & Vouchers",
   "/parties": "Parties",
-  "/tally": "Tally Sync",
   "/statements": "Statements",
   "/registers": "Reports & Registers",
   "/outbox": "Outbox",
@@ -101,16 +98,19 @@ function navFor(session: SessionView, pending: number): NavGroup[] {
     );
     return [
       { items: main },
-      { title: "Own desk", items: pick("inbox", "clients", "books", "money", "stock", "parties", "tally", "statements", "registers", "outbox") },
+      { title: "Own desk", items: pick("inbox", "clients", "books", "money", "stock", "parties", "statements", "registers", "outbox") },
     ];
   }
   if (session.workspace.customer) {
-    return [
+    const groups: NavGroup[] = [
       { items: pick("dashboard", "inbox", "books", "money", "stock", "parties", "registers", "statements") },
-      { title: "More", items: role === "ADMIN" ? pick("tally", "aiUsage", "settings") : pick("tally") },
     ];
+    if (role === "ADMIN") {
+      groups.push({ title: "More", items: pick("aiUsage", "settings") });
+    }
+    return groups;
   }
-  const items = pick("dashboard", "inbox", "clients", "books", "money", "stock", "parties", "tally", "statements", "registers");
+  const items = pick("dashboard", "inbox", "clients", "books", "money", "stock", "parties", "statements", "registers");
   return [{ items: role === "ADMIN" ? [...items, ...pick("outbox", "aiUsage", "settings")] : items }];
 }
 

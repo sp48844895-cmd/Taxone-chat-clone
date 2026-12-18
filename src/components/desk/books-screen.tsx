@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, Download, FileDown, Printer, RotateCcw, Trash2, Undo2 } from "lucide-react";
+import { ArrowLeft, Download, FileDown, Printer, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
@@ -28,9 +28,8 @@ type Row = {
 };
 type Payload = {
   clients: { id: string; name: string }[];
-  summary: { count: number; total: string; queued: number } | null;
+  summary: { count: number; total: string } | null;
   vouchers: Row[];
-  masters: { ledgers: { name: string; parent: string }[]; groups: string[]; stock: { kind: string; name: string }[] };
 };
 
 type Detail = {
@@ -96,16 +95,6 @@ export function BooksScreen() {
     return () => window.clearTimeout(timer);
   }, [voucherId]);
 
-  async function act(action: "retry" | "undo") {
-    if (!voucherId) return;
-    try {
-      setDetail(await api<Detail>("/api/books/" + voucherId, { method: "POST", body: JSON.stringify({ action }) }));
-      toast.success(action === "retry" ? "Retry queued." : "Undo queued.");
-    } catch (caught) {
-      toast.error(caught instanceof Error ? caught.message : "Request failed.");
-    }
-  }
-
   async function remove() {
     if (!voucherId) return;
     if (!window.confirm("Delete this voucher? Its stock entries will be reversed. This cannot be undone.")) return;
@@ -131,18 +120,16 @@ export function BooksScreen() {
           <div className="flex flex-wrap gap-2">
             <Button variant="outline" onClick={() => window.print()}><Printer />Print</Button>
             <Button variant="outline" render={<a href={"/api/books/" + voucherId + "/pdf"} target="_blank" rel="noreferrer" />}><FileDown />PDF</Button>
-            <Button variant="outline" onClick={() => void act("undo")}><Undo2 />Undo</Button>
-            {voucher.status !== "PUSHED" ? <Button variant="outline" onClick={() => void remove()}><Trash2 />Delete</Button> : null}
-            <Button onClick={() => void act("retry")}><RotateCcw />Sync to Tally</Button>
+            <Button variant="outline" onClick={() => void remove()}><Trash2 />Delete</Button>
           </div>
         </div>
         {voucher.error ? <p className="rounded-lg bg-error-container px-3 py-2 text-sm text-on-error-container print:hidden">{voucher.error}</p> : null}
         {detail.invoice ? <InvoiceView invoice={detail.invoice} /> : null}
         <section className="rounded-xl border bg-card print:hidden">
-          <header className="border-b px-5 py-3"><h2 className="font-display text-xl font-semibold">Tally sync log</h2></header>
+          <header className="border-b px-5 py-3"><h2 className="font-display text-xl font-semibold">Activity log</h2></header>
           <ul className="divide-y text-sm">
             {detail.logs.map((log) => <li key={log.id} className="flex gap-3 px-5 py-2.5"><StatusBadge status={log.status} /><span>{log.message}</span></li>)}
-            {detail.logs.length === 0 ? <li className="px-5 py-3 text-muted-foreground">No sync events yet.</li> : null}
+            {detail.logs.length === 0 ? <li className="px-5 py-3 text-muted-foreground">No activity yet.</li> : null}
           </ul>
         </section>
       </div>
@@ -154,7 +141,7 @@ export function BooksScreen() {
       <section className="flex flex-wrap items-end gap-3 rounded-xl border bg-card p-4">
         <Field label="Voucher Type"><Select value={kind} onChange={setKind} options={[["", "All Types"], ["SALES", "Sales"], ["PURCHASE", "Purchase"], ["PAYMENT", "Payment"], ["RECEIPT", "Receipt"], ["CONTRA", "Contra"]]} /></Field>
         {(data?.clients.length ?? 0) > 1 ? <Field label="Client"><Select value={clientId} onChange={setClientId} options={[["", "All clients"], ...(data?.clients ?? []).map((client) => [client.id, client.name] as [string, string])]} /></Field> : null}
-        <Field label="Status"><Select value={status} onChange={setStatus} options={[["", "All statuses"], ["DRAFT", "Draft"], ["QUEUED", "Queued"], ["PUSHED", "Synced"], ["FAILED", "Failed"]]} /></Field>
+        <Field label="Status"><Select value={status} onChange={setStatus} options={[["", "All statuses"], ["DRAFT", "Draft"], ["PUSHED", "Saved"], ["FAILED", "Failed"]]} /></Field>
         <Field label="Source"><Select value={source} onChange={setSource} options={[["", "All sources"], ["WHATSAPP", "WhatsApp"], ["EXCEL", "Excel"], ["BANK", "Bank"], ["PASTE", "Chat entry"], ["MANUAL", "Manual"]]} /></Field>
         <DateRange from={from} to={to} onFrom={setFrom} onTo={setTo} />
         <div className="ml-auto flex gap-2">
@@ -198,15 +185,9 @@ export function BooksScreen() {
         </div>
         {data?.summary ? (
           <p className="border-t bg-surface-low px-5 py-3 text-xs text-muted-foreground">
-            Showing {data.summary.count} vouchers · Total <span className="num font-bold text-foreground">{inr(data.summary.total, 2)}</span> · {data.summary.queued} waiting for Tally
+            Showing {data.summary.count} vouchers · Total <span className="num font-bold text-foreground">{inr(data.summary.total, 2)}</span>
           </p>
         ) : null}
-      </section>
-      <section className="grid gap-1 rounded-xl border bg-card p-4 text-xs text-muted-foreground">
-        <h2 className="font-display text-lg font-semibold text-foreground">Tally masters</h2>
-        <p>Groups: {data?.masters.groups.slice(0, 8).join(", ") || "none yet"}</p>
-        <p>Ledgers: {data?.masters.ledgers.slice(0, 8).map((ledger) => ledger.name).join(", ") || "none yet"}</p>
-        <p>Stock: {data?.masters.stock.map((item) => item.kind + " " + item.name).join(", ") || "none yet"}</p>
       </section>
     </Page>
   );

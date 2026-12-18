@@ -1,7 +1,0 @@
-{
-  "name": "practiq-connector",
-  "private": true,
-  "type": "module",
-  "version": "0.1.0",
-  "description": "Windows-side connector between Practiq and Tally Prime or ERP 9."
-}

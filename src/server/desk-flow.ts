@@ -10,9 +10,8 @@ import type { DocItem } from "@/lib/desk/doc-extract";
 import { inrPdf, reportPdf } from "@/lib/pdf/report-pdf";
 import { bankText, outstandingText, summaryText } from "@/lib/desk/report-text";
 import { checkGstin } from "@/lib/identity";
-import { postingKey } from "@/lib/tally/posting";
+import { postingKey } from "@/lib/books/helpers";
 import { deliverDocument } from "@/lib/whatsapp/send";
-import { resolveCompany, voucherTypeName } from "@/server/autopost";
 import { botReply, isCollectingReplies, localizeForChat } from "@/server/bot-reply";
 import { applyVoucherStock, offerNewItems, voucherLines } from "@/server/stock";
 
@@ -221,7 +220,7 @@ async function advance(
       where: { id: intakeId },
       data: { parsed: draft, status: "CONFIRM", missingField: "", expiresAt: new Date(Date.now() + INTAKE_MS) },
     });
-    await reply(client, `${preview(draft)}\nHaan bhejo to Tally me daalun, Nahi to cancel.`);
+    await reply(client, `${preview(draft)}\nHaan bhejo to save kar doon, Nahi to cancel.`);
     return;
   }
   await postIntake(client, intakeId, draft);
@@ -246,18 +245,17 @@ export async function postIntake(
   const cgst = sameState ? (Number(tax) / 2).toFixed(2) : "";
   const sgst = sameState ? (Number(tax) - Number(cgst)).toFixed(2) : "";
   const igst = sameState ? "" : tax;
-  const company = await resolveCompany(client.workspaceId, client);
   const dedupeKey = postingKey([draft.invoiceNo, draft.date, draft.party, draft.amount]);
   const existing = await prisma.voucherDraft.findFirst({ where: { workspaceId: client.workspaceId, dedupeKey } });
   if (existing && (existing.status === "PUSHED" || existing.status === "QUEUED")) {
     if (!options.quiet) {
       await prisma.intake.update({ where: { id: intakeId }, data: { status: "POSTED", parsed: draft } });
-      await reply(client, `Yeh bill pehle se Tally queue me hai: ${existing.voucherNumber}.`);
+      await reply(client, `Yeh bill pehle se books me saved hai: ${existing.voucherNumber}.`);
     }
     return "duplicate";
   }
   const voucher = existing
-    ? await prisma.voucherDraft.update({ where: { id: existing.id }, data: { status: "QUEUED", error: null, source: "PASTE" } })
+    ? await prisma.voucherDraft.update({ where: { id: existing.id }, data: { status: "PUSHED", error: null, source: "PASTE" } })
     : await prisma.voucherDraft.create({
         data: {
           workspaceId: client.workspaceId,
@@ -275,7 +273,7 @@ export async function postIntake(
           gstin: draft.gstin === "UNREGISTERED" ? "" : draft.gstin,
           source: "PASTE",
           dedupeKey,
-          status: "QUEUED",
+          status: "PUSHED",
           narration: `Pasted by ${client.name}`,
           lines: { create: voucherLines(options.items, { description: draft.party, amount: taxable, gstRate: draft.gstRate }) },
         },
@@ -294,37 +292,8 @@ export async function postIntake(
       });
     }
   }
-  await prisma.tallyJob.create({
-    data: {
-      workspaceId: client.workspaceId,
-      clientId: client.id,
-      type: "PUSH_VOUCHERS",
-      payload: {
-        companyName: company.companyName,
-        ensureCompany: company.ensureCompany,
-        voucherTypes: [voucherTypeName(kind)],
-        vouchers: [{
-          id: voucher.id,
-          kind,
-          date: draft.date.replaceAll("-", ""),
-          number: draft.invoiceNo,
-          partyLedger: draft.party,
-          accountLedger: kind === "PURCHASE" ? "Purchase Accounts" : "Sales Accounts",
-          amount: draft.amount,
-          taxable,
-          taxes: [
-            cgst ? { ledger: "CGST", amount: cgst } : null,
-            sgst ? { ledger: "SGST", amount: sgst } : null,
-            igst && igst !== "0.00" ? { ledger: "IGST", amount: igst } : null,
-          ].filter((item): item is { ledger: string; amount: string } => item !== null),
-          narration: `Pasted by ${client.name}`,
-          dedupeKey,
-        }],
-      },
-    },
-  });
   await prisma.syncLog.create({
-    data: { workspaceId: client.workspaceId, clientId: client.id, voucherId: voucher.id, status: "QUEUED", message: "Waiting for the Tally connector." },
+    data: { workspaceId: client.workspaceId, clientId: client.id, voucherId: voucher.id, status: "SAVED", message: "Voucher saved." },
   });
   const stock = existing ? { note: "", unmatched: [] } : await applyVoucherStock(client, voucher, { items: options.items, raw: options.raw });
   const settled = options.settle && options.settle.amount > 0 ? await settleBill(client, voucher, options.settle, options.raw ?? "") : null;

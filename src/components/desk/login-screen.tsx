@@ -69,7 +69,7 @@ function LoginForm() {
         <div className="max-w-lg">
           <h1 className="font-display text-5xl leading-[1.08] font-bold">Accounting at the speed of a WhatsApp message.</h1>
           <p className="mt-5 text-base text-white/80">
-            Send sales, purchases, payments and receipts on WhatsApp. Review GST-ready registers, party ledgers and Tally sync here.
+            Send sales, purchases, payments and receipts on WhatsApp. Review GST-ready registers, party ledgers and books here.
           </p>
           <div className="mt-8 max-w-md rounded-xl border border-white/15 bg-white/10 p-4 backdrop-blur">
             <p className="text-[11px] font-bold tracking-[0.3px] text-white/70 uppercase">How it works</p>
@@ -80,7 +80,7 @@ function LoginForm() {
             </div>
           </div>
         </div>
-        <p className="text-xs text-white/60">Built for Indian small businesses and their accountants · GST and Tally ready</p>
+        <p className="text-xs text-white/60">Built for Indian small businesses and their accountants · GST ready</p>
       </section>
       <main className="flex flex-col px-6 py-6 sm:px-10">
         <header className="flex items-center justify-between">
@@ -138,7 +138,7 @@ function LoginForm() {
             </div>
           </div>
         </div>
-        <p className="text-center text-xs text-muted-foreground">Practiq accounting · Encrypted and Tally-compatible</p>
+        <p className="text-center text-xs text-muted-foreground">Practiq accounting · Encrypted and GST-ready</p>
       </main>
     </div>
   );

@@ -1,4 +1,4 @@
-import type { VoucherKind } from "@/lib/tally/mapping";
+import type { VoucherKind } from "@/lib/books/helpers";
 
 export type SuggestionSource = "LEARNED" | "MOCK_AI";
 

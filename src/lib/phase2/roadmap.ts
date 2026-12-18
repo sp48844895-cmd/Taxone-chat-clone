@@ -33,12 +33,4 @@ export const ROADMAP: RoadmapItem[] = [
       "Read sale and purchase workbooks clients send on WhatsApp and suggest ledger mappings before anything is posted.",
     module: "src/lib/phase2/excel-mapping.ts",
   },
-  {
-    id: "tally",
-    title: "Tally connector",
-    phase: "Phase 3",
-    summary:
-      "The desktop connector and voucher review screen are in place. Real Tally still has to be opened on the firm's Windows PC with XML-over-HTTP on port 9000.",
-    module: "src/lib/phase2/tally.ts",
-  },
 ];

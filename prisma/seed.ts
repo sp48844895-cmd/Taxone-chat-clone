@@ -62,45 +62,6 @@ const templates = [
       { key: "3", label: "Reviewer", fill: "staff" },
     ],
   },
-  {
-    name: "tally_posted_hinglish",
-    language: "en",
-    category: "UTILITY",
-    body: "Aapka bill Tally me add ho gaya.\nInvoice No: {{1}}\nDate: {{2}}\nParty: {{3}}\nAmount: {{4}}\nDetails: {{5}}",
-    params: [
-      { key: "1", label: "Invoice number", fill: "manual" },
-      { key: "2", label: "Date", fill: "manual" },
-      { key: "3", label: "Party", fill: "manual" },
-      { key: "4", label: "Amount", fill: "manual" },
-      { key: "5", label: "Masters, skips, and review", fill: "manual" },
-    ],
-  },
-  {
-    name: "tally_posted_english",
-    language: "en",
-    category: "UTILITY",
-    body: "Your bill has been added in Tally.\nInvoice No: {{1}}\nDate: {{2}}\nParty: {{3}}\nAmount: {{4}}\nDetails: {{5}}",
-    params: [
-      { key: "1", label: "Invoice number", fill: "manual" },
-      { key: "2", label: "Date", fill: "manual" },
-      { key: "3", label: "Party", fill: "manual" },
-      { key: "4", label: "Amount", fill: "manual" },
-      { key: "5", label: "Masters, skips, and review", fill: "manual" },
-    ],
-  },
-  {
-    name: "tally_posted_hindi",
-    language: "hi",
-    category: "UTILITY",
-    body: "Aapka bill Tally me add ho gaya.\nInvoice No: {{1}}\nDate: {{2}}\nParty: {{3}}\nAmount: {{4}}\nDetails: {{5}}",
-    params: [
-      { key: "1", label: "Invoice number", fill: "manual" },
-      { key: "2", label: "Date", fill: "manual" },
-      { key: "3", label: "Party", fill: "manual" },
-      { key: "4", label: "Amount", fill: "manual" },
-      { key: "5", label: "Masters, skips, and review", fill: "manual" },
-    ],
-  },
 ];
 
 async function ensurePlatform(workspaceId: string) {
@@ -181,11 +142,6 @@ async function ensureDemoAccess(workspaceId: string) {
   if (!mehta) {
     return;
   }
-  await prisma.tallyLink.upsert({
-    where: { clientId: mehta.id },
-    create: { workspaceId, clientId: mehta.id, companyName: "Sharma & Associates Books" },
-    update: {},
-  });
   const kapoor = await prisma.client.findFirst({ where: { workspaceId, name: "Kapoor Textiles" } });
   if (kapoor) {
     const existingStatement = await prisma.bankStatement.count({ where: { clientId: kapoor.id } });
@@ -250,7 +206,7 @@ async function main() {
   const existing = await prisma.workspace.findUnique({ where: { slug: WORKSPACE_SLUG } });
   if (existing) {
     await ensureDemoAccess(existing.id);
-    console.log("Existing firm updated: Rohan's assignments and the sample Tally voucher are in place.");
+    console.log("Existing firm updated: Rohan's assignments and the sample voucher are in place.");
     return;
   }
 
@@ -526,13 +482,6 @@ async function main() {
       });
     }
     if (entry.name === "Mehta Traders") {
-      await prisma.tallyLink.create({
-        data: {
-          workspaceId: workspace.id,
-          clientId: client.id,
-          companyName: "Sharma & Associates Books",
-        },
-      });
       await prisma.voucherDraft.create({
         data: {
           workspaceId: workspace.id,

@@ -155,7 +155,7 @@ export function InvoiceView({ invoice }: { invoice: InvoiceModel }) {
         <div className="flex items-center gap-2.5">
           <span className="grid size-6 place-items-center rounded-md bg-[#247A4B] text-white"><BookCheck className="size-3.5" /></span>
           <span className="font-display text-[16px] font-bold">Practiq</span>
-          <span className="text-[12px] text-[#404941]">• WhatsApp-first Accounting &amp; Tally Sync</span>
+          <span className="text-[12px] text-[#404941]">• WhatsApp-first Accounting</span>
         </div>
         {invoice.generatedFromWhatsapp ? <span className="font-mono text-[11px] text-[#404941]">Generated from WhatsApp chat</span> : null}
       </footer>

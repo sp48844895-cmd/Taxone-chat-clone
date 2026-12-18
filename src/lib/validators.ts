@@ -28,8 +28,6 @@ export const clientPatchSchema = z
     phone: z.string().trim().min(8).max(24).optional(),
     gstin: z.string().trim().max(15).optional(),
     notes: z.string().trim().max(2000).optional(),
-    tallyMode: z.enum(["AUTO", "REVIEW"]).optional(),
-    tallyConfidence: z.number().min(0).max(1).optional(),
     summaryLanguage: z.enum(["HINGLISH", "HINDI", "ENGLISH"]).optional(),
   })
   .refine((value) => Object.keys(value).length > 0, { message: "Nothing to update." });

@@ -126,7 +126,7 @@ function RegistersBody() {
       });
       await refresh();
       setSelected([]);
-      toast.success("Rows queued for the Tally connector.");
+      toast.success("Rows saved to Books.");
     } catch (caught) {
       toast.error(caught instanceof Error ? caught.message : "Could not queue the rows.");
     } finally {
@@ -185,7 +185,7 @@ function RegistersBody() {
                 </p>
               </div>
               <Button disabled={pending || selected.length === 0 || file.status === "NEEDS_FILE"} onClick={() => void push(file.id)}>
-                {file.kind === "PARTY" ? "Create ledgers" : "Post vouchers"}
+                {file.kind === "PARTY" ? "Save parties" : "Save to Books"}
               </Button>
             </div>
             <div className="flex flex-wrap gap-2 px-4 pb-3">

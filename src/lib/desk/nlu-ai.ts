@@ -86,7 +86,7 @@ function describeDraft(draft: EntryDraft | null): string {
 export function systemPrompt(context: NluContext): string {
   const today = indiaDate(context.now);
   return [
-    "You read WhatsApp messages from a small Indian business owner who keeps their accounts (Tally-style books) by chatting with a bot.",
+    "You read WhatsApp messages from a small Indian business owner who keeps their accounts (business books) by chatting with a bot.",
     "Messages are in Hinglish, Hindi or English, often casual and with typos. Today is " + today + " (India).",
     "Call record_message exactly once with what the latest message means.",
     "Intents: sale (they sold / billed a customer), purchase (they bought / got a supplier bill), receipt (money received from a party),",

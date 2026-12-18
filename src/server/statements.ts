@@ -4,9 +4,7 @@ import { prisma } from "@/lib/db";
 import { looksLikeStatement, parseStatementFile, parseStatementText, bankFromFilename } from "@/lib/bank/parse";
 import { BANK_SAMPLES, type IndianBank } from "@/lib/bank/samples";
 import { kindFromAmounts, memoryToken, suggestLedger } from "@/lib/bank/suggest";
-import { bankConfidence, postingKey, shouldAutoPost } from "@/lib/tally/posting";
-import { missingLedgers, tallyDate, type LedgerRef } from "@/lib/tally/mapping";
-import { describeLedger, resolveCompany, voucherTypeName } from "@/server/autopost";
+import { bankConfidence, postingKey, shouldAutoPost } from "@/lib/books/helpers";
 import { clientScope, type Viewer } from "@/server/access";
 import { ChatError } from "@/server/errors";
 
@@ -144,10 +142,9 @@ export async function pushBankTransactions(
   viewer: Viewer,
 ) {
   const client = await visibleClient(workspaceId, clientId, viewer);
-  const company = await resolveCompany(workspaceId, client);
   const account = bankLedger.trim();
   if (!account) {
-    throw new ChatError("Enter the bank ledger name used in Tally.", 400);
+    throw new ChatError("Enter the bank account name.", 400);
   }
   const txns = await prisma.bankTransaction.findMany({
     where: { id: { in: transactionIds }, clientId: client.id, status: { in: ["PENDING", "FAILED"] } },
@@ -155,15 +152,6 @@ export async function pushBankTransactions(
   if (txns.length === 0) {
     throw new ChatError("Choose at least one transaction that has not been posted.", 400);
   }
-  const ledgers = await prisma.tallyLedger.findMany({ where: { workspaceId, companyName: company.companyName } });
-  const ledgerRefs: LedgerRef[] = ledgers.map((ledger) => ({ name: ledger.name, parent: ledger.parent }));
-  const rows = txns.map((txn) => ({
-    partyLedger: txn.ledger,
-    accountLedger: account,
-    kind: txn.voucherKind,
-  }));
-  const ledgersToCreate = missingLedgers(rows, ledgerRefs);
-  const drafts: { txn: (typeof txns)[number]; draft: { id: string; voucherDate: string; voucherNumber: string; partyLedger: string; accountLedger: string; amount: string; narration: string; kind: (typeof txns)[number]["voucherKind"] } }[] = [];
   for (const txn of txns) {
     const existing = txn.dedupeKey
       ? await prisma.voucherDraft.findFirst({ where: { workspaceId, dedupeKey: txn.dedupeKey } })
@@ -171,75 +159,34 @@ export async function pushBankTransactions(
     if (existing && (existing.status === "PUSHED" || existing.status === "QUEUED")) {
       await prisma.bankTransaction.update({
         where: { id: txn.id },
-        data: { status: existing.status === "PUSHED" ? "PUSHED" : "QUEUED", voucherDraftId: existing.id, error: null },
+        data: { status: "PUSHED", voucherDraftId: existing.id, error: null },
       });
       continue;
     }
     const draft = existing
-      ? await prisma.voucherDraft.update({ where: { id: existing.id }, data: { status: "QUEUED", error: null } })
+      ? await prisma.voucherDraft.update({ where: { id: existing.id }, data: { status: "PUSHED", error: null } })
       : await prisma.voucherDraft.create({
           data: {
             workspaceId,
             clientId: client.id,
             kind: txn.voucherKind,
             voucherDate: txn.postedOn,
-            voucherNumber: `BNK-${txn.postedOn.replaceAll("-", "")}-${txn.id.slice(-4).toUpperCase()}`,
+            voucherNumber: "BNK-" + txn.postedOn.replaceAll("-", "") + "-" + txn.id.slice(-4).toUpperCase(),
             partyLedger: txn.ledger,
             accountLedger: account,
             amount: txn.debit || txn.credit,
             narration: txn.narration,
             dedupeKey: txn.dedupeKey || null,
             source: "BANK",
-            status: "QUEUED",
+            status: "PUSHED",
             lines: { create: [{ description: txn.narration.slice(0, 80), amount: txn.debit || txn.credit }] },
           },
         });
-    drafts.push({
-      txn,
-      draft: {
-        id: draft.id,
-        voucherDate: draft.voucherDate,
-        voucherNumber: draft.voucherNumber,
-        partyLedger: draft.partyLedger,
-        accountLedger: draft.accountLedger,
-        amount: draft.amount,
-        narration: draft.narration,
-        kind: draft.kind,
-      },
-    });
     await prisma.bankTransaction.update({
       where: { id: txn.id },
-      data: { status: "QUEUED", voucherDraftId: draft.id, error: null },
+      data: { status: "PUSHED", voucherDraftId: draft.id, error: null },
     });
   }
-  if (drafts.length === 0) {
-    return;
-  }
-  await prisma.tallyJob.create({
-    data: {
-      workspaceId,
-      clientId: client.id,
-      type: "PUSH_VOUCHERS",
-      payload: {
-        companyName: company.companyName,
-        ensureCompany: company.ensureCompany,
-        voucherTypes: [...new Set(drafts.map((item) => voucherTypeName(item.draft.kind)))],
-        ledgersToCreate: ledgersToCreate.map((ledger) => describeLedger(ledger, [{ name: client.name, gstin: client.gstin ?? "" }])),
-        vouchers: drafts.map(({ txn, draft }) => ({
-          id: draft.id,
-          kind: draft.kind,
-          date: tallyDate(draft.voucherDate),
-          number: draft.voucherNumber,
-          partyLedger: draft.partyLedger,
-          accountLedger: draft.accountLedger,
-          amount: draft.amount,
-          narration: draft.narration,
-          dedupeKey: txn.dedupeKey,
-          flow: txn.credit ? "in" : "out",
-        })),
-      },
-    },
-  });
 }
 
 async function saveStatement(

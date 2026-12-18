@@ -225,7 +225,7 @@ export function reportPdf(doc: ReportDoc): Buffer {
     d.line(0, H - 32, W, H - 32);
     d.rect(L, H - 23, 13, 13, C.primary);
     d.text(L + 19, H - 13, "Practiq", 11, "display", C.text);
-    d.text(L + 58, H - 13, "-  WhatsApp-first Accounting & Tally Sync", 7.5, "body", C.muted);
+    d.text(L + 58, H - 13, "-  WhatsApp-first Accounting", 7.5, "body", C.muted);
     d.text(R, H - 13, "Page " + (index + 1) + " of " + total, 7.5, "mono", C.muted, "right");
   });
   return buildPdf(d.pages.map((ops) => ops.join("\n")));

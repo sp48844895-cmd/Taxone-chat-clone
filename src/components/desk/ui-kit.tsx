@@ -22,8 +22,8 @@ export function kindLabel(kind: string): string {
 }
 
 const STATUS: Record<string, { label: string; variant: "success" | "warning" | "info" | "error" | "secondary" }> = {
-  PUSHED: { label: "Synced to Tally", variant: "success" },
-  QUEUED: { label: "Queued for Tally", variant: "info" },
+  PUSHED: { label: "Saved", variant: "success" },
+  QUEUED: { label: "Saved", variant: "success" },
   DRAFT: { label: "Draft", variant: "warning" },
   FAILED: { label: "Failed", variant: "error" },
   CONFIRMED: { label: "Confirmed", variant: "info" },
