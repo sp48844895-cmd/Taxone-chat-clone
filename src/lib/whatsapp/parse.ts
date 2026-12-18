@@ -19,8 +19,6 @@ export type InboundMessage = {
   profileName: string | null;
   timestamp: Date;
   content: InboundContent;
-  /** WhatsApp id of the message this one replies to (the user used Reply), or null. */
-  quotedWaMessageId?: string | null;
 };
 
 export type StatusUpdate = {
@@ -180,13 +178,6 @@ function parseContent(message: Record<string, unknown>): InboundContent | null {
   }
 }
 
-/** The id of the quoted message when the user replied to an earlier message. */
-function quotedId(message: Record<string, unknown>): string | null {
-  const context = isRecord(message.context) ? message.context : null;
-  const id = context && typeof context.id === "string" ? context.id.trim() : "";
-  return id || null;
-}
-
 function parseMessage(message: unknown, names: Map<string, string>): InboundMessage | null {
   if (!isRecord(message) || typeof message.from !== "string" || typeof message.id !== "string") {
     return null;
@@ -201,7 +192,6 @@ function parseMessage(message: unknown, names: Map<string, string>): InboundMess
     profileName: names.get(message.from) ?? null,
     timestamp: parseTimestamp(message.timestamp),
     content,
-    quotedWaMessageId: quotedId(message),
   };
 }
 

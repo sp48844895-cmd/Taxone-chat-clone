@@ -25,8 +25,6 @@ import { findForeignIdentifiers } from "@/lib/tally/mapping";
 import { handleClientText } from "@/server/desk-flow";
 import { handleCustomerText } from "@/server/customer-flow";
 import { botReply, rememberLanguage } from "@/server/bot-reply";
-import { runMessageTurn } from "@/server/message-refs";
-import { handleQuotedReply } from "@/server/quoted-reply";
 import { handleCustomerMedia, looksLikeStatement } from "@/server/media-flow";
 import { putMockMedia } from "@/lib/whatsapp/media";
 import { recordWhatsappRegister } from "@/server/registers";
@@ -625,7 +623,6 @@ export async function storeInbound(workspaceId: string, inbound: InboundMessage)
         mediaMime: media?.mime,
         mediaFilename: media?.filename,
         mediaSha256: media?.sha256,
-        quotedWaMessageId: inbound.quotedWaMessageId || null,
         status: MessageStatus.RECEIVED,
         createdAt: inbound.timestamp,
       },
@@ -648,13 +645,13 @@ export async function storeInbound(workspaceId: string, inbound: InboundMessage)
   await rememberLanguage(client, inbound.content.body, { file: inbound.content.kind !== "text" && [media?.filename ?? "", "Image", "Document", ""].includes(inbound.content.body) });
   if (readAsEntry && media && (inbound.content.kind === "image" || inbound.content.kind === "document")) {
     try {
-      await runMessageTurn(() => handleCustomerMedia(workspaceId, client.id, {
+      await handleCustomerMedia(workspaceId, client.id, {
         kind: inbound.content.kind === "image" ? "image" : "document",
         id: media.id,
         mime: media.mime,
         filename: media.filename,
         caption: [media.filename, "Image", "Document"].includes(inbound.content.body) ? "" : inbound.content.body,
-      }));
+      });
     } catch (error) {
       console.error("Customer file was stored but reading it failed:", error instanceof Error ? error.message : "unknown");
       await botReply(client, "File padhne me dikkat aayi. Thodi der baad dobara bhej dijiye, ya entry seedha likh dijiye.", false).catch(() => undefined);
@@ -664,13 +661,7 @@ export async function storeInbound(workspaceId: string, inbound: InboundMessage)
     try {
       const workspace = await prisma.workspace.findUnique({ where: { id: workspaceId }, select: { customerPhone: true } });
       if (workspace?.customerPhone === phone) {
-        await runMessageTurn(async () => {
-          // A reply to (quote of) a bot message: use that message as the context.
-          if (inbound.quotedWaMessageId && (await handleQuotedReply(workspaceId, client.id, inbound.quotedWaMessageId, inbound.content.body))) {
-            return;
-          }
-          await handleCustomerText(workspaceId, client.id, inbound.content.body);
-        });
+        await handleCustomerText(workspaceId, client.id, inbound.content.body);
       } else {
         await handleClientText(workspaceId, client.id, inbound.content.body);
       }
