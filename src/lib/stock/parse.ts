@@ -309,7 +309,10 @@ export function readAddIntent(text: string): AddIntent {
     }
   }
   // "stock in / stock out / stock add Maggi 50" moves an existing item; only "stock add" with an item word is a new item.
-  const stockMove = !hasNoun && /^(stock|inventory)\s+(in|out|add|kam|minus|plus|nikala|less|remove)\b/i.test(tokens.join(" "));
+  const joined = tokens.join(" ");
+  // "stock add cement" / "stock add karo cement" / "stock add karo": adding a new item, not a stock-in movement.
+  const stockAddNew = /^(stock|inventory)\s+(add|jodo)\b/i.test(joined) && !/\d/.test(joined);
+  const stockMove = !hasNoun && !stockAddNew && /^(stock|inventory)\s+(in|out|add|kam|minus|plus|nikala|less|remove)\b/i.test(joined);
   for (let i = 0; i < tokens.length; i += 1) {
     if (drop[i]) continue;
     const word = tokens[i]!.toLowerCase();

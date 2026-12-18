@@ -306,7 +306,7 @@ export async function postIntake(
     rawMessage: options.raw || "",
     payload: { amount: draft.amount, taxable, cgst, sgst, igst, party: draft.party, entries: doubleEntry.entries },
   });
-  if (draft.party) {
+  if (draft.party && !/^cash$/i.test(draft.party.trim())) {
     const duplicate = await prisma.party.findFirst({ where: { clientId: client.id, name: { equals: draft.party, mode: "insensitive" } } });
     if (!duplicate) {
       await prisma.party.create({

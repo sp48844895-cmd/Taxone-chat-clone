@@ -123,7 +123,8 @@ test("rules fallback: the Ayush Enterprises message goes straight to a sale summ
   assert.match(summary, /Taxable: ₹1,00,000/);
   assert.match(summary, /GST 18%: ₹18,000 \(CGST ₹9,000 \+ SGST ₹9,000\)/);
   assert.match(summary, /Total: ₹1,18,000/);
-  assert.match(summary, /unregistered/);
+  assert.match(summary, /GSTIN: nahi diya \(GST bill par ho to likh dijiye; ITC ke liye zaroori hai\)/);
+  assert.doesNotMatch(summary, /unregistered/);
   assert.match(summary, /haan/);
   assert.match(replies[0]!, /Total: ₹1,18,000/);
 });

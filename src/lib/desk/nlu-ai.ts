@@ -1,5 +1,6 @@
 import { aiFetch } from "@/lib/ai-usage/record";
 import { extractionSchema, indiaDate, ruleExtract, type EntryDraft, type Extraction, type NluContext } from "./nlu";
+import { partyIsItem } from "./items";
 
 /** The model call is plain fetch so tests can hand in a fake. */
 export type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body: string; signal?: AbortSignal }) => Promise<{
@@ -44,7 +45,22 @@ const TOOL = {
         enum: ["sale", "purchase", "payment", "receipt", "contra", "credit_note", "debit_note", "journal", "add_client", "report", "cancel_last_entry", "send_reminder", "daily_summary", "advice", "help", "greeting", "cancel", "confirm", "deny", "clarify_reply", "income", "expense", "unknown"],
       },
       kind_certain: { type: "boolean", description: "False when the entry type is a guess (money came in or went out, but sale vs payment is not said)." },
-      party: { type: ["string", "null"], description: "Party / firm / person name, copied exactly as the customer wrote it (same spelling and capital letters), e.g. Ayush Enterprises." },
+      party: { type: ["string", "null"], description: "Party / firm / person (customer or supplier) name, copied exactly as the customer wrote it (same spelling and capital letters), e.g. Ayush Enterprises. NEVER a product / stock item such as cement, chawal, mobile cover. Null when no party is named." },
+      items: {
+        type: ["array", "null"],
+        description: "Stock items bought or sold, e.g. '5000kg cement' -> [{name: cement, qty: 5000, unit: kg}]. A per-unit rate (per kg 50, 50 rs per kg, @50/kg) goes in rate, and amount = qty x rate.",
+        items: {
+          type: "object",
+          properties: {
+            name: { type: "string" },
+            qty: { type: ["number", "null"] },
+            unit: { type: ["string", "null"] },
+            rate: { type: ["number", "null"] },
+            amount: { type: ["number", "null"] },
+          },
+          required: ["name"],
+        },
+      },
       amount: { type: ["number", "null"], description: "Rupees as a number. 1 lac = 100000, 50k = 50000, dedh lakh = 150000." },
       gst_rate: { type: ["number", "null"], description: "GST percent, e.g. 18. 0 when they say no GST." },
       amount_includes_gst: { type: ["boolean", "null"], description: "true if the amount already includes GST (milake, inclusive, total), false if GST is on top (plus, extra, +18%), null if not said." },
@@ -95,6 +111,8 @@ function describeDraft(draft: EntryDraft | null): string {
     "type=" + (draft.kind || "?"),
     "party=" + (draft.party || "?"),
     "amount=" + (draft.amount ?? "?"),
+    "items=" + (draft.items?.length ? draft.items.map((item) => [item.name, item.qty ?? "?", item.unit, item.rate ? "@" + item.rate : ""].join(" ")).join("; ") : "?"),
+    "mode=" + (draft.mode || "?"),
     "gst_rate=" + (draft.gstRate ?? "?"),
     "amount_includes_gst=" + (draft.gstIncluded ?? "?"),
     "date=" + (draft.date || "?"),
@@ -140,6 +158,10 @@ export function systemPrompt(context: NluContext): string {
     "10. For general accounting/GST advice questions, use intent=advice and put a short, simple answer in advice_reply in the user language, ending with a note to confirm final compliance with a CA.",
     "11. Never invent discounts, items, parties, or values the user did not mention.",
     "12. If the message is unrelated to accounting/books, use intent=unknown.",
+    "13. Stock items vs party: in 'mai 5000kg cement kharida hu', '10 bag chawal becha', '500 pcs mobile cover kharida' the noun next to a quantity + unit is the STOCK ITEM (items), never the party. Only a customer/supplier/person/firm is the party. If no party is named, party is null.",
+    "14. When the pending entry has an item with a quantity and the customer answers with a per-unit rate ('per kg 50 rupees', '50 rs per kg', '@ 50/kg'), put that rate on the item and set amount = qty x rate (5000 kg x 50 = 250000). Never set the item name as the party.",
+    "15. Never assume a payment mode. Set payment_mode only when the customer says cash/upi/bank/credit etc.",
+    "16. A pending entry is not a trap: if the customer clearly starts a new topic (add stock, a report, a new transaction), extract that new intent normally.",
   ].join("\n");
 }
 
@@ -178,7 +200,7 @@ export function readToolInput(payload: unknown): Extraction | null {
 }
 
 /** Keeps the model honest on the cases the rules know for sure. */
-function reconcile(ai: Extraction, rules: Extraction): Extraction {
+function reconcile(ai: Extraction, rules: Extraction, draftHasItemQty = false): Extraction {
   const result = { ...ai };
   const entry = ["sale", "purchase", "payment", "receipt"];
   // "X se 1 lac aaya": the rules know no type word was used, so the type must be asked.
@@ -228,6 +250,27 @@ function reconcile(ai: Extraction, rules: Extraction): Extraction {
   }
   // The amount written in the message wins over the model's reading.
   if (rules.amount && result.amount && rules.amount !== result.amount) {
+    result.amount = rules.amount;
+  }
+  // Stock items: the rules read "5000kg cement" reliably; keep them, and never let an item become the party.
+  const ruleItems = rules.items?.length ? rules.items : null;
+  if (ruleItems) {
+    const aiItems = result.items ?? [];
+    result.items = ruleItems.map((item, index) => {
+      const ai = aiItems[index];
+      const rate = item.rate ?? ai?.rate ?? null;
+      return { ...item, rate, amount: item.amount ?? (item.qty && rate ? Math.round(item.qty * rate * 100) / 100 : ai?.amount ?? null) };
+    });
+  }
+  const items = result.items ?? [];
+  if (result.party && items.length && partyIsItem(result.party, items.map((item) => ({ name: item.name, qty: item.qty ?? null, unit: item.unit ?? "", rate: item.rate ?? null, gstRate: null, amount: item.amount ?? null })))) {
+    result.party = null;
+  }
+  if (items.length === 1 && items[0]!.amount && (!result.amount || result.amount === items[0]!.qty || result.amount === items[0]!.rate)) {
+    result.amount = items[0]!.amount;
+  }
+  // The rules computed qty x rate for a per-unit rate answer.
+  if (rules.amount && draftHasItemQty && result.amount !== rules.amount && ruleItems) {
     result.amount = rules.amount;
   }
   return result;
@@ -280,7 +323,7 @@ export async function understandMessage(
         lastError = model + ": no usable tool output";
         continue;
       }
-      return { extraction: reconcile(extraction, rules), source: "ai", model };
+      return { extraction: reconcile(extraction, rules, Boolean(context.draft?.items?.length === 1 && context.draft.items[0]!.qty)), source: "ai", model };
     } catch (error) {
       lastError = model + ": " + (error instanceof Error ? error.message : String(error));
     } finally {

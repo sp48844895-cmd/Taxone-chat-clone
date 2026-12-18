@@ -6,6 +6,7 @@ import { normalizePhone } from "@/lib/phone";
 import { extractBankName, matchExpenseHead, parseHinglishAmount, parseRelativeHinglishDate } from "@/lib/accounting/hinglish";
 import { isIntraState } from "@/lib/accounting/states";
 import { parsePartyCommand } from "./customer-commands";
+import { parseItemLines, parseUnitRate, partyIsItem, settleItems, type DraftItem } from "./items";
 import type { SelfServiceKind } from "./self-service";
 
 /** What a customer's WhatsApp message means, from the AI extractor or the rule parser. */
@@ -68,6 +69,8 @@ export const extractionSchema = z.object({
   narration: z.string().trim().max(240).nullish(),
   state: nullableString,
   advice_reply: z.string().trim().max(600).nullish(),
+  /** Stock items named in the message, e.g. "5000kg cement". */
+  items: z.array(z.object({ name: z.string().trim().min(1).max(120), qty: z.number().nullish(), unit: z.string().trim().max(20).nullish(), rate: z.number().nullish(), amount: z.number().nullish() })).nullish(),
   journal_lines: z.array(z.object({ ledger: z.string().trim().min(1), side: z.enum(["DR", "CR"]), amount: z.number().positive() })).nullish(),
 });
 
@@ -75,7 +78,7 @@ export type Extraction = z.infer<typeof extractionSchema>;
 
 /** "in" = money came from the party (sale or receipt), "out" = money went to the party (purchase or payment). */
 export type EntryKind = "sale" | "purchase" | "payment" | "receipt" | "contra" | "credit_note" | "debit_note" | "journal" | "in" | "out" | "";
-export type AskField = "kind" | "party" | "amount" | "gstRate" | "gstIncluded" | "partyChoice" | "received" | "";
+export type AskField = "kind" | "party" | "amount" | "gstRate" | "gstIncluded" | "partyChoice" | "received" | "partyMode" | "";
 
 export type EntryDraft = {
   v: 2;
@@ -102,7 +105,11 @@ export type EntryDraft = {
   /** Sale / purchase only: the whole bill was paid at bill time. */
   receivedFull: boolean;
   /** Item lines read from a bill photo / PDF, used to move stock when the invoice is saved. */
-  items?: { name: string; qty: number | null; unit: string; rate: number | null; gstRate: number | null; amount: number | null }[];
+  items?: DraftItem[];
+  /** Sale / purchase without a party: the bot asked for the party or the payment mode. */
+  partyAsked?: boolean;
+  /** The customer said the party is unregistered. */
+  unregistered?: boolean;
   fromAccount?: string;
   toAccount?: string;
   bankName?: string;
@@ -503,6 +510,17 @@ export function ruleExtract(text: string, context: NluContext): Extraction {
       amount = null;
     }
   }
+  const items = parseItemLines(value);
+  const unitRate = parseUnitRate(value);
+  const draftQty = draft?.items?.length === 1 ? draft.items[0]!.qty : null;
+  if (items.length === 1 && items[0]!.amount) {
+    amount = items[0]!.amount;
+  } else if (unitRate && draftQty) {
+    amount = Math.round(draftQty * unitRate.rate * 100) / 100;
+  } else if (items.length && amount !== null && items.some((item) => item.qty === amount)) {
+    // "5000kg cement": the quantity is not the money.
+    amount = null;
+  }
   const fields: Extraction = {
     intent: "unknown",
     amount,
@@ -513,6 +531,11 @@ export function ruleExtract(text: string, context: NluContext): Extraction {
     payment_mode: (parseMode(value).toLowerCase() || null) as Extraction["payment_mode"],
     party: parseParty(rest) || null,
   };
+  if (items.length) fields.items = items.map((item) => ({ name: item.name, qty: item.qty, unit: item.unit, rate: item.rate, amount: item.amount }));
+  else if (unitRate && draft?.items?.length === 1 && draftQty) {
+    const item = draft.items[0]!;
+    fields.items = [{ name: item.name, qty: item.qty, unit: unitRate.unit || item.unit, rate: unitRate.rate, amount }];
+  }
   if (received !== null) fields.received_amount = received;
   if (receivedFull) fields.received_full = true;
   const gst = value.toUpperCase().match(/\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b/);
@@ -526,7 +549,12 @@ export function ruleExtract(text: string, context: NluContext): Extraction {
     if (answer) {
       return { ...fields, ...kindIntent(answer) };
     }
-    if (draft.asking === "party" && !fields.party && !amount && value.length <= 80 && /[a-z]/i.test(value)) {
+    if ((draft.asking === "party" || draft.asking === "partyMode") && !fields.party && !amount && !unitRate && parseMode(value) && value.length <= 80) {
+      // "Ramesh Traders cash": the name is what is left after the payment mode words.
+      const nameOnly = value.replace(/\b(cash|nakad|nagad|bank|upi|neft|imps|rtgs|cheque|check|gpay|phonepe|paytm|online|transfer|credit|udhar|udhaar|baki|baaki|se|me|mein|payment|mode|kiya|diya|hua)\b/gi, " ").replace(/[^\p{L}\p{N} .&'-]/gu, " ").trim();
+      if (nameOnly.length >= 2) fields.party = cleanParty(nameOnly.split(/\s+/)) || nameOnly;
+    }
+    if ((draft.asking === "party" || draft.asking === "partyMode") && !fields.party && !amount && !unitRate && !parseMode(value) && value.length <= 80 && /[a-z]/i.test(value) && !/^(item|stock)\b/i.test(value)) {
       fields.party = cleanParty(value.split(/\s+/)) || value.trim();
     }
     if (draft.asking === "received" && fields.received_amount == null && amount) {
@@ -592,9 +620,41 @@ export function extractionKind(extraction: Extraction): EntryKind {
   }
 }
 
-export function applyExtraction(base: EntryDraft, extraction: Extraction, now: Date): EntryDraft {
+/** Items from the message, merged onto the draft's items (a rate answer fills the item already there). */
+function mergeItems(base: DraftItem[] | undefined, incoming: NonNullable<Extraction["items"]>): DraftItem[] {
+  const clean = (item: NonNullable<Extraction["items"]>[number]): DraftItem => ({
+    name: item.name.trim(),
+    qty: item.qty ?? null,
+    unit: item.unit ?? "",
+    rate: item.rate ?? null,
+    gstRate: null,
+    amount: item.amount ?? (item.qty && item.rate ? Math.round(item.qty * item.rate * 100) / 100 : null),
+  });
+  const next = incoming.map(clean);
+  if (base?.length === 1 && next.length === 1) {
+    const old = base[0]!;
+    const fresh = next[0]!;
+    return [{
+      ...old,
+      name: fresh.name || old.name,
+      qty: fresh.qty ?? old.qty,
+      unit: fresh.unit || old.unit,
+      rate: fresh.rate ?? old.rate,
+      amount: fresh.amount ?? (fresh.rate && (fresh.qty ?? old.qty) ? Math.round(fresh.rate * (fresh.qty ?? old.qty)! * 100) / 100 : old.amount),
+    }];
+  }
+  return next;
+}
+
+export function applyExtraction(base: EntryDraft, extraction: Extraction, now: Date, knownItems: string[] = []): EntryDraft {
   const next: EntryDraft = { ...base };
   next.kind = mergeKind(base.kind, extractionKind(extraction));
+  if (extraction.items?.length) next.items = mergeItems(base.items, extraction.items);
+  const billKind = next.kind === "sale" || next.kind === "purchase" || next.kind === "credit_note" || next.kind === "debit_note";
+  if (extraction.party && billKind && partyIsItem(extraction.party, next.items, knownItems)) {
+    // "Party: Cement" when Cement is the item bought: not a party.
+    extraction = { ...extraction, party: null };
+  }
   if (extraction.party && extraction.party.trim().toLowerCase() !== base.party.toLowerCase()) {
     next.party = extraction.party.trim().replace(/\s+/g, " ").slice(0, 80);
   }
@@ -604,6 +664,14 @@ export function applyExtraction(base: EntryDraft, extraction: Extraction, now: D
   if (extraction.invoice_no) next.invoiceNo = extraction.invoice_no.toUpperCase().slice(0, 24);
   if (extraction.date) next.date = extraction.date;
   if (extraction.payment_mode) next.mode = extraction.payment_mode === "cash" ? "Cash" : extraction.payment_mode === "bank" ? "Bank" : "Credit";
+  // A Cash party set only because the mode was Cash/Bank goes away when the mode becomes Credit.
+  if (next.mode === "Credit" && /^(cash|cash purchase|cash sales?)$/i.test(next.party) && !base.partyId) {
+    next.party = "";
+    next.partyFor = "";
+  }
+  if ((next.kind === "sale" || next.kind === "purchase") && !next.party && base.partyAsked && !extraction.party && extraction.payment_mode && extraction.payment_mode !== "credit") {
+    next.party = "Cash";
+  }
   if (extraction.gstin) next.gstin = extraction.gstin.toUpperCase();
   if (extraction.phone) next.phone = normalizePhone(extraction.phone) ?? "";
   if (extraction.from_account) next.fromAccount = extraction.from_account;
@@ -614,6 +682,7 @@ export function applyExtraction(base: EntryDraft, extraction: Extraction, now: D
   if (extraction.state) next.partyState = extraction.state;
   if (extraction.journal_lines?.length) next.journalLines = extraction.journal_lines;
   if (!next.party && extraction.expense_head && next.kind === "payment") next.party = extraction.expense_head;
+  if (billKind && extraction.party === null && extraction.items?.length && !next.items?.length) next.items = mergeItems(base.items, extraction.items);
   if (!next.party && next.kind === "payment" && next.raw) {
     const exp = matchExpenseHead(next.raw);
     if (exp) next.party = exp;
@@ -635,7 +704,7 @@ export function applyExtraction(base: EntryDraft, extraction: Extraction, now: D
     next.received = null;
     next.receivedFull = false;
   }
-  return next;
+  return settleItems(next, knownItems);
 }
 
 export function nextQuestion(draft: EntryDraft): { field: AskField; text: string } | null {
@@ -648,14 +717,29 @@ export function nextQuestion(draft: EntryDraft): { field: AskField; text: string
   if (draft.kind === "out") {
     return { field: "kind", text: "Ye purchase bill hai ya payment diya hai? (purchase / payment)" };
   }
-  if (!draft.party && draft.kind !== "contra" && draft.kind !== "journal") {
-    return { field: "party", text: "Party ka naam kya hai?" };
-  }
+  const billEntry = draft.kind === "sale" || draft.kind === "purchase";
+  const item = draft.items?.length === 1 ? draft.items[0]! : null;
   if (!draft.amount) {
+    if (item?.qty) {
+      return { field: "amount", text: item.name + " ka rate kitna hai? (jaise per " + (item.unit || "pcs") + " 50) ya total amount likhiye." };
+    }
     return { field: "amount", text: "Amount kitna hai? (jaise 1 lac, 50k, 11800)" };
+  }
+  if (!billEntry && !draft.party && draft.kind !== "contra" && draft.kind !== "journal") {
+    return { field: "party", text: "Party ka naam kya hai?" };
   }
   if ((draft.kind === "sale" || draft.kind === "purchase" || draft.kind === "credit_note" || draft.kind === "debit_note") && draft.gstRate === null) {
     return { field: "gstRate", text: "GST kitna % hai? (0, 5, 12, 18 ya 28)" };
+  }
+  if (billEntry && !draft.party) {
+    const who = draft.kind === "purchase" ? "Kisse kharida (supplier / party ka naam)" : "Kisko becha (customer / party ka naam)";
+    if (draft.mode === "Credit") {
+      return { field: "party", text: "Credit (udhaar) entry ke liye " + (draft.kind === "purchase" ? "supplier" : "customer") + " / party ka naam chahiye. Naam likhiye." };
+    }
+    return { field: "partyMode", text: who + " aur payment kaise hua — Cash, UPI/Bank ya Credit? (skip karna ho to skip likhiye)" };
+  }
+  if (!draft.party && draft.kind !== "contra" && draft.kind !== "journal") {
+    return { field: "party", text: "Party ka naam kya hai?" };
   }
   if ((draft.kind === "sale" || draft.kind === "purchase") && !draft.receivedFull && (draft.received ?? 0) > totals(draft).total + 0.5) {
     return {
@@ -743,8 +827,17 @@ export function confirmationText(
     lines.push("From: " + (draft.fromAccount || "Cash") + " -> To: " + (draft.toAccount || "Bank Account"));
   } else if (draft.kind === "journal" && draft.journalLines?.length) {
     lines.push("Lines: " + draft.journalLines.map((l) => l.side + " " + l.ledger + " " + inr(l.amount)).join(" | "));
+  } else if (/^(cash|cash purchase|cash sales?)$/i.test(draft.party)) {
+    lines.push("Party: Cash" + (draft.kind === "purchase" ? " (cash purchase)" : draft.kind === "sale" ? " (cash sale)" : ""));
   } else {
-    lines.push("Party: " + draft.party + (draft.partyStatus === "existing" ? " (existing party)" : draft.partyStatus === "new" ? " (new party, list me jod dunga)" : ""));
+    lines.push("Party: " + draft.party + (draft.partyStatus === "existing" ? " (existing party)" : draft.partyStatus === "new" && !partyIsItem(draft.party, draft.items) ? " (new party, list me jod dunga)" : ""));
+  }
+  if (bill && draft.items?.length) {
+    for (const line of draft.items) {
+      const qty = line.qty ? line.qty.toLocaleString("en-IN", { maximumFractionDigits: 3 }) + (line.unit ? " " + line.unit : "") : "";
+      const rate = line.rate ? inr(line.rate) + (line.unit ? "/" + line.unit : "") : "";
+      lines.push("Item: " + line.name + (qty ? " — " + qty : "") + (qty && rate ? " × " + rate : rate ? " @ " + rate : ""));
+    }
   }
   lines.push("Date: " + displayDate(draft.date));
   if (bill && (draft.gstRate ?? 0) > 0) {
@@ -761,7 +854,7 @@ export function confirmationText(
   } else {
     lines.push("Amount: " + inr(t.total) + (bill ? " (GST 0%)" : ""));
   }
-  lines.push("Mode: " + (draft.mode || defaultMode(draft.kind)));
+  lines.push("Mode: " + (draft.mode || defaultMode(draft.kind)) + (!draft.mode && bill ? " (payment mode nahi bataya, isliye Credit maana — cash/upi ho to likh dijiye)" : ""));
   const paidNow = receivedNow(draft);
   if (bill && paidNow > 0) {
     const sale = draft.kind === "sale";
@@ -772,9 +865,20 @@ export function confirmationText(
   if (draft.reference) lines.push("Original Bill Ref: " + draft.reference);
   if (info.billAdjustment) lines.push("Bill Adjust: " + info.billAdjustment);
   if (info.doubleEntry) lines.push("Dr/Cr: " + info.doubleEntry);
-  if (bill) lines.push("GSTIN: " + (draft.gstin || "nahi diya, unregistered maana (GSTIN ho to likh dijiye)"));
+  if (bill) {
+    const gstCharged = (draft.gstRate ?? 0) > 0;
+    if (draft.gstin === "UNREGISTERED") {
+      lines.push("GSTIN: unregistered" + (gstCharged ? " (unregistered supplier GST nahi laga sakta — GST " + draft.gstRate + "% hai, GSTIN check kar lijiye; ITC nahi milega)" : ""));
+    } else if (draft.gstin) {
+      lines.push("GSTIN: " + draft.gstin);
+    } else if (gstCharged) {
+      lines.push("GSTIN: nahi diya (GST bill par ho to likh dijiye; ITC ke liye zaroori hai)");
+    } else {
+      lines.push("GSTIN: nahi diya, unregistered maana (GSTIN ho to likh dijiye)");
+    }
+  }
   if (info.duplicateWarning) lines.push("", "Alert: " + info.duplicateWarning);
   if (t.total > 10000) lines.push("Note: Rs 10,000 se zyada ki entry hai — details dhyan se verify karke haan likhein.");
-  lines.push("", "Save karne ke liye haan likhiye. Badalna ho to likh dijiye (jaise: receipt hai, purchase hai, date 12-12-2026, cash" + (bill ? ", 50000 advance mila" : "") + "), ya cancel.");
+  lines.push("", "Save karne ke liye haan likhiye. Badalna ho to likh dijiye (jaise: receipt hai, purchase hai, date 12-12-2026, cash" + (bill ? ", party Ramesh, item cement, 50000 advance mila" : "") + "), skip ya cancel.");
   return lines.join("\n");
 }

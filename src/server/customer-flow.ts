@@ -46,6 +46,16 @@ import { aiEnabled, aiSettingsFromEnv, type FetchLike } from "@/lib/desk/nlu-ai"
 import { allCategories } from "@/lib/money/categories";
 import { STOCK_HELP } from "@/lib/stock/report";
 import { handleStockIntake, handleStockText, isStockIntake, startItemFromAi } from "@/server/stock";
+import { readStockCommand } from "@/lib/stock/parse";
+import {
+  applyPendingEdit,
+  isCashParty,
+  isNewTransactionMessage,
+  isReportMessage,
+  isSkipCommand,
+  isStockAddMessage,
+  readPendingEdit,
+} from "@/lib/desk/items";
 
 type CustomerClient = NonNullable<Awaited<ReturnType<typeof loadClient>>>;
 
@@ -116,6 +126,7 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
     return;
   }
   let intake = await openIntake(client.id);
+
   const cancelConfirm = intake ? readCancelConfirm(intake.parsed) : null;
   if (intake && cancelConfirm) {
     const trimmed = body.trim().toLowerCase();
@@ -149,7 +160,38 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
     // A new command: the stock draft was dropped, handle the message as new.
     intake = null;
   }
-  const draft = intake ? readEntryDraft(intake.parsed) : null;
+  let draft = intake ? readEntryDraft(intake.parsed) : null;
+  if (intake && draft && isSkipCommand(body)) {
+    await prisma.intake.update({ where: { id: intake.id }, data: { status: "CANCELLED" } });
+    await botReply(client, "Theek hai, ye entry chhod di (skip). Kuch save nahi hua. Ab naya message bhej sakte hain, jaise: add stock cement · cash balance · Ramesh se 5000 mila.", false);
+    return;
+  }
+  if (intake && draft) {
+    // Labelled corrections: "party Ramesh", "supplier X", "item cement", "mode cash", "gstin ...".
+    const edit = readPendingEdit(body);
+    if (edit) {
+      await ask(client, intake.id, applyPendingEdit(draft, edit), "✏️ Badal diya.");
+      return;
+    }
+    // A new topic while an entry is pending: drop the old entry and handle the new message as new.
+    const stockRows = isStockAddMessage(body) || /^\s*(stock|item)\b/i.test(body)
+      ? await prisma.stockItem.findMany({ where: { clientId: client.id }, select: { id: true, name: true, aliases: true, unit: true }, take: 5000 })
+      : [];
+    const stockCommand = stockRows.length || isStockAddMessage(body) || /^\s*(stock|item)\b/i.test(body) ? readStockCommand(body, stockRows, new Date()) : null;
+    const stockAdd = Boolean(stockCommand && stockCommand.kind === "add_item" && isStockAddMessage(body));
+    const otherStock = Boolean(stockCommand && stockCommand.kind !== "add_item" && /^\s*(stock|items|inventory)\b/i.test(body));
+    const report = isReportMessage(body);
+    const fresh = isNewTransactionMessage(body) && !/^(haan|nahi)\b/i.test(body.trim()) && !/\b(advance|adv|received|recd|mila tha|de diya tha)\b/i.test(body) && draft.asking !== "received";
+    if (stockAdd || otherStock || report || fresh) {
+      await prisma.intake.update({ where: { id: intake.id }, data: { status: "CANCELLED" } });
+      if (stockAdd || otherStock) {
+        await handleStockText(client, body);
+        return;
+      }
+      intake = null;
+      draft = null;
+    }
+  }
   if (intake && isBatchIntake(intake.parsed)) {
     await handleBatchText(client, intake, body);
     return;
@@ -210,6 +252,7 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
     knownParties: partyRows.map((p) => p.name),
     knownItems: itemRows.map((i) => i.name),
   });
+  const knownItems = itemRows.map((i) => i.name);
   if (understood.error) {
     console.warn("[nlu] fell back to rules:", understood.error);
   }
@@ -225,6 +268,7 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
   const intent = extraction.intent;
 
   if (intent === "help") {
+    if (draft && intake) await prisma.intake.update({ where: { id: intake.id }, data: { status: "CANCELLED" } });
     await botReply(client, HELP_TEXT + "\n\n" + MONEY_HELP + "\n\n" + STOCK_HELP, false);
     return;
   }
@@ -320,7 +364,7 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
       return;
     }
     if (ENTRY_INTENTS.has(intent) || hasEntryFields(extraction)) {
-      await ask(client, intake.id, applyExtraction(draft, extraction, now));
+      await ask(client, intake.id, applyExtraction(draft, extraction, now, knownItems));
       return;
     }
     if (intent === "greeting") {
@@ -336,7 +380,7 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
     return;
   }
   if ((ENTRY_INTENTS.has(intent) && intent !== "clarify_reply") || (hasEntryFields(extraction) && extraction.amount)) {
-    const next = applyExtraction(emptyEntryDraft(body.slice(0, 500)), extraction, now);
+    const next = applyExtraction(emptyEntryDraft(body.slice(0, 500)), extraction, now, knownItems);
     const created = await prisma.intake.create({
       data: { workspaceId: client.workspaceId, clientId: client.id, raw: body, parsed: next, status: "ASKING", expiresAt: new Date(Date.now() + INTAKE_MS) },
     });
@@ -365,6 +409,7 @@ function hasEntryFields(extraction: Extraction): boolean {
 async function ask(client: CustomerClient, intakeId: string, draft: EntryDraft, preface = "") {
   let question = nextQuestion(draft);
   const next: EntryDraft = { ...draft, asking: question?.field ?? "" };
+  if (question?.field === "partyMode" || question?.field === "party") next.partyAsked = true;
   if (!question && next.party && next.partyFor !== partyLookupKey(next)) {
     const found = matchParty(await listParties(client), { name: next.party, gstin: next.gstin, phone: next.phone });
     next.partyFor = partyLookupKey(next);
@@ -469,6 +514,7 @@ async function listParties(client: CustomerClient): Promise<PartyRecord[]> {
 
 /** The party the entry belongs to: the matched one (filling in missing details) or a new one. Returns its name. */
 async function ensureParty(client: CustomerClient, draft: EntryDraft): Promise<string> {
+  if (isCashParty(draft.party)) return "Cash";
   const parties = await listParties(client);
   const chosen = draft.partyId ? parties.find((party) => party.id === draft.partyId) : undefined;
   const found = chosen ? { kind: "existing" as const, party: chosen } : matchParty(parties, { name: draft.party, gstin: draft.gstin, phone: draft.phone });
