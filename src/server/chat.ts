@@ -651,7 +651,7 @@ export async function storeInbound(workspaceId: string, inbound: InboundMessage)
     try {
       const workspace = await prisma.workspace.findUnique({ where: { id: workspaceId }, select: { customerPhone: true } });
       if (workspace?.customerPhone === phone) {
-        await handleCustomerText(workspaceId, client.id, inbound.content.body);
+        await handleCustomerText(workspaceId, client.id, inbound.content.body, inbound.waMessageId);
       } else {
         await handleClientText(workspaceId, client.id, inbound.content.body);
       }

@@ -1,6 +1,6 @@
 import { createHash } from "crypto";
 
-export type VoucherKind = "SALES" | "PURCHASE" | "PAYMENT" | "RECEIPT" | "CONTRA";
+export type VoucherKind = "SALES" | "PURCHASE" | "PAYMENT" | "RECEIPT" | "CONTRA" | "CREDIT_NOTE" | "DEBIT_NOTE" | "JOURNAL";
 
 export function postingKey(parts: string[]): string {
   const body = parts.map((part) => part.trim().toLowerCase()).join("|");

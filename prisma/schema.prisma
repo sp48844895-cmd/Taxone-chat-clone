@@ -83,6 +83,7 @@ model Workspace {
   bankAccount   String                @default("")
   bankIfsc      String                @default("")
   upiId         String                @default("")
+  businessState String                @default("")
   disabledAt    DateTime?
   createdAt     DateTime              @default(now())
   updatedAt     DateTime              @updatedAt
@@ -119,6 +120,7 @@ model Workspace {
   moneyFiles    MoneyAttachment[]
   stockItems    StockItem[]
   stockMoves    StockMovement[]
+  accountingAuditLogs AccountingAuditLog[]
 }
 
 model User {
@@ -165,6 +167,7 @@ model Client {
   name          String
   phone         String
   gstin         String?
+  businessState   String    @default("")
   notes         String    @default("")
   tallyMode     TallyPosting @default(AUTO)
   tallyConfidence Float    @default(0.8)
@@ -307,6 +310,9 @@ enum VoucherKind {
   PAYMENT
   RECEIPT
   CONTRA
+  CREDIT_NOTE
+  DEBIT_NOTE
+  JOURNAL
 }
 
 enum StatementSource {
@@ -469,6 +475,7 @@ enum VoucherStatus {
   QUEUED
   PUSHED
   FAILED
+  CANCELLED
 }
 
 model TallyJob {
@@ -649,6 +656,9 @@ model VoucherDraft {
   error          String?
   /// Receipt / payment taken at bill time: the sale or purchase voucher it was taken against.
   billId         String?
+  reference      String        @default("")
+  waMessageId    String?
+  ledgerEntries  Json?
   lines          VoucherLine[]
   stockMoves     StockMovement[]
   createdAt      DateTime      @default(now())
@@ -997,4 +1007,25 @@ model AiUsage {
   @@index([workspaceId, createdAt])
   @@index([createdAt])
   @@index([kind, createdAt])
+}
+
+/// Immutable audit trail for every accounting entry created, cancelled, or edited.
+model AccountingAuditLog {
+  id            String    @id @default(cuid())
+  workspaceId   String
+  clientId      String?
+  actor         String
+  action        String
+  voucherId     String?
+  voucherNumber String    @default("")
+  waMessageId   String?
+  rawMessage    String    @default("")
+  payload       Json?
+  result        String    @default("OK")
+  createdAt     DateTime  @default(now())
+  workspace     Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, createdAt])
+  @@index([clientId, createdAt])
+  @@index([voucherId])
 }

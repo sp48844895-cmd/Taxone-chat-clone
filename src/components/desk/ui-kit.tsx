@@ -16,7 +16,7 @@ export function shortDate(value: string): string {
   return date.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
 }
 
-const KIND: Record<string, string> = { SALES: "Sales", PURCHASE: "Purchase", PAYMENT: "Payment", RECEIPT: "Receipt", CONTRA: "Contra", JOURNAL: "Journal" };
+const KIND: Record<string, string> = { SALES: "Sales", PURCHASE: "Purchase", PAYMENT: "Payment", RECEIPT: "Receipt", CONTRA: "Contra", CREDIT_NOTE: "Credit Note", DEBIT_NOTE: "Debit Note", JOURNAL: "Journal" };
 export function kindLabel(kind: string): string {
   return KIND[kind] ?? kind.charAt(0) + kind.slice(1).toLowerCase();
 }
@@ -25,7 +25,7 @@ const STATUS: Record<string, { label: string; variant: "success" | "warning" | "
   PUSHED: { label: "Saved", variant: "success" },
   QUEUED: { label: "Saved", variant: "success" },
   DRAFT: { label: "Draft", variant: "warning" },
-  FAILED: { label: "Failed", variant: "error" },
+  FAILED: { label: "Failed", variant: "error" }, CANCELLED: { label: "Cancelled", variant: "secondary" },
   CONFIRMED: { label: "Confirmed", variant: "info" },
 };
 export function StatusBadge({ status }: { status: string }) {

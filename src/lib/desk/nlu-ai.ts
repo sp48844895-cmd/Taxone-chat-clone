@@ -41,7 +41,7 @@ const TOOL = {
     properties: {
       intent: {
         type: "string",
-        enum: ["sale", "purchase", "payment", "receipt", "add_client", "report", "help", "greeting", "cancel", "confirm", "deny", "clarify_reply", "income", "expense", "unknown"],
+        enum: ["sale", "purchase", "payment", "receipt", "contra", "credit_note", "debit_note", "journal", "add_client", "report", "cancel_last_entry", "send_reminder", "daily_summary", "advice", "help", "greeting", "cancel", "confirm", "deny", "clarify_reply", "income", "expense", "unknown"],
       },
       kind_certain: { type: "boolean", description: "False when the entry type is a guess (money came in or went out, but sale vs payment is not said)." },
       party: { type: ["string", "null"], description: "Party / firm / person name, copied exactly as the customer wrote it (same spelling and capital letters), e.g. Ayush Enterprises." },
@@ -54,13 +54,34 @@ const TOOL = {
       gstin: { type: ["string", "null"] },
       phone: { type: ["string", "null"] },
       email: { type: ["string", "null"] },
-      report_kind: { type: ["string", "null"], enum: ["sales", "purchases", "outstanding", "bank", "gst", null] },
+      report_kind: { type: ["string", "null"], enum: ["sales", "purchases", "outstanding", "bank", "gst", "daybook", "cash_balance", "bank_balance", "party_ledger", "receivables", "payables", "stock", "profit_loss", "balance_sheet", "gst_summary", null] },
       category: { type: ["string", "null"], description: "For income / expense only: a short category such as Fuel, Rent, Salary, Food & Tea, Travel, Interest." },
       received_amount: {
         type: ["number", "null"],
         description: "Sale or purchase bill only: rupees already received from the party (sale) or paid to the party (purchase) at bill time, i.e. advance or part payment. '2 lakh ka bill bana, party ne 1 lakh de diya' -> amount 200000, received_amount 100000. Null when not said.",
       },
       received_full: { type: ["boolean", "null"], description: "Sale or purchase bill only: true when they say the whole bill was paid at bill time (poora payment mil gaya, full paid)." },
+      from_account: { type: ["string", "null"], description: "Contra only: source Cash or Bank ledger (e.g. Cash, HDFC Bank, SBI Bank)." },
+      to_account: { type: ["string", "null"], description: "Contra only: destination Cash or Bank ledger (e.g. HDFC Bank, Cash, SBI Bank)." },
+      bank_name: { type: ["string", "null"], description: "Specific bank name if mentioned (e.g. HDFC Bank, SBI Bank)." },
+      expense_head: { type: ["string", "null"], description: "Expense head for business payment/expense (e.g. Electricity Expense, Rent Expense)." },
+      reference: { type: ["string", "null"], description: "Original invoice or bill reference for Credit Note, Debit Note, or bill-wise Receipt/Payment." },
+      narration: { type: ["string", "null"], description: "Short narration or reason for the entry." },
+      state: { type: ["string", "null"], description: "Indian state name or 2-digit GST state code if mentioned for party." },
+      advice_reply: { type: ["string", "null"], description: "For intent advice only: short general accounting/GST answer in user language, ending with a note to confirm final compliance with a CA." },
+      journal_lines: {
+        type: ["array", "null"],
+        description: "For intent journal (accountant/owner only): balanced DR and CR ledger lines.",
+        items: {
+          type: "object",
+          properties: {
+            ledger: { type: "string" },
+            side: { type: "string", enum: ["DR", "CR"] },
+            amount: { type: "number" },
+          },
+          required: ["ledger", "side", "amount"],
+        },
+      },
     },
     required: ["intent"],
   },
@@ -85,32 +106,41 @@ function describeDraft(draft: EntryDraft | null): string {
 
 export function systemPrompt(context: NluContext): string {
   const today = indiaDate(context.now);
+  const role = context.userRole ?? "owner";
+  const state = context.businessState || "unknown";
+  const parties = context.knownParties?.length ? context.knownParties.slice(0, 40).join(", ") : "none";
+  const items = context.knownItems?.length ? context.knownItems.slice(0, 40).join(", ") : "none";
   return [
-    "You read WhatsApp messages from a small Indian business owner who keeps their accounts (business books) by chatting with a bot.",
-    "Messages are in Hinglish, Hindi or English, often casual and with typos. Today is " + today + " (India).",
-    "Call record_message exactly once with what the latest message means.",
-    "Intents: sale (they sold / billed a customer), purchase (they bought / got a supplier bill), receipt (money received from a party),",
-    "payment (money paid to a party), add_client (save a party's contact details), report (they ask for a summary/report/hisab),",
-    "help, greeting, cancel, confirm (haan/yes to save the shown summary), deny (nahi to the summary), clarify_reply (an answer to the bot's question or a correction to the pending entry),",
-    "income (money that came in and is not a sale to a party: own salary, interest, rent received, commission, refund, gift),",
-    "expense (day-to-day spending that is not a supplier purchase bill: petrol, rent paid, chai, electricity, staff salary, travel, repairs, recharge), unknown.",
-    "Rules:",
-    "- 'X se 1 lac aaya' with GST mentioned ('+ 18% gst') is a sale to party X: intent sale, kind_certain=true. 'X ko 1 lac diya + 18% gst' is a purchase from X.",
-    "- Without any GST, 'X se 1 lac aaya' does not say whether it was a sale or a payment received: use intent receipt with kind_certain=false. 'X ko 50k diya' is the same for out: payment with kind_certain=false.",
-    "- The amount is before GST unless they say it includes GST (milake, including, inclusive, total).",
-    "- Only set kind_certain=true when the type is clear (sale, bill banaya, becha, purchase, kharida, payment mila, payment diya, receipt).",
-    "- Mentioning GST or a percent inside an entry does not make it a report. Report only when they ask to see a summary/report/statement.",
-    "- '1 lac aaya + 18% gst' means amount 100000 with GST on top: amount_includes_gst=false, gst_rate=18.",
-    "- When there is a pending entry and the message answers the bot's question or corrects a value (e.g. 'amount to 1 lac bola bhai', 'sale hai', 'milake', 'pehle wala'), use clarify_reply (or the entry type if they name it) and fill only the fields the message gives.",
-    "- When the message names or answers the entry type (sale hai, payment tha, purchase), set intent to that type with kind_certain=true instead of clarify_reply.",
-    "- A bill with money taken at the same time ('2 lakh ka bill bana aur party ne 1 lakh de diya', '50k advance mila') stays a sale (or purchase): amount is the bill amount and received_amount is the advance / part payment.",
-    "- A statement with an amount ('Ramesh ka 5000 baki hai', 'Suresh ko 2000 dena hai') is not a report. Use report only when they clearly ask to see a summary, hisab, list, details or statement.",
-    "- When you cannot tell what entry the customer wants, use unknown. Do not guess a report for it.",
-    "- Never invent values. Leave fields null when not said.",
-    "- Do not correct, translate or respell anything. Copy party names exactly as written, even if they look misspelled. Copy the amount exactly as written.",
-    "- Keep the full party name exactly as written, including words like Party, Customer, Supplier, Traders (e.g. 'sale to Test Party' -> party 'Test Party').",
-  ].join("\n") +
-    "\n\nPending entry: " + describeDraft(context.draft);
+    "You are Taxone, a WhatsApp accounting assistant for Indian business owners, retailers, and accountants using Taxone Books.",
+    "Messages arrive in Hindi, Hinglish, or English (often casual or with typos). Call record_message exactly once with structured JSON.",
+    "You never write to books yourself: the backend validates, computes GST and double-entry Dr/Cr in code, and saves only after explicit user confirmation.",
+    "",
+    "CONTEXT:",
+    "today: " + today + " (India) | user_role: " + role + " | business_state: " + state,
+    "known_parties: " + parties,
+    "known_items: " + items,
+    "Pending entry: " + describeDraft(context.draft),
+    "",
+    "SUPPORTED INTENTS:",
+    "- Vouchers: sale, purchase, receipt, payment, contra (cash<->bank or bank<->bank), credit_note (sales return/discount), debit_note (purchase return), journal (accountant/owner adjustments only).",
+    "- Masters: add_client (create/update party with GSTIN/state/phone/email).",
+    "- Reports (intent=report + report_kind): daybook, cash_balance, bank_balance, party_ledger, receivables, payables, stock, profit_loss, balance_sheet, gst_summary, sales, purchases, outstanding, bank, gst.",
+    "- Actions: cancel_last_entry (undo/cancel last saved voucher), send_reminder (payment reminder), daily_summary (today summary), advice (general accounting/GST question), income, expense, help, greeting, cancel, confirm, deny, clarify_reply, unknown.",
+    "",
+    "STRICT RULES:",
+    "1. Never guess missing amount, party, quantity, rate, or date. Leave missing fields null so the backend asks ONE clear question at a time.",
+    "2. If date is not stated, leave null (backend defaults to today). Resolve relative dates like aaj, kal, parso, pichle somvar into YYYY-MM-DD against today.",
+    "3. Normalize Hinglish amounts: 5k=5000, 5 hazar=5000, 1.5 lakh=150000, dedh lakh=150000, paanch sau=500.",
+    "4. Copy party and item names EXACTLY as typed by the user (same spelling/capitalization, including words like Party, Customer, Supplier, Traders). Backend handles fuzzy matching and disambiguation.",
+    "5. Payment mode normalization: cash/nagad => cash; UPI/GPay/PhonePe/Paytm/NEFT/RTGS/IMPS/cheque/bank => bank; udhaar/baki/credit => credit.",
+    "6. Never calculate GST/tax yourself. Only extract gst_rate and amount_includes_gst (true if milake/inclusive/total, false if plus/extra/+18%, null if unstated). Backend computes CGST+SGST vs IGST from business_state and party state.",
+    "7. Entry disambiguation: X se 1 lac aaya + 18% gst => sale (kind_certain=true); without GST, X se 1 lac aaya => receipt (kind_certain=false); X ko 50k diya => payment (kind_certain=false).",
+    "8. Bill with advance/part payment (2 lakh ka bill, 1 lakh mila) => sale/purchase with amount=200000, received_amount=100000.",
+    "9. Statements carrying an amount (Ramesh ka 5000 baki hai) are NOT reports. Use report only when asking for a summary, balance, list, ledger, or statement.",
+    "10. For general accounting/GST advice questions, use intent=advice and put a short, simple answer in advice_reply in the user language, ending with a note to confirm final compliance with a CA.",
+    "11. Never invent discounts, items, parties, or values the user did not mention.",
+    "12. If the message is unrelated to accounting/books, use intent=unknown.",
+  ].join("\n");
 }
 
 function userContent(text: string, context: NluContext): string {

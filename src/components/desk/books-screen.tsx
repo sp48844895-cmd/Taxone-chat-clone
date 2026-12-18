@@ -47,6 +47,8 @@ type Detail = {
     sgst: string;
     igst: string;
     error: string | null;
+    reference?: string;
+    ledgerEntries?: { ledger: string; side: "DR" | "CR"; amount: number; group?: string }[] | null;
     lines: { id: string; description: string; amount: string; hsn: string; quantity: string }[];
     client: { name: string };
   };
@@ -125,6 +127,31 @@ export function BooksScreen() {
         </div>
         {voucher.error ? <p className="rounded-lg bg-error-container px-3 py-2 text-sm text-on-error-container print:hidden">{voucher.error}</p> : null}
         {detail.invoice ? <InvoiceView invoice={detail.invoice} /> : null}
+        {Array.isArray(voucher.ledgerEntries) && voucher.ledgerEntries.length > 0 ? (
+          <section className="rounded-xl border bg-card print:hidden">
+            <header className="flex items-center justify-between border-b px-5 py-3">
+              <h2 className="font-display text-xl font-semibold">Accounting Entry (Dr / Cr)</h2>
+              {voucher.reference ? <span className="text-xs text-muted-foreground">Ref: {voucher.reference}</span> : null}
+            </header>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="bg-surface-low text-xs font-bold text-muted-foreground">
+                  <tr><th className="px-5 py-2.5">Ledger</th><th className="px-3 py-2.5">Group</th><th className="px-3 py-2.5 text-right">Debit (Dr)</th><th className="px-5 py-2.5 text-right">Credit (Cr)</th></tr>
+                </thead>
+                <tbody className="divide-y">
+                  {voucher.ledgerEntries.map((entry, idx) => (
+                    <tr key={idx}>
+                      <td className="px-5 py-2 font-medium">{entry.ledger}</td>
+                      <td className="px-3 py-2 text-xs text-muted-foreground">{entry.group || "—"}</td>
+                      <td className="num px-3 py-2 text-right font-mono">{entry.side === "DR" ? inr(entry.amount, 2) : "—"}</td>
+                      <td className="num px-5 py-2 text-right font-mono">{entry.side === "CR" ? inr(entry.amount, 2) : "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        ) : null}
         <section className="rounded-xl border bg-card print:hidden">
           <header className="border-b px-5 py-3"><h2 className="font-display text-xl font-semibold">Activity log</h2></header>
           <ul className="divide-y text-sm">
@@ -139,9 +166,9 @@ export function BooksScreen() {
   return (
     <Page wide>
       <section className="flex flex-wrap items-end gap-3 rounded-xl border bg-card p-4">
-        <Field label="Voucher Type"><Select value={kind} onChange={setKind} options={[["", "All Types"], ["SALES", "Sales"], ["PURCHASE", "Purchase"], ["PAYMENT", "Payment"], ["RECEIPT", "Receipt"], ["CONTRA", "Contra"]]} /></Field>
+        <Field label="Voucher Type"><Select value={kind} onChange={setKind} options={[["", "All Types"], ["SALES", "Sales"], ["PURCHASE", "Purchase"], ["PAYMENT", "Payment"], ["RECEIPT", "Receipt"], ["CONTRA", "Contra"], ["CREDIT_NOTE", "Credit Note"], ["DEBIT_NOTE", "Debit Note"], ["JOURNAL", "Journal"]]} /></Field>
         {(data?.clients.length ?? 0) > 1 ? <Field label="Client"><Select value={clientId} onChange={setClientId} options={[["", "All clients"], ...(data?.clients ?? []).map((client) => [client.id, client.name] as [string, string])]} /></Field> : null}
-        <Field label="Status"><Select value={status} onChange={setStatus} options={[["", "All statuses"], ["DRAFT", "Draft"], ["PUSHED", "Saved"], ["FAILED", "Failed"]]} /></Field>
+        <Field label="Status"><Select value={status} onChange={setStatus} options={[["", "All statuses"], ["DRAFT", "Draft"], ["PUSHED", "Saved"], ["FAILED", "Failed"], ["CANCELLED", "Cancelled"]]} /></Field>
         <Field label="Source"><Select value={source} onChange={setSource} options={[["", "All sources"], ["WHATSAPP", "WhatsApp"], ["EXCEL", "Excel"], ["BANK", "Bank"], ["PASTE", "Chat entry"], ["MANUAL", "Manual"]]} /></Field>
         <DateRange from={from} to={to} onFrom={setFrom} onTo={setTo} />
         <div className="ml-auto flex gap-2">

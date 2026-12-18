@@ -3,6 +3,9 @@ import "server-only";
 import * as XLSX from "xlsx";
 
 import { prisma } from "@/lib/db";
+import { buildDoubleEntry } from "@/lib/accounting/engine";
+import { isIntraState } from "@/lib/accounting/states";
+import { checkLowStockAlerts, recordAuditLog } from "@/server/accounting-reports";
 import { classifySelfService, selfServiceTitle, type SelfServiceKind } from "@/lib/desk/self-service";
 import { fieldQuestion, nextMissingField, type IntakeDraft, type IntakeField } from "@/lib/desk/fields";
 import { confirmWord, parseAnswer, parseEntry } from "@/lib/desk/parse-entry";
@@ -227,11 +230,11 @@ async function advance(
 }
 
 export async function postIntake(
-  client: { id: string; workspaceId: string; phone: string; name: string; gstin?: string | null },
+  client: { id: string; workspaceId: string; phone: string; name: string; gstin?: string | null; businessState?: string | null },
   intakeId: string,
   draft: IntakeDraft,
   exact?: { taxable: string; tax: string },
-  options: { quiet?: boolean; items?: DocItem[]; raw?: string; stockNotes?: string[]; settle?: { amount: number; mode: string } } = {},
+  options: { quiet?: boolean; items?: DocItem[]; raw?: string; stockNotes?: string[]; settle?: { amount: number; mode: string }; partyState?: string; waMessageId?: string; reference?: string } = {},
 ): Promise<"saved" | "duplicate"> {
   const kind = draft.kind || "SALES";
   const rate = Number(draft.gstRate || "0");
@@ -239,9 +242,9 @@ export async function postIntake(
   const taxable = exact?.taxable ?? (rate > 0 ? (total / (1 + rate / 100)).toFixed(2) : draft.amount);
   const tax = exact?.tax ?? (total - Number(taxable || "0")).toFixed(2);
   // CGST + SGST inside one state, IGST across states. An unregistered party or an unknown state counts as local.
-  const partyState = /^\d{2}/.test(draft.gstin) ? draft.gstin.slice(0, 2) : "";
-  const ownState = /^\d{2}/.test(client.gstin ?? "") ? (client.gstin ?? "").slice(0, 2) : "";
-  const sameState = !partyState || !ownState || partyState === ownState;
+  const ownState = client.gstin || client.businessState || "";
+  const partyState = (draft.gstin && draft.gstin !== "UNREGISTERED" ? draft.gstin : "") || options.partyState || "";
+  const sameState = isIntraState(ownState, partyState);
   const cgst = sameState ? (Number(tax) / 2).toFixed(2) : "";
   const sgst = sameState ? (Number(tax) - Number(cgst)).toFixed(2) : "";
   const igst = sameState ? "" : tax;
@@ -254,8 +257,19 @@ export async function postIntake(
     }
     return "duplicate";
   }
+  const modeKey = /cash/i.test(draft.payment || "") ? "cash" : /bank|upi/i.test(draft.payment || "") ? "bank" : "credit";
+  const doubleEntry = buildDoubleEntry({
+    kind: kind === "PURCHASE" ? "PURCHASE" : "SALES",
+    party: draft.party || "Cash",
+    amount: Number(taxable || total || 0),
+    gstRate: rate,
+    inclusive: false,
+    mode: modeKey,
+    businessState: ownState,
+    partyState,
+  });
   const voucher = existing
-    ? await prisma.voucherDraft.update({ where: { id: existing.id }, data: { status: "PUSHED", error: null, source: "PASTE" } })
+    ? await prisma.voucherDraft.update({ where: { id: existing.id }, data: { status: "PUSHED", error: null, source: "PASTE", ledgerEntries: doubleEntry.entries } })
     : await prisma.voucherDraft.create({
         data: {
           workspaceId: client.workspaceId,
@@ -271,13 +285,27 @@ export async function postIntake(
           sgst,
           igst: igst === "0.00" ? "" : igst,
           gstin: draft.gstin === "UNREGISTERED" ? "" : draft.gstin,
+          reference: options.reference || "",
+          waMessageId: options.waMessageId || null,
+          ledgerEntries: doubleEntry.entries,
           source: "PASTE",
           dedupeKey,
           status: "PUSHED",
-          narration: `Pasted by ${client.name}`,
+          narration: "Saved by " + client.name,
           lines: { create: voucherLines(options.items, { description: draft.party, amount: taxable, gstRate: draft.gstRate }) },
         },
       });
+  await recordAuditLog({
+    workspaceId: client.workspaceId,
+    clientId: client.id,
+    actor: client.name || client.phone,
+    action: "CREATE_" + kind,
+    voucherId: voucher.id,
+    voucherNumber: voucher.voucherNumber,
+    waMessageId: options.waMessageId || null,
+    rawMessage: options.raw || "",
+    payload: { amount: draft.amount, taxable, cgst, sgst, igst, party: draft.party, entries: doubleEntry.entries },
+  });
   if (draft.party) {
     const duplicate = await prisma.party.findFirst({ where: { clientId: client.id, name: { equals: draft.party, mode: "insensitive" } } });
     if (!duplicate) {
@@ -308,7 +336,9 @@ export async function postIntake(
   const settledNote = settled && settled.amount > 0
     ? "\n" + (kind === "PURCHASE" ? "Paid" : "Received") + " " + rupees(settled.amount) + " (" + settled.number + ", " + settled.mode + ") · Baaki " + rupees(Math.max(0, Number(draft.amount || 0) - settled.total)) + "."
     : "";
-  await reply(client, `✅ ${label} save ho gaya: ${draft.party}, ₹${Number(draft.amount || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}, ${voucher.voucherNumber}.` + settledNote + " PDF chahiye to 'pdf bhejo' likhiye." + stock.note + ask);
+  const lowAlerts = kind === "SALES" && stock.note ? await checkLowStockAlerts(client.id) : [];
+  const alertNote = lowAlerts.length ? "\n" + lowAlerts.join("\n") : "";
+  await reply(client, "✅ " + label + " save ho gaya: " + draft.party + ", ₹" + Number(draft.amount || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 }) + ", " + voucher.voucherNumber + "." + settledNote + " PDF chahiye to 'pdf bhejo' likhiye." + stock.note + alertNote + ask);
   return "saved";
 }
 

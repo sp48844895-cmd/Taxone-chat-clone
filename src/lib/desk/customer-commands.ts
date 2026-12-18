@@ -29,21 +29,20 @@ const GSTIN_PATTERN = /\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b/i;
 const DATE_PATTERN = /\b(\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4})\b/;
 
 export const HELP_TEXT = [
-  "Namaste! Main aapka hisab-kitab bot hoon. Entries aise bhejo:",
+  "Namaste! Main aapka Taxone Books accounting assistant hoon. Entries aise bhejo:",
   "",
-  "• Sale: sale to Ramesh Traders rs 11800 inv 101 18% 12-12-2026 cash",
-  "• Purchase: purchase from Sharma Steel rs 5900 inv P22 12% 12-12-2026 credit",
-  "• Payment: payment 5000 to Sharma Steel cash",
-  "• Receipt: receipt 3000 from Ramesh Traders upi",
-  "• Naya client/party: client add Ramesh Traders 9876543210 GSTIN 22AAAAA0000A1Z5",
-  "• Bill ke saath advance / payment: 2 lakh ka bill Ramesh Traders, 1 lakh mila (bill par Received aur Baaki dikhega)",
-  "• Report: sales report, purchase report nov",
-  "• Date wise: 11 dec ki entries · 1-15 dec ka hisab · 16-31 ki sale",
-  "• Party wise: details of Ramesh Traders · Ramesh Traders ka hisab 1-15 dec",
+  "• Sale: Ramesh Traders ko 10000 ka maal becha 18% GST udhaar",
+  "• Purchase: ABC Suppliers se 5000 ka maal kharida bill 1042 12% GST",
+  "• Receipt: Ramesh ne 5k UPI se diye (bill-wise FIFO adjust)",
+  "• Payment: ABC Suppliers ko 8000 NEFT kiya · Bijli bill 2400 cash",
+  "• Contra: Bank se 10000 nikale · Cash 20000 HDFC bank me jama kiya",
+  "• Credit / Debit Note: Ramesh ne 2000 ka maal wapas kiya credit note",
+  "• Party add: client add Mohan Stores 9876543210 GSTIN 23ABCDE1234F1Z5",
+  "• Reports: aaj ka hisab (Day Book) · cash kitna hai · bank balance · Ramesh ka kitna baki hai",
+  "• More reports: kisse kitna lena hai · kisko kitna dena hai · profit kitna hua · balance sheet · GST kitna bharna hai",
+  "• Extras: aaj ka summary · Ramesh ko payment reminder bhejo · last entry cancel karo · pdf bhejo",
   "",
-  "Apni bhasha me seedha bhi likh sakte ho, jaise: chai 50 · maal becha 2000 · item add Cement 250 rs 1200 bag",
-  "",
-  "Kuch detail chhoot gayi to main puch lunga. Chalti entry rokni ho to cancel likho.",
+  "Koi bhi entry aapke 'haan' bolne ke baad hi save hogi. Chalti entry rokni ho to cancel likho.",
 ].join("\n");
 
 export const UNCLEAR_TEXT = [
