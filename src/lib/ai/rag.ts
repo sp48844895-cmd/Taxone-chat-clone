@@ -92,13 +92,15 @@ export function stablePointId(key: string): string {
 async function fetchJson(
   fetchImpl: FetchLike,
   url: string,
-  init: { method: string; headers: Record<string, string>; body: string },
+  init: { method: string; headers: Record<string, string>; body?: string },
   timeoutMs: number,
 ): Promise<{ ok: boolean; status: number; data: unknown }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetchImpl(url, { ...init, signal: controller.signal });
+    // fetch rejects a body on GET/HEAD requests, so only send one for other methods.
+    const { body, ...rest } = init;
+    const res = await fetchImpl(url, { ...rest, ...(init.method === "GET" || init.method === "HEAD" ? {} : { body }), signal: controller.signal } as Parameters<FetchLike>[1]);
     const data = res.ok ? await res.json().catch(() => null) : null;
     return { ok: res.ok, status: res.status, data };
   } finally {
