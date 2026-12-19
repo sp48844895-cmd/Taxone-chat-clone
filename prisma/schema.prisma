@@ -74,61 +74,66 @@ enum MessageStatus {
 }
 
 model Workspace {
-  id            String                @id @default(cuid())
-  name          String
-  slug          String                @unique
+  id                        String                     @id @default(cuid())
+  name                      String
+  slug                      String                     @unique
   /// WhatsApp number of the customer who owns this account. Null for the platform's own desk.
-  customerPhone String?               @unique
-  bankName      String                @default("")
-  bankAccount   String                @default("")
-  bankIfsc      String                @default("")
-  upiId         String                @default("")
-  businessState String                @default("")
-  disabledAt    DateTime?
-  createdAt     DateTime              @default(now())
-  updatedAt     DateTime              @updatedAt
-  members       Membership[]
-  clients       Client[]
-  messages      Message[]
-  templates     Template[]
-  assignments   ClientAssignment[]
-  connectorKeys ConnectorToken[]
-  tallyJobs     TallyJob[]
-  tallyCompanies TallyCompany[]
-  tallyLedgers  TallyLedger[]
-  tallySyncs    TallySync[]
-  tallyGroups   TallyGroup[]
-  tallyStock    TallyStockItem[]
-  tallyVouchers TallyVoucher[]
-  tallyLinks    TallyLink[]
-  vouchers      VoucherDraft[]
-  unknownNumbers UnregisteredAttempt[]
-  statements    BankStatement[]
-  bankTransactions BankTransaction[]
-  ledgerMemory  LedgerMemory[]
-  registers     RegisterImport[]
-  columnMaps    ColumnMap[]
-  tallyAudit    TallyAudit[]
-  approvals     PhoneApproval[]
-  heldMessages  HeldMessage[]
-  parties       Party[]
-  syncLogs      SyncLog[]
-  outbox        OutboxMail[]
-  intakes       Intake[]
-  moneyEntries  MoneyEntry[]
-  moneyCategories MoneyCategory[]
-  moneyFiles    MoneyAttachment[]
-  stockItems    StockItem[]
-  stockMoves    StockMovement[]
-  accountingAuditLogs AccountingAuditLog[]
+  customerPhone             String?                    @unique
+  bankName                  String                     @default("")
+  bankAccount               String                     @default("")
+  bankIfsc                  String                     @default("")
+  upiId                     String                     @default("")
+  businessState             String                     @default("")
+  writesPaused              Boolean                    @default(false)
+  periodLockedBefore        String                     @default("")
+  disabledAt                DateTime?
+  createdAt                 DateTime                   @default(now())
+  updatedAt                 DateTime                   @updatedAt
+  members                   Membership[]
+  clients                   Client[]
+  messages                  Message[]
+  templates                 Template[]
+  assignments               ClientAssignment[]
+  connectorKeys             ConnectorToken[]
+  tallyJobs                 TallyJob[]
+  tallyCompanies            TallyCompany[]
+  tallyLedgers              TallyLedger[]
+  tallySyncs                TallySync[]
+  tallyGroups               TallyGroup[]
+  tallyStock                TallyStockItem[]
+  tallyVouchers             TallyVoucher[]
+  tallyLinks                TallyLink[]
+  vouchers                  VoucherDraft[]
+  unknownNumbers            UnregisteredAttempt[]
+  statements                BankStatement[]
+  bankTransactions          BankTransaction[]
+  ledgerMemory              LedgerMemory[]
+  registers                 RegisterImport[]
+  columnMaps                ColumnMap[]
+  tallyAudit                TallyAudit[]
+  approvals                 PhoneApproval[]
+  heldMessages              HeldMessage[]
+  parties                   Party[]
+  syncLogs                  SyncLog[]
+  outbox                    OutboxMail[]
+  intakes                   Intake[]
+  moneyEntries              MoneyEntry[]
+  moneyCategories           MoneyCategory[]
+  moneyFiles                MoneyAttachment[]
+  stockItems                StockItem[]
+  stockMoves                StockMovement[]
+  accountingAuditLogs       AccountingAuditLog[]
+  processedWhatsAppMessages ProcessedWhatsAppMessage[]
+  partyDefaults             PartyDefault[]
+  misparseLogs              MisparseLog[]
 }
 
 model User {
-  id           String       @id @default(cuid())
-  email        String       @unique
+  id           String             @id @default(cuid())
+  email        String             @unique
   name         String
   passwordHash String
-  createdAt    DateTime     @default(now())
+  createdAt    DateTime           @default(now())
   memberships  Membership[]
   sessions     Session[]
   messages     Message[]          @relation("MessageAuthor")
@@ -162,68 +167,69 @@ model Session {
 }
 
 model Client {
-  id            String    @id @default(cuid())
-  workspaceId   String
-  name          String
-  phone         String
-  gstin         String?
-  businessState   String    @default("")
-  notes         String    @default("")
-  tallyMode     TallyPosting @default(AUTO)
-  tallyConfidence Float    @default(0.8)
-  summaryLanguage SummaryLanguage @default(HINGLISH)
-  email         String    @default("")
-  confirmPosts  Boolean   @default(true)
-  parties       Party[]
-  intakes       Intake[]
-  portalTokens  PortalToken[]
+  id               String             @id @default(cuid())
+  workspaceId      String
+  name             String
+  phone            String
+  gstin            String?
+  businessState    String             @default("")
+  notes            String             @default("")
+  tallyMode        TallyPosting       @default(AUTO)
+  tallyConfidence  Float              @default(0.8)
+  summaryLanguage  SummaryLanguage    @default(HINGLISH)
+  email            String             @default("")
+  confirmPosts     Boolean            @default(true)
+  parties          Party[]
+  intakes          Intake[]
+  portalTokens     PortalToken[]
   identifierPolicy IdentifierPolicy?
-  memberships   Membership[]
-  unreadCount   Int       @default(0)
-  lastMessageAt DateTime?
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
-  workspace     Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  messages      Message[]
-  assignments   ClientAssignment[]
-  tallyLink     TallyLink?
-  vouchers      VoucherDraft[]
-  statements    BankStatement[]
+  memberships      Membership[]
+  unreadCount      Int                @default(0)
+  lastMessageAt    DateTime?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+  workspace        Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  messages         Message[]
+  assignments      ClientAssignment[]
+  tallyLink        TallyLink?
+  vouchers         VoucherDraft[]
+  statements       BankStatement[]
   bankTransactions BankTransaction[]
-  ledgerMemory  LedgerMemory[]
-  registers     RegisterImport[]
-  columnMaps    ColumnMap[]
-  moneyEntries  MoneyEntry[]
-  moneyCategories MoneyCategory[]
-  moneyFiles    MoneyAttachment[]
-  stockItems    StockItem[]
-  stockMoves    StockMovement[]
+  ledgerMemory     LedgerMemory[]
+  registers        RegisterImport[]
+  columnMaps       ColumnMap[]
+  moneyEntries     MoneyEntry[]
+  moneyCategories  MoneyCategory[]
+  moneyFiles       MoneyAttachment[]
+  stockItems       StockItem[]
+  stockMoves       StockMovement[]
+  partyDefaults    PartyDefault[]
 
   @@unique([workspaceId, phone])
   @@index([workspaceId, lastMessageAt])
 }
 
 model Message {
-  id           String           @id @default(cuid())
-  workspaceId  String
-  clientId     String
-  direction    MessageDirection
-  type         MessageType
-  body         String           @default("")
-  templateName String?
-  waMessageId  String?
-  mediaId      String?
-  mediaMime    String?
+  id            String           @id @default(cuid())
+  workspaceId   String
+  clientId      String
+  direction     MessageDirection
+  type          MessageType
+  body          String           @default("")
+  templateName  String?
+  waMessageId   String?
+  mediaId       String?
+  mediaMime     String?
   mediaFilename String?
-  mediaSha256  String?
-  status       MessageStatus
-  error        String?
-  authorId     String?
-  createdAt    DateTime         @default(now())
-  workspace    Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  client       Client           @relation(fields: [clientId], references: [id], onDelete: Cascade)
-  author       User?            @relation("MessageAuthor", fields: [authorId], references: [id], onDelete: SetNull)
-  file         OutboundFile?
+  mediaSha256   String?
+  status        MessageStatus
+  error         String?
+  authorId      String?
+  createdAt     DateTime         @default(now())
+  workspace     Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  client        Client           @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  author        User?            @relation("MessageAuthor", fields: [authorId], references: [id], onDelete: SetNull)
+  file          OutboundFile?
 
   @@unique([workspaceId, waMessageId])
   @@index([clientId, createdAt])
@@ -264,14 +270,14 @@ model ClientAssignment {
 /// Inbound WhatsApp from a number that is not on a client record.
 /// The message body is not stored. The reply contains no client data.
 model UnregisteredAttempt {
-  id           String    @id @default(cuid())
-  workspaceId  String
-  phone        String
-  waMessageId  String    @unique
-  replyStatus  String
-  replyError   String?
-  createdAt    DateTime  @default(now())
-  workspace    Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  id          String    @id @default(cuid())
+  workspaceId String
+  phone       String
+  waMessageId String    @unique
+  replyStatus String
+  replyError  String?
+  createdAt   DateTime  @default(now())
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
   @@index([workspaceId, createdAt])
 }
@@ -333,17 +339,17 @@ enum StatementTxnStatus {
 }
 
 model BankStatement {
-  id          String          @id @default(cuid())
-  workspaceId String
-  clientId    String
-  messageId   String?
-  source      StatementSource
-  filename    String
-  bank        String
-  scanned     Boolean         @default(false)
-  createdAt   DateTime        @default(now())
-  workspace   Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  client      Client          @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  id           String            @id @default(cuid())
+  workspaceId  String
+  clientId     String
+  messageId    String?
+  source       StatementSource
+  filename     String
+  bank         String
+  scanned      Boolean           @default(false)
+  createdAt    DateTime          @default(now())
+  workspace    Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  client       Client            @relation(fields: [clientId], references: [id], onDelete: Cascade)
   transactions BankTransaction[]
 
   @@index([clientId, createdAt])
@@ -406,15 +412,15 @@ enum RegisterStatus {
 }
 
 model ColumnMap {
-  id           String    @id @default(cuid())
-  workspaceId  String
-  clientId     String
-  fingerprint  String
-  mappings     Json
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
-  workspace    Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  client       Client    @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  id          String    @id @default(cuid())
+  workspaceId String
+  clientId    String
+  fingerprint String
+  mappings    Json
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  client      Client    @relation(fields: [clientId], references: [id], onDelete: Cascade)
 
   @@unique([clientId, fingerprint])
 }
@@ -444,25 +450,25 @@ model RegisterImport {
 }
 
 model RegisterRow {
-  id             String       @id @default(cuid())
+  id             String         @id @default(cuid())
   importId       String
   workspaceId    String
   clientId       String
-  invoiceNo      String       @default("")
-  invoiceDate    String       @default("")
-  party          String       @default("")
-  gstin          String       @default("")
-  taxable        String       @default("")
-  cgst           String       @default("")
-  sgst           String       @default("")
-  igst           String       @default("")
-  total          String       @default("")
-  hsn            String       @default("")
-  quantity       String       @default("")
-  unit           String       @default("")
-  confidence     Float        @default(0)
-  dedupeKey      String       @default("")
-  status         String       @default("PENDING")
+  invoiceNo      String         @default("")
+  invoiceDate    String         @default("")
+  party          String         @default("")
+  gstin          String         @default("")
+  taxable        String         @default("")
+  cgst           String         @default("")
+  sgst           String         @default("")
+  igst           String         @default("")
+  total          String         @default("")
+  hsn            String         @default("")
+  quantity       String         @default("")
+  unit           String         @default("")
+  confidence     Float          @default(0)
+  dedupeKey      String         @default("")
+  status         String         @default("PENDING")
   voucherDraftId String?
   error          String?
   import         RegisterImport @relation(fields: [importId], references: [id], onDelete: Cascade)
@@ -632,7 +638,7 @@ model TallyLink {
 }
 
 model VoucherDraft {
-  id             String        @id @default(cuid())
+  id             String          @id @default(cuid())
   workspaceId    String
   clientId       String
   kind           VoucherKind
@@ -641,34 +647,37 @@ model VoucherDraft {
   partyLedger    String
   accountLedger  String
   amount         String
-  narration      String        @default("")
+  narration      String          @default("")
   dedupeKey      String?
-  source         VoucherSource  @default(MANUAL)
-  gstin          String         @default("")
-  taxable        String         @default("")
-  cgst           String         @default("")
-  sgst           String         @default("")
-  igst           String         @default("")
-  dueDate        String         @default("")
-  shipTo         String         @default("")
-  status         VoucherStatus @default(DRAFT)
+  source         VoucherSource   @default(MANUAL)
+  gstin          String          @default("")
+  taxable        String          @default("")
+  cgst           String          @default("")
+  sgst           String          @default("")
+  igst           String          @default("")
+  dueDate        String          @default("")
+  shipTo         String          @default("")
+  status         VoucherStatus   @default(DRAFT)
   tallyVoucherId String?
   error          String?
   /// Receipt / payment taken at bill time: the sale or purchase voucher it was taken against.
   billId         String?
-  reference      String        @default("")
+  /// When this voucher is a reversal of an earlier committed voucher.
+  reversesId     String?
+  reference      String          @default("")
   waMessageId    String?
   ledgerEntries  Json?
   lines          VoucherLine[]
   stockMoves     StockMovement[]
-  createdAt      DateTime      @default(now())
-  updatedAt      DateTime      @updatedAt
-  workspace      Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  client         Client        @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  workspace      Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  client         Client          @relation(fields: [clientId], references: [id], onDelete: Cascade)
 
   @@unique([workspaceId, dedupeKey])
   @@index([clientId, createdAt])
   @@index([billId])
+  @@index([reversesId])
 }
 
 model OutboundFile {
@@ -1049,4 +1058,50 @@ model AiTrainingExample {
 
   @@index([workspaceId, verified, createdAt])
   @@index([flow, verified])
+}
+
+model ProcessedWhatsAppMessage {
+  id          String     @id @default(cuid())
+  wamid       String     @unique
+  workspaceId String?
+  receivedAt  DateTime   @default(now())
+  workspace   Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, receivedAt])
+}
+
+model PartyDefault {
+  id            String    @id @default(cuid())
+  workspaceId   String
+  clientId      String
+  partyKey      String
+  partyName     String
+  defaultMode   String    @default("")
+  defaultBank   String    @default("")
+  lastItemRates Json?
+  uses          Int       @default(1)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  workspace     Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  client        Client    @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@unique([clientId, partyKey])
+  @@index([workspaceId, clientId])
+}
+
+model MisparseLog {
+  id               String    @id @default(cuid())
+  workspaceId      String
+  clientId         String?
+  rawMessage       String
+  parsedIntent     String    @default("")
+  parsedDraft      Json?
+  correctionReason String    @default("")
+  correctionText   String    @default("")
+  waMessageId      String?
+  createdAt        DateTime  @default(now())
+  workspace        Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, createdAt])
+  @@index([clientId, createdAt])
 }

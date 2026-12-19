@@ -6,7 +6,10 @@ import { aiUsageContext, withAiUsageContext } from "@/lib/ai-usage/record";
 import "@/server/ai-usage-store";
 
 import { prisma } from "@/lib/db";
-import { allocateBillsFifo, buildDoubleEntry, formatDoubleEntryLines } from "@/lib/accounting/engine";
+import { allocateBillsFifo, buildDoubleEntry, explainVoucherInPlainHindi, formatDoubleEntryLines, validateVoucherInvariants } from "@/lib/accounting/engine";
+import { matchExactControlCommand } from "@/lib/ai/router";
+import { runFixedBusinessMetric, type FixedMetricName } from "@/server/metrics";
+import { checkWorkspaceWriteGuard, createReversalVoucher, DRAFT_TTL_MS, learnPartyDefault, loadPartyDefault, logMisparse } from "@/server/phase3-trust";
 import { validatePartyGstin } from "@/lib/accounting/states";
 import {
   buildPaymentReminderText,
@@ -62,7 +65,7 @@ import {
 
 type CustomerClient = NonNullable<Awaited<ReturnType<typeof loadClient>>>;
 
-const INTAKE_MS = 2 * 60 * 60 * 1000;
+const INTAKE_MS = DRAFT_TTL_MS;
 const ENTRY_INTENTS = new Set(["sale", "purchase", "payment", "receipt", "contra", "credit_note", "debit_note", "journal", "clarify_reply"]);
 
 /** Asked back when the bot cannot tell what entry the customer wants: nothing is saved and no report is sent. */
@@ -134,21 +137,32 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
   if (intake && cancelConfirm) {
     const trimmed = body.trim().toLowerCase();
     if (!isNegativeCancel(body) && (/^(haan|han|ha|yes|y|ok|okay|confirm|kar do|theek|thik)[s.!]*$/i.test(trimmed) || isAffirmativeConfirm(body))) {
-      await prisma.voucherDraft.update({ where: { id: cancelConfirm.voucherId }, data: { status: "CANCELLED" } });
+      const guard = await checkWorkspaceWriteGuard(client.workspaceId, cancelConfirm.date);
+      if (!guard.allowed) {
+        await botReply(client, guard.reason || "Entry reverse nahi hui, kuch nahi badla.", false);
+        return;
+      }
+      const rev = await createReversalVoucher({
+        workspaceId: client.workspaceId,
+        clientId: client.id,
+        originalVoucherId: cancelConfirm.voucherId,
+        waMessageId: waMessageId ?? null,
+        reason: "User undo: " + cancelConfirm.voucherNumber,
+      });
       await prisma.stockMovement.deleteMany({ where: { voucherId: cancelConfirm.voucherId } });
       await prisma.intake.update({ where: { id: intake.id }, data: { status: "POSTED" } });
       await recordAuditLog({
         workspaceId: client.workspaceId,
         clientId: client.id,
         actor: client.name || client.phone,
-        action: "CANCEL_VOUCHER",
-        voucherId: cancelConfirm.voucherId,
-        voucherNumber: cancelConfirm.voucherNumber,
+        action: "REVERSAL_VOUCHER",
+        voucherId: rev?.reversalId ?? cancelConfirm.voucherId,
+        voucherNumber: rev?.reversalNumber ?? cancelConfirm.voucherNumber,
         waMessageId: waMessageId ?? null,
         rawMessage: body,
-        payload: cancelConfirm,
+        payload: { ...cancelConfirm, reversalId: rev?.reversalId, reversalNumber: rev?.reversalNumber },
       });
-      await botReply(client, "Entry cancel ho gayi: " + cancelConfirm.kind + " " + cancelConfirm.voucherNumber + " (" + cancelConfirm.party + ", Rs " + cancelConfirm.amount + "). Stock movements bhi reverse kar diye gaye hain.");
+      await botReply(client, "Entry reverse ho gayi (" + (rev?.reversalNumber || cancelConfirm.voucherNumber) + "): " + cancelConfirm.kind + " " + cancelConfirm.voucherNumber + " (" + cancelConfirm.party + ", Rs " + cancelConfirm.amount + "). Purani entry audit ke liye safe hai aur reversal entry save ho gayi.");
       return;
     }
     await prisma.intake.update({ where: { id: intake.id }, data: { status: "CANCELLED" } });
@@ -164,7 +178,36 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
     intake = null;
   }
   let draft = intake ? readEntryDraft(intake.parsed) : null;
+  const controlCmd = matchExactControlCommand(body);
+  if (intake && draft && controlCmd?.kind === "kyun") {
+    const t = totals(draft);
+    const modeLower: "cash" | "bank" | "credit" =
+      draft.mode === "Bank" ? "bank" : draft.mode === "Cash" ? "cash" : "credit";
+    try {
+      const kindMap: Record<string, "RECEIPT" | "PAYMENT" | "CONTRA" | "SALES" | "PURCHASE" | "CREDIT_NOTE" | "DEBIT_NOTE"> = {
+        receipt: "RECEIPT", payment: "PAYMENT", contra: "CONTRA", sale: "SALES", purchase: "PURCHASE", credit_note: "CREDIT_NOTE", debit_note: "DEBIT_NOTE",
+      };
+      const mapped = kindMap[draft.kind];
+      if (mapped && t.total > 0) {
+        const de = mapped === "CONTRA"
+          ? buildDoubleEntry({ kind: "CONTRA", fromAccount: draft.fromAccount || "Cash", toAccount: draft.toAccount || "Bank Account", amount: t.total })
+          : mapped === "RECEIPT"
+            ? buildDoubleEntry({ kind: "RECEIPT", party: draft.party || "Party", amount: t.total, mode: modeLower === "bank" ? "bank" : "cash", bankName: draft.bankName || undefined })
+            : mapped === "PAYMENT"
+              ? buildDoubleEntry({ kind: "PAYMENT", partyOrExpense: draft.party || "Party", isExpense: false, amount: t.total, mode: modeLower === "bank" ? "bank" : "cash", bankName: draft.bankName || undefined })
+              : mapped === "CREDIT_NOTE" || mapped === "DEBIT_NOTE"
+                ? buildDoubleEntry({ kind: mapped, party: draft.party || "Party", amount: t.taxable || t.total, gstRate: draft.gstRate ?? 0, inclusive: false, businessState: client.gstin || client.businessState || "", partyState: draft.gstin || draft.partyState || "" })
+                : buildDoubleEntry({ kind: mapped, party: draft.party || "Party", amount: t.taxable || t.total, gstRate: draft.gstRate ?? 0, inclusive: false, mode: modeLower, bankName: draft.bankName || undefined, businessState: client.gstin || client.businessState || "", partyState: draft.gstin || draft.partyState || "" });
+        const why = explainVoucherInPlainHindi({ result: de, party: draft.party, mode: modeLower, bankName: draft.bankName || undefined });
+        await botReply(client, "💡 Kyun (Simple hisaab):\n" + why + "\n\nSave karne ke liye 'haan' likhein, ya 'nahi'.", false);
+        return;
+      }
+    } catch {}
+    await botReply(client, "Ye entry save hone par party ka ledger aur Cash/Bank balance update hoga. Save karne ke liye 'haan' likhein, ya 'nahi'.", false);
+    return;
+  }
   if (intake && draft && isSkipCommand(body)) {
+    await logMisparse({ workspaceId: client.workspaceId, clientId: client.id, rawMessage: draft.raw || body, parsedIntent: draft.kind, parsedDraft: draft, correctionReason: "user_skip", correctionText: body, waMessageId: waMessageId ?? null });
     await prisma.intake.update({ where: { id: intake.id }, data: { status: "CANCELLED" } });
     await botReply(client, "Theek hai, ye entry chhod di (skip). Kuch save nahi hua. Ab naya message bhej sakte hain, jaise: add stock cement · cash balance · Ramesh se 5000 mila.", false);
     return;
@@ -173,6 +216,7 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
     // Labelled corrections: "party Ramesh", "supplier X", "item cement", "mode cash", "gstin ...".
     const edit = readPendingEdit(body);
     if (edit) {
+      await logMisparse({ workspaceId: client.workspaceId, clientId: client.id, rawMessage: draft.raw || body, parsedIntent: draft.kind, parsedDraft: draft, correctionReason: "user_edit", correctionText: body, waMessageId: waMessageId ?? null });
       await ask(client, intake.id, applyPendingEdit(draft, edit), "✏️ Badal diya.");
       return;
     }
@@ -186,6 +230,7 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
     const report = isReportMessage(body);
     const fresh = isNewTransactionMessage(body) && !/^(haan|nahi)\b/i.test(body.trim()) && !/\b(advance|adv|received|recd|mila tha|de diya tha)\b/i.test(body) && draft.asking !== "received";
     if (stockAdd || otherStock || report || fresh) {
+      await logMisparse({ workspaceId: client.workspaceId, clientId: client.id, rawMessage: draft.raw || body, parsedIntent: draft.kind, parsedDraft: draft, correctionReason: "draft_switch", correctionText: body, waMessageId: waMessageId ?? null });
       await prisma.intake.update({ where: { id: intake.id }, data: { status: "CANCELLED" } });
       if (stockAdd || otherStock) {
         await handleStockText(client, body);
@@ -223,6 +268,20 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
         : { ...draft, partyId: "", partyStatus: "new", partyChoices: [] };
       next.partyFor = partyLookupKey(next);
       await ask(client, intake.id, next);
+      return;
+    }
+  }
+  if (!draft) {
+    const low = body.trim().toLowerCase();
+    let metricKind: FixedMetricName | null = null;
+    if (/\b(books?\s*health|munim\s*(ki\s*)?jaanch|health\s*check)\b/i.test(low)) metricKind = "books_health_check";
+    else if (/\b(ageing|aging|overdue\s*buckets?)\b/i.test(low)) metricKind = "outstanding_ageing";
+    else if (/\b(cash\s*flow\s*forecast|15\s*day\s*cash)\b/i.test(low)) metricKind = "cash_flow_forecast";
+    else if (/\b(item\s*margin|margin\s*summary|profit\s*margin\s*by\s*item)\b/i.test(low)) metricKind = "item_margin_summary";
+    else if (/\b(top\s*items|best\s*selling)\b/i.test(low)) metricKind = "top_items";
+    if (metricKind) {
+      const out = await runFixedBusinessMetric({ workspaceId: client.workspaceId, clientId: client.id, metric: metricKind });
+      await botReply(client, out.summaryText, false);
       return;
     }
   }
@@ -423,7 +482,20 @@ function hasEntryFields(extraction: Extraction): boolean {
 
 /** Asks the next missing thing, finds the customer's existing party, or shows the summary and waits for haan. */
 async function ask(client: CustomerClient, intakeId: string, draft: EntryDraft, preface = "") {
-  let question = nextQuestion(draft);
+  let enrichedDraft = draft;
+  if (draft.party && (!draft.mode || !draft.bankName)) {
+    const learned = await loadPartyDefault(client.id, draft.party);
+    if (learned) {
+      const modeTitle = learned.defaultMode === "bank" ? "Bank" : learned.defaultMode === "cash" ? "Cash" : learned.defaultMode === "credit" ? "Credit" : "";
+      enrichedDraft = {
+        ...draft,
+        mode: draft.mode || (modeTitle as EntryDraft["mode"]),
+        bankName: draft.bankName || learned.defaultBank,
+      };
+    }
+  }
+  let question = nextQuestion(enrichedDraft);
+  draft = enrichedDraft;
   const next: EntryDraft = { ...draft, asking: question?.field ?? "" };
   if (question?.field === "partyMode" || question?.field === "party") next.partyAsked = true;
   if (!question && next.party && next.partyFor !== partyLookupKey(next)) {
@@ -495,6 +567,22 @@ async function ask(client: CustomerClient, intakeId: string, draft: EntryDraft, 
       } catch {}
     }
   }
+  let extraWarnings = "";
+  if (!question) {
+    const ws = await prisma.workspace.findUnique({ where: { id: client.workspaceId }, select: { periodLockedBefore: true } });
+    const t = totals(next);
+    if (t.total > 0) {
+      const synthetic = buildDoubleEntry({ kind: "RECEIPT", party: next.party || "Party", amount: t.total, mode: next.mode === "Bank" ? "bank" : "cash" });
+      const report = validateVoucherInvariants({
+        result: synthetic,
+        party: next.party || "",
+        voucherDate: next.date || "",
+        lockedThroughDate: ws?.periodLockedBefore ?? "",
+      });
+      const notes = [...report.errors, ...report.warnings].map((w) => "⚠️ " + w.message);
+      if (notes.length) extraWarnings = "\n" + notes.join("\n");
+    }
+  }
   const text = question
     ? question.text
     : confirmationText(next, {
@@ -503,7 +591,7 @@ async function ask(client: CustomerClient, intakeId: string, draft: EntryDraft, 
         billAdjustment,
         duplicateWarning,
         doubleEntry: doubleEntryPreview,
-      });
+      }) + extraWarnings + "\n💡 Dr/Cr samajhne ke liye 'kyun' likhein.";
   await botReply(client, (preface ? preface + "\n\n" : "") + text, false);
 }
 
@@ -549,6 +637,11 @@ async function ensureParty(client: CustomerClient, draft: EntryDraft): Promise<s
 }
 
 async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryDraft, waMessageId?: string) {
+  const guard = await checkWorkspaceWriteGuard(client.workspaceId, draft.date);
+  if (!guard.allowed) {
+    await botReply(client, guard.reason || "Entry save nahi hui, kuch nahi badla.", false);
+    return;
+  }
   const mode = draft.mode || defaultMode(draft.kind);
   const t = totals(draft);
   if (draft.kind === "contra") {
@@ -743,6 +836,17 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
   });
   const savedAfter = await prisma.intake.findUnique({ where: { id: intakeId }, select: { status: true } });
   if (savedAfter?.status === "POSTED") {
+    if (draft.party) {
+      const learnedMode = draft.mode === "Bank" ? "bank" : draft.mode === "Cash" ? "cash" : draft.mode === "Credit" ? "credit" : "";
+      await learnPartyDefault({
+        workspaceId: client.workspaceId,
+        clientId: client.id,
+        partyName: draft.party,
+        mode: learnedMode,
+        bankName: draft.bankName || "",
+        items: draft.items,
+      }).catch(() => {});
+    }
     await recordTrainingExample({
       workspaceId: client.workspaceId,
       clientId: client.id,

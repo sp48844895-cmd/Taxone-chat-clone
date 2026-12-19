@@ -13,6 +13,7 @@ import { notifyDisabledCustomer } from "@/server/customers";
 import { ChatError } from "@/server/errors";
 import { jsonError } from "@/server/http";
 import { loadWhatsappRuntime } from "@/server/wa-runtime";
+import { claimWhatsAppMessageId } from "@/server/phase3-trust";
 
 export async function verifyWhatsappWebhook(request: Request): Promise<Response> {
   const url = new URL(request.url);
@@ -44,6 +45,8 @@ export async function receiveWhatsappWebhook(request: Request): Promise<Response
   try {
     const parsed = parseWebhook(payload);
     for (const message of parsed.messages) {
+      const claimed = await claimWhatsAppMessageId(message.waMessageId);
+      if (!claimed) continue;
       await routeInbound(message);
     }
     for (const status of parsed.statuses) {

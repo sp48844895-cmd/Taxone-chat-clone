@@ -312,9 +312,10 @@ function parseKind(text: string): EntryKind {
   if (/\bpayment\s+(diya|di|kiya|kar diya|bheja|done|paid)\b|^\s*(payment|paid|pay)\b|\bpaid\b|\bbhugtan\b/.test(lower)) return "payment";
   if (/\bpayment\b/.test(lower) && /\b(aaya|aayi|aya|mila|mili|received|jama)\b/.test(lower)) return "receipt";
   if (/\bpayment\b/.test(lower) && /\b(diya|diye|di|kiya|bheja|paid|kar diya)\b/.test(lower)) return "payment";
-  if (/\b(purchase|purchased|kharid|kharida|kharidi|khareed|khareeda|bought|maal liya|maal mangaya)\b/.test(lower)) return "purchase";
+  if (/\b(purchase|purchased|kharid|kharida|kharidi|khareed|khareeda|bought|maal liya|maal mangaya|maal aaya|maal aya)\b/.test(lower)) return "purchase";
   if (/\b(sale|sales|sold|sell|becha|bechi|bech|bikri|bika)\b/.test(lower)) return "sale";
   if (/\b(?:bill|invoice)\s+(?:bana|bna|banaya|bnaya|banayi|bnayi|banaa|kata|kaata|kaati|kati)\b/.test(lower)) return "sale";
+  if (/\bne\b/.test(lower) && /\b(diya|diye|di|bheja|bheje|de diya|transfer kiya)\b/.test(lower)) return "receipt";
   if (/\bse\b/.test(lower) && /\b(aaya|aaye|aayi|aya|mila|mile|mili|received|aa gaya|aagaya)\b/.test(lower)) return "in";
   if (/\bko\b/.test(lower) && /\b(diya|diye|di|bheja|bheje|de diya|transfer kiya)\b/.test(lower)) return "out";
   return "";
