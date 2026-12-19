@@ -35,6 +35,7 @@ import {
 import { understandMessage } from "@/lib/desk/nlu-ai";
 import { matchParty, partyUpdates, pickParty, wantsOverwrite, type PartyRecord } from "@/lib/desk/party-match";
 import { formatPhone, normalizePhone } from "@/lib/phone";
+import { isAffirmativeConfirm, isNegativeCancel } from "@/lib/desk/confirm";
 import { botReply } from "@/server/bot-reply";
 import { cancelOpenIntake, continueOpenIntake, postIntake, sendSelfServiceReport } from "@/server/desk-flow";
 import { answerBooksQuestion, handlePdfRequest, isPdfRequest } from "@/server/books-question";
@@ -130,7 +131,7 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
   const cancelConfirm = intake ? readCancelConfirm(intake.parsed) : null;
   if (intake && cancelConfirm) {
     const trimmed = body.trim().toLowerCase();
-    if (/^(haan|han|ha|yes|y|ok|okay|confirm|kar do|theek|thik)[s.!]*$/i.test(trimmed)) {
+    if (!isNegativeCancel(body) && (/^(haan|han|ha|yes|y|ok|okay|confirm|kar do|theek|thik)[s.!]*$/i.test(trimmed) || isAffirmativeConfirm(body))) {
       await prisma.voucherDraft.update({ where: { id: cancelConfirm.voucherId }, data: { status: "CANCELLED" } });
       await prisma.stockMovement.deleteMany({ where: { voucherId: cancelConfirm.voucherId } });
       await prisma.intake.update({ where: { id: intake.id }, data: { status: "POSTED" } });
@@ -351,6 +352,15 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
     return;
   }
   if (draft && intake) {
+    // Natural yes ("okay add kar do", "ok save kar do", "thik hai", "done") saves a complete entry.
+    if (isAffirmativeConfirm(body)) {
+      if (intake.status === "CONFIRM" && !nextQuestion(draft)) {
+        await saveEntry(client, intake.id, draft, waMessageId);
+        return;
+      }
+      await ask(client, intake.id, draft);
+      return;
+    }
     if (intent === "confirm") {
       if (intake.status === "CONFIRM" && !nextQuestion(draft)) {
         await saveEntry(client, intake.id, draft, waMessageId);

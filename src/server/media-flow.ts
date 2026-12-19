@@ -19,6 +19,7 @@ import { aiEnabled, aiSettingsFromEnv, type FetchLike } from "@/lib/desk/nlu-ai"
 import { matchParty } from "@/lib/desk/party-match";
 import { prisma } from "@/lib/db";
 import { downloadMedia } from "@/lib/whatsapp/media";
+import { isAffirmativeConfirm, isNegativeCancel } from "@/lib/desk/confirm";
 import { botReply } from "@/server/bot-reply";
 import { postIntake } from "@/server/desk-flow";
 import { startDraftEntry } from "@/server/customer-flow";
@@ -187,12 +188,12 @@ async function offerEntries(client: Target, entries: DocEntry[], skipped: { row:
 /** haan / cancel for a waiting batch of entries. Anything else is not guessed at. */
 export async function handleBatchText(client: Target, intake: { id: string; parsed: unknown }, body: string): Promise<void> {
   const batch = intake.parsed as Batch;
-  if (CANCEL.test(body)) {
+  if (CANCEL.test(body) || isNegativeCancel(body)) {
     await prisma.intake.update({ where: { id: intake.id }, data: { status: "CANCELLED" } });
     await botReply(client, "Theek hai, " + batch.entries.length + " entries me se kuch save nahi kiya.", false);
     return;
   }
-  if (CONFIRM.test(body)) {
+  if (CONFIRM.test(body) || isAffirmativeConfirm(body)) {
     const claimed = await prisma.intake.updateMany({ where: { id: intake.id, status: "CONFIRM" }, data: { status: "POSTED" } });
     if (claimed.count === 0) return;
     const result = await saveBatch(client, batch.entries);

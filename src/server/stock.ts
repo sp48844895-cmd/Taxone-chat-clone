@@ -15,7 +15,9 @@ import { dmy, readMoneyCommand } from "@/lib/money/parse";
 import { rupees } from "@/lib/money/report";
 import { specFromAi } from "@/lib/stock/pack";
 import { hasPack, rateToItem, ratePerBase, toItemQty, type PackInfo } from "@/lib/stock/units";
-import { matchLinesWithAi, readStockEditWithAi, readStockMessageWithAi } from "@/lib/stock/ai";
+import { matchLinesWithAi, readStockDraftReplyWithAi, readStockEditWithAi, readStockMessageWithAi } from "@/lib/stock/ai";
+import { isNaturalItemSentence, readNaturalItem } from "@/lib/stock/natural";
+import { isAffirmativeConfirm, isNegativeCancel } from "@/lib/desk/confirm";
 import { cleanItemName, itemsInText, matchItem, nameScore, normalizeName, unitOf, UNIT_LIST, type StockItemLite } from "@/lib/stock/match";
 import { applySpecEdit, cleanNameWords, readAddIntent, readFreeItem, readSpecEdit, readStockCommand, type ItemField, type ItemSpec, type SpecEdit } from "@/lib/stock/parse";
 import {
@@ -55,8 +57,6 @@ export type StockAction =
 export type StockIntake = { v: "stock"; stock: true; action: StockAction };
 
 const INTAKE_MS = 2 * 60 * 60 * 1000;
-const CONFIRM = /^\s*(haan|han|ha|haa|haanji|haan ji|yes|y|ok|okay|ji|confirm|kar do|karo|save|save karo|save kar do|theek hai|thik hai|done|sahi hai|sahi|correct|bana do|add karo|add kar do)\s*[.!]*\s*$/i;
-const CANCEL = /^\s*(skip|skip karo|baad me|baad mein|leave it|chhodo|chodo|cancel|nahi|nahin|nhi|no|n|ruko|stop|mat karo|rehne do|chhod do|chod do|cancel karo|mat banao|(?:ye\s+|isko\s+)?(?:save\s+)?mat\s+(?:save\s+)?(?:karo|kijiye|karna|kariye)|(?:save|add)\s+mat\s+(?:karo|karna)|nahi\s+(?:karna|chahiye|rakhna)|cancel\s+kar\s+do)\s*[.!]*\s*$/i;
 const ASK_SAVE = "\n\nSave karun? *haan* / *cancel*";
 
 export function isStockIntake(parsed: unknown): parsed is StockIntake {
@@ -519,6 +519,15 @@ async function readPendingEdit(client: Target, action: StockAction, body: string
   const rows = async () => loadRows({ clientId: client.id });
   if (action.op === "add_item") {
     const current = action.spec;
+    // A natural sentence ("bottoles hai per bottlers 12 rupes and i have 2000 bottols"): name, rate and stock in one go.
+    const natural = isNaturalItemSentence(body) && !(await isNewCommand(client, body)) ? readNaturalItem(body) : null;
+    if (natural && (natural.salePrice !== undefined || natural.opening !== undefined || natural.purchasePrice !== undefined || natural.lowStock !== undefined || (!current.name && natural.name))) {
+      const edit: SpecEdit = { ...natural };
+      if (edit.name && current.name && nameScore(edit.name, current.name) < 0.6) delete edit.name;
+      if (!current.name || edit.name || edit.salePrice !== undefined || edit.opening !== undefined || edit.purchasePrice !== undefined || edit.lowStock !== undefined || edit.unit) {
+        if (Object.keys(edit).length) return { ...action, spec: applySpecEdit(current, edit) };
+      }
+    }
     // The whole item written again ("Cement 1200kg, 30kg per bag, per bag 250 rupaye"): it replaces the draft's numbers.
     const again = readFreeItem(body);
     if (again) {
@@ -569,6 +578,20 @@ async function readPendingEdit(client: Target, action: StockAction, body: string
         if (!Object.keys(edit).length) edit = null;
       }
     }
+    if (!edit && !current.name) {
+      // Waiting for the name: a sentence the rules missed goes to the model.
+      const settings = aiReady();
+      const ai = settings && !(await isNewCommand(client, body)) ? await readStockDraftReplyWithAi(body, draftLine(action), settings, aiFetch(fetchImpl)) : null;
+      if (ai && ai.action === "edit") {
+        edit = {};
+        if (ai.name) edit.name = cleanItemName(cleanNameWords(ai.name));
+        if (ai.unit && unitOf(ai.unit)) edit.unit = unitOf(ai.unit);
+        if (ai.saleRate !== undefined) edit.salePrice = ai.saleRate;
+        if (ai.openingQty !== undefined) edit.opening = ai.openingQty;
+        if (ai.minStock !== undefined) edit.lowStock = ai.minStock;
+        if (!Object.keys(edit).length) edit = null;
+      }
+    }
     if (!edit) return null;
     if (edit.name !== undefined && edit.name.length < 2) return null;
     const spec = applySpecEdit(action.spec, edit);
@@ -609,11 +632,12 @@ async function readPendingEdit(client: Target, action: StockAction, body: string
 }
 
 async function showPending(client: Target, action: StockAction, preface: string) {
+  const lead = preface ? preface + "\n\n" : "";
   if (action.op === "add_item" && !action.spec.name) {
-    await botReply(client, preface + "\n\nItem ka naam kya hai?", false);
+    await botReply(client, lead + "Item ka naam kya hai?", false);
     return;
   }
-  await botReply(client, preface + "\n\n" + draftLine(action) + ASK_SAVE, false);
+  await botReply(client, lead + draftLine(action) + ASK_SAVE, false);
 }
 
 /**
@@ -623,12 +647,12 @@ async function showPending(client: Target, action: StockAction, preface: string)
  */
 export async function handleStockIntake(client: Target, intake: { id: string; parsed: unknown }, body: string, fetchImpl?: FetchLike): Promise<"handled" | "unrelated" | "unclear"> {
   const pending = intake.parsed as StockIntake;
-  if (CANCEL.test(body)) {
+  if (isNegativeCancel(body)) {
     await prisma.intake.update({ where: { id: intake.id }, data: { status: "CANCELLED" } });
     await botReply(client, pending.action.op === "create_items" ? "Theek hai, items stock me nahi jode. Bill save hai." : "Theek hai, cancel kar diya. Kuch save nahi hua.", false);
     return "handled";
   }
-  if (CONFIRM.test(body)) {
+  if (isAffirmativeConfirm(body)) {
     if (pending.action.op === "add_item" && !pending.action.spec.name) {
       await botReply(client, "Pehle item ka naam bataiye, jaise: *Cement*", false);
       return "handled";
@@ -656,7 +680,10 @@ export async function handleStockIntake(client: Target, intake: { id: string; pa
           return "handled";
         }
       }
-      await showPending(client, edited, "✏️ Badal diya.");
+      // "Badal diya" only when a draft that was already shown for confirmation is changed, not when the
+      // owner is answering "Item ka naam kya hai?" for the first time.
+      const firstFill = pending.action.op === "add_item" && !pending.action.spec.name;
+      await showPending(client, edited, firstFill ? "" : "✏️ Badal diya.");
       return "handled";
     }
   }

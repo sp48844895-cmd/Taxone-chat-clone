@@ -15,6 +15,7 @@ import { indiaDate } from "@/lib/desk/nlu";
 import { clientScope, type Viewer } from "@/server/access";
 import { botReply } from "@/server/bot-reply";
 import { ChatError } from "@/server/errors";
+import { isAffirmativeConfirm, isNegativeCancel } from "@/lib/desk/confirm";
 
 type Target = { id: string; workspaceId: string; phone: string; name: string };
 
@@ -83,13 +84,13 @@ export async function startMoneyDraft(
 /** A reply while an income / expense entry is waiting: haan saves, cancel drops, anything else edits it. */
 export async function handleMoneyIntake(client: Target, intake: { id: string; parsed: unknown }, body: string, now = new Date(), fetchImpl?: FetchLike): Promise<void> {
   const pending = intake.parsed as MoneyIntake;
-  if (CANCEL.test(body)) {
+  if (CANCEL.test(body) || isNegativeCancel(body)) {
     await prisma.intake.update({ where: { id: intake.id }, data: { status: "CANCELLED" } });
     if (pending.attachmentId) await prisma.moneyAttachment.deleteMany({ where: { id: pending.attachmentId, entry: null } });
     await botReply(client, "Theek hai, entry cancel kar di. Kuch save nahi hua.", false);
     return;
   }
-  if (CONFIRM.test(body)) {
+  if (CONFIRM.test(body) || isAffirmativeConfirm(body)) {
     const claimed = await prisma.intake.updateMany({ where: { id: intake.id, status: { in: ["CONFIRM", "ASKING"] } }, data: { status: "POSTED" } });
     if (claimed.count === 0) return;
     const draft = pending.draft;

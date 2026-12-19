@@ -204,3 +204,61 @@ export async function readStockEditWithAi(text: string, draft: string, settings:
     ...packRead(input),
   };
 }
+
+const DRAFT_TOOL = {
+  name: "read_stock_draft_reply",
+  description: "Read the owner's reply while a new stock item is being created or waiting for confirmation.",
+  input_schema: {
+    type: "object",
+    properties: {
+      action: { type: "string", enum: ["confirm", "cancel", "edit", "unrelated"], description: "confirm = save it as it is; cancel = drop it; edit = gives / changes item details; unrelated = a different request." },
+      name: { type: ["string", "null"], description: "Item name, cleaned and title-cased, spelling corrected (bottoles / bottols -> Bottles)." },
+      unit: { type: ["string", "null"], description: "Unit: pcs, kg, g, ltr, ml, box, pkt, dozen, bag, bottle, ..." },
+      sale_rate: { type: ["number", "null"] },
+      opening_qty: { type: ["number", "null"] },
+      min_stock: { type: ["number", "null"] },
+    },
+    required: ["action"],
+  },
+} as const;
+
+export type StockDraftReply = { action: "confirm" | "cancel" | "edit" | "unrelated"; name?: string; unit?: string; saleRate?: number; openingQty?: number; minStock?: number };
+
+/**
+ * Reads a natural Hinglish / English reply while a new item draft is open, e.g.
+ * "bottoles hai per bottlers 12 rupes and i have 2000 bottols". Null when AI is off or failed,
+ * so the caller falls back to the rules.
+ */
+export async function readStockDraftReplyWithAi(text: string, draft: string, settings: AiSettings, fetchImpl: FetchLike): Promise<StockDraftReply | null> {
+  const system = [
+    "An Indian shop owner is adding a new stock item on WhatsApp, writing Hinglish, Hindi or English with spelling mistakes.",
+    "Current draft: " + draft,
+    "Decide what the reply does: confirm (save), cancel (drop), edit (gives or changes the item name, unit, sale rate, opening stock or minimum stock), or unrelated (a different request like a sale, a report or help).",
+    "Only use confirm when the reply is purely a yes, with no change: 'okay add kar do', 'ok save kar do', 'thik hai', 'haan', 'done'. 'ok rate 15 kar do' is edit (sale_rate 15), not confirm.",
+    "Cancel: 'nahi', 'cancel', 'skip', 'mat karo', 'rehne do'.",
+    "Examples:",
+    "- 'bottoles hai per bottlers 12 rupes and i have 2000 bottols' -> edit, name Bottles, unit bottle, sale_rate 12, opening_qty 2000",
+    "- 'mere paas 500 bag cement hai 350 rupaye ka' -> edit, name Cement, unit bag, sale_rate 350, opening_qty 500",
+    "- 'i have 2000 bottols' -> edit, opening_qty 2000",
+    "- 'bottols' -> edit, name Bottles",
+    "- 'rate 15 kar do' -> edit, sale_rate 15",
+    "- 'okay add kar do' -> confirm",
+    "- 'nahi mat karo' -> cancel",
+    "Give only fields the reply states. Call read_stock_draft_reply once.",
+  ].join("\n");
+  const input = await callTool(DRAFT_TOOL, system, text, settings, fetchImpl);
+  if (!input) return null;
+  const action = input.action === "confirm" || input.action === "cancel" || input.action === "edit" ? input.action : "unrelated";
+  const out: StockDraftReply = { action };
+  const name = textOrNull(input.name);
+  if (name) out.name = name;
+  const unit = textOrNull(input.unit);
+  if (unit) out.unit = unit;
+  const rate = numberOrNull(input.sale_rate);
+  if (rate !== null) out.saleRate = rate;
+  const opening = numberOrNull(input.opening_qty);
+  if (opening !== null) out.openingQty = opening;
+  const min = numberOrNull(input.min_stock);
+  if (min !== null) out.minStock = min;
+  return out;
+}
