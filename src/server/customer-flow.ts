@@ -1,3 +1,5 @@
+import { buildWorkspaceAiContext } from "@/server/ai-context";
+import { recordTrainingExample } from "@/server/ai-training";
 import "server-only";
 
 import { aiUsageContext, withAiUsageContext } from "@/lib/ai-usage/record";
@@ -244,6 +246,7 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
     prisma.party.findMany({ where: { clientId: client.id }, select: { name: true }, orderBy: { createdAt: "desc" }, take: 40 }),
     prisma.stockItem.findMany({ where: { clientId: client.id }, select: { name: true }, orderBy: { createdAt: "desc" }, take: 40 }),
   ]);
+  const wsCtx = await buildWorkspaceAiContext(client.id, client.workspaceId, body, { includeHistory: false });
   const understood = await understandMessage(body, {
     draft,
     history: await recentHistory(client),
@@ -252,6 +255,9 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
     businessState: client.businessState || client.gstin || "",
     knownParties: partyRows.map((p) => p.name),
     knownItems: itemRows.map((i) => i.name),
+    knownItemDetails: wsCtx.stockItems,
+    knownUnits: wsCtx.units,
+    ragSnippets: wsCtx.ragSnippets,
   });
   const knownItems = itemRows.map((i) => i.name);
   if (understood.error) {
@@ -571,6 +577,23 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
       },
     });
     await prisma.intake.update({ where: { id: intakeId }, data: { status: "POSTED" } });
+    await recordTrainingExample({
+      workspaceId: client.workspaceId,
+      clientId: client.id,
+      flow: "voucher",
+      intent: draft.kind || "voucher",
+      userMessage: draft.raw || "WhatsApp entry",
+      verifiedOutput: {
+        intent: draft.kind,
+        party: draft.party || null,
+        items: draft.items ?? null,
+        amount: draft.amount,
+        gst_rate: draft.gstRate,
+        amount_includes_gst: draft.gstIncluded,
+        date: draft.date || null,
+        payment_mode: draft.mode || null,
+      },
+    });
     await recordAuditLog({ workspaceId: client.workspaceId, clientId: client.id, actor: client.name || client.phone, action: "CREATE_CONTRA", voucherId: voucher.id, voucherNumber: number, waMessageId: waMessageId ?? null, rawMessage: draft.raw, payload: { fromAcc, toAcc, amount: t.total, entries: de.entries } });
     await botReply(client, "✅ Contra save ho gaya: " + fromAcc + " -> " + toAcc + ", Rs " + t.total.toLocaleString("en-IN") + " (" + number + ").\nDr/Cr: " + formatDoubleEntryLines(de.entries));
     return;
@@ -614,6 +637,23 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
       },
     });
     await prisma.intake.update({ where: { id: intakeId }, data: { status: "POSTED" } });
+    await recordTrainingExample({
+      workspaceId: client.workspaceId,
+      clientId: client.id,
+      flow: "voucher",
+      intent: draft.kind || "voucher",
+      userMessage: draft.raw || "WhatsApp entry",
+      verifiedOutput: {
+        intent: draft.kind,
+        party: draft.party || null,
+        items: draft.items ?? null,
+        amount: draft.amount,
+        gst_rate: draft.gstRate,
+        amount_includes_gst: draft.gstIncluded,
+        date: draft.date || null,
+        payment_mode: draft.mode || null,
+      },
+    });
     await recordAuditLog({ workspaceId: client.workspaceId, clientId: client.id, actor: client.name || client.phone, action: "CREATE_" + kind, voucherId: voucher.id, voucherNumber: number, waMessageId: waMessageId ?? null, rawMessage: draft.raw, payload: { party, amount: de.gst?.total ?? t.total, reference: draft.reference, entries: de.entries } });
     await botReply(client, "✅ " + (kind === "CREDIT_NOTE" ? "Credit Note" : "Debit Note") + " " + number + " ban gaya: " + party + ", Rs " + (de.gst?.total ?? t.total).toLocaleString("en-IN") + (draft.reference ? " (Ref: " + draft.reference + ")" : "") + ".\nDr/Cr: " + formatDoubleEntryLines(de.entries));
     return;
@@ -646,6 +686,23 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
       },
     });
     await prisma.intake.update({ where: { id: intakeId }, data: { status: "POSTED" } });
+    await recordTrainingExample({
+      workspaceId: client.workspaceId,
+      clientId: client.id,
+      flow: "voucher",
+      intent: draft.kind || "voucher",
+      userMessage: draft.raw || "WhatsApp entry",
+      verifiedOutput: {
+        intent: draft.kind,
+        party: draft.party || null,
+        items: draft.items ?? null,
+        amount: draft.amount,
+        gst_rate: draft.gstRate,
+        amount_includes_gst: draft.gstIncluded,
+        date: draft.date || null,
+        payment_mode: draft.mode || null,
+      },
+    });
     await recordAuditLog({ workspaceId: client.workspaceId, clientId: client.id, actor: client.name || client.phone, action: "CREATE_JOURNAL", voucherId: voucher.id, voucherNumber: number, waMessageId: waMessageId ?? null, rawMessage: draft.raw, payload: { entries: de.entries } });
     await botReply(client, "✅ Journal " + number + " save ho gaya (Rs " + de.totalDebit.toLocaleString("en-IN") + ").\nDr/Cr: " + formatDoubleEntryLines(de.entries));
     return;
@@ -684,6 +741,26 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
     reference: draft.reference,
     settle: paidNow > 0 ? { amount: paidNow, mode: draft.mode === "Bank" ? "Bank" : "Cash" } : undefined,
   });
+  const savedAfter = await prisma.intake.findUnique({ where: { id: intakeId }, select: { status: true } });
+  if (savedAfter?.status === "POSTED") {
+    await recordTrainingExample({
+      workspaceId: client.workspaceId,
+      clientId: client.id,
+      flow: "voucher",
+      intent: draft.kind || "voucher",
+      userMessage: draft.raw || "WhatsApp entry",
+      verifiedOutput: {
+        intent: draft.kind,
+        party: draft.party || null,
+        items: draft.items ?? null,
+        amount: draft.amount,
+        gst_rate: draft.gstRate,
+        amount_includes_gst: draft.gstIncluded,
+        date: draft.date || null,
+        payment_mode: draft.mode || null,
+      },
+    });
+  }
 }
 
 const NEW_REPORTS = new Set<AccountingReportKind>([
@@ -833,6 +910,14 @@ async function saveLedger(
     if (cash < 0) cashWarn = "\nAlert: Cash balance negative (" + "Rs " + cash.toLocaleString("en-IN") + ") ho gaya hai.";
   }
   const remaining = Math.max(0, Math.round((netBalance - numAmount) * 100) / 100);
+  await recordTrainingExample({
+    workspaceId: client.workspaceId,
+    clientId: client.id,
+    flow: "voucher",
+    intent: entry.kind.toLowerCase(),
+    userMessage: raw,
+    verifiedOutput: { intent: entry.kind.toLowerCase(), party, amount: entry.amount, payment_mode: extra.bankName || mode, date: entry.date },
+  });
   const direction = entry.kind === "PAYMENT" ? party + " ko" : party + " se";
   await botReply(
     client,

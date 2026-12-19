@@ -127,6 +127,9 @@ export type NluContext = {
   businessState?: string;
   knownParties?: string[];
   knownItems?: string[];
+  knownItemDetails?: { name: string; unit?: string; packUnit?: string | null; packSize?: number | null; aliases?: string[] }[];
+  knownUnits?: string[];
+  ragSnippets?: string[];
 };
 
 export function emptyEntryDraft(raw = ""): EntryDraft {

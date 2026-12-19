@@ -1,3 +1,5 @@
+import { buildWorkspaceAiContext } from "@/server/ai-context";
+import { recordTrainingExample } from "@/server/ai-training";
 import "server-only";
 
 import * as XLSX from "xlsx";
@@ -6,7 +8,7 @@ import type { MoneyType as DbMoneyType, Prisma } from "@prisma/client";
 
 import { prisma } from "@/lib/db";
 import { aiEnabled, aiSettingsFromEnv, type FetchLike } from "@/lib/desk/nlu-ai";
-import { readMoneyEditWithAi, refineMoneyDraft } from "@/lib/money/ai";
+import { parseMoneyFallbackWithAi, readMoneyEditWithAi, refineMoneyDraft } from "@/lib/money/ai";
 import { allCategories, cleanCategoryName, DEFAULT_CATEGORIES, matchCategory, MONEY_MODES, normalizeMode, OTHER, suggestCategory, type MoneyType } from "@/lib/money/categories";
 import { BANK_TYPES, fitDetails, readPaymentDetails } from "@/lib/money/details";
 import { applyEdits, dmy, entryDate, moneyMode, readEdits, readEntry, readMoneyCommand, type MoneyDraft } from "@/lib/money/parse";
@@ -111,6 +113,21 @@ export async function handleMoneyIntake(client: Target, intake: { id: string; pa
       },
     });
     await rememberCategory(client, draft.type, draft.category);
+    await recordTrainingExample({
+      workspaceId: client.workspaceId,
+      clientId: client.id,
+      flow: "money",
+      intent: draft.type.toLowerCase(),
+      userMessage: draft.notes || draft.category,
+      verifiedOutput: {
+        type: draft.type,
+        amount: draft.amount,
+        category: draft.category,
+        party: draft.party || null,
+        date: draft.date,
+        mode: normalizeMode(draft.mode),
+      },
+    });
     const today = indiaDate(now);
     let todayTotal: { type: MoneyType; amount: number } | undefined;
     if (draft.date === today) {
@@ -143,7 +160,8 @@ export async function handleMoneyIntake(client: Target, intake: { id: string; pa
   }
   const settings = aiSettingsFromEnv();
   if (aiEnabled(settings)) {
-    const ai = await readMoneyEditWithAi(body, pending.draft, categoryLists(custom), settings, fetchImpl ?? (globalThis.fetch as unknown as FetchLike), now);
+    const wsCtx = await buildWorkspaceAiContext(client.id, client.workspaceId, body, { fetchImpl });
+    const ai = await readMoneyEditWithAi(body, pending.draft, categoryLists(custom), settings, fetchImpl ?? (globalThis.fetch as unknown as FetchLike), now, wsCtx);
     if (ai?.correction) {
       const next = applyEdits(pending.draft, ai.changes, custom);
       const updated: MoneyIntake = { ...pending, draft: next, guessed: ai.changes.category ? false : pending.guessed, typeUnsure: ai.changes.type ? false : pending.typeUnsure };
@@ -169,7 +187,8 @@ async function startMoneyEntry(
   const settings = aiSettingsFromEnv();
   if ((guessed || typeUnsure || !draft.party) && aiEnabled(settings)) {
     const custom = await customCategories(client.id);
-    const refined = await refineMoneyDraft(body, draft, categoryLists(custom), settings, fetchImpl ?? (globalThis.fetch as unknown as FetchLike), now);
+    const wsCtx = await buildWorkspaceAiContext(client.id, client.workspaceId, body, { fetchImpl });
+    const refined = await refineMoneyDraft(body, draft, categoryLists(custom), settings, fetchImpl ?? (globalThis.fetch as unknown as FetchLike), now, wsCtx);
     if ("draft" in refined) {
       guessed = guessed && refined.draft.category === draft.category;
       typeUnsure = false;
@@ -189,7 +208,19 @@ export async function handleMoneyText(client: Target, body: string, options: { n
   const now = options.now ?? new Date();
   const custom = await customCategories(client.id);
   const command = readMoneyCommand(body, now, custom);
-  if (!command) return false;
+  if (!command) {
+    // AI NLU fallback for typo-heavy / natural Hinglish income or expense messages missed by regex rules.
+    const settings = aiSettingsFromEnv();
+    if (aiEnabled(settings) && /\d/.test(body)) {
+      const wsCtx = await buildWorkspaceAiContext(client.id, client.workspaceId, body, { fetchImpl: options.fetchImpl });
+      const fallback = await parseMoneyFallbackWithAi(body, categoryLists(custom), settings, options.fetchImpl ?? (globalThis.fetch as unknown as FetchLike), now, wsCtx);
+      if (fallback) {
+        await startMoneyDraft(client, fallback.draft, { raw: body });
+        return true;
+      }
+    }
+    return false;
+  }
   switch (command.kind) {
     case "entry":
       await startMoneyEntry(client, body, command, now, "", options.fetchImpl);

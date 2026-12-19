@@ -1,3 +1,4 @@
+import { formatFewShotBlock, formatWorkspaceContext, type WorkspaceAiContext } from "@/lib/ai/few-shot";
 import { aiFetch } from "@/lib/ai-usage/record";
 import { aiEnabled, type AiSettings, type FetchLike } from "@/lib/desk/nlu-ai";
 
@@ -158,14 +159,17 @@ const packRead = (input: Record<string, unknown>): PackRead => ({
 });
 
 /** When the rules are unsure whether a message adds an item, or what the item is called. */
-export async function readStockMessageWithAi(text: string, settings: AiSettings, fetchImpl: FetchLike): Promise<StockAiRead | null> {
+export async function readStockMessageWithAi(text: string, settings: AiSettings, fetchImpl: FetchLike, workspaceCtx?: WorkspaceAiContext): Promise<StockAiRead | null> {
   const system = [
     "An Indian shop owner writes to a WhatsApp stock bot in Hinglish, Hindi or English.",
     "Decide if the message asks to add / create a new item (item add karo, item bana do, naya item, stock me daal do...).",
     "Messages about a sale, purchase, payment, expense, or stock coming in / going out of an existing item are intent other.",
     "Give only the product name, exactly as written (do not correct spelling or capitals). Two bare numbers are sale price then opening stock. Call read_stock_message once.",
     "An item can have a pack: 'Cement 1200kg, 30kg per bag, per bag 250 rupaye' is unit kg, pack_unit bag, pack_size 30, rate_per pack, sale_price 250, opening_stock 1200, opening_unit kg. Messy spacing and punctuation are normal.",
-  ].join("\n");
+    "",
+    formatFewShotBlock(["stock", "confirm"], 8),
+    workspaceCtx ? "\nWORKSPACE CONTEXT:\n" + formatWorkspaceContext(workspaceCtx) : "",
+  ].filter(Boolean).join("\n");
   const input = await callTool(READ_TOOL, system, text, settings, fetchImpl);
   if (!input) return null;
   return {
@@ -183,14 +187,17 @@ export async function readStockMessageWithAi(text: string, settings: AiSettings,
 export type StockAiEdit = { correction: boolean; name: string | null; unit: string | null; salePrice: number | null; purchasePrice: number | null; opening: number | null; lowStock: number | null } & PackRead;
 
 /** Reads a reply to a waiting new-item draft that the rules could not parse. */
-export async function readStockEditWithAi(text: string, draft: string, settings: AiSettings, fetchImpl: FetchLike): Promise<StockAiEdit | null> {
+export async function readStockEditWithAi(text: string, draft: string, settings: AiSettings, fetchImpl: FetchLike, workspaceCtx?: WorkspaceAiContext): Promise<StockAiEdit | null> {
   const system = [
     "A new stock item is waiting for the owner's haan. The owner replied.",
     "Waiting item: " + draft,
     "If the reply corrects or fills in the item (name, rate, stock, unit...), set correction true and only the changed fields.",
     "Corrections look like: 'Karo cement nahi Cement hai wo' (name is Cement), 'naam Cement', 'rate 260', 'stock 1000', 'unit bag', '30 kg ka bag' (pack_unit bag, pack_size 30, unit kg), 'rate 260 per bag' (sale_price 260, rate_per pack).",
     "If it is a different request, correction false. Call edit_item_draft once.",
-  ].join("\n");
+    "",
+    formatFewShotBlock(["stock", "confirm"], 8),
+    workspaceCtx ? "\nWORKSPACE CONTEXT:\n" + formatWorkspaceContext(workspaceCtx) : "",
+  ].filter(Boolean).join("\n");
   const input = await callTool(EDIT_TOOL, system, text, settings, fetchImpl);
   if (!input) return null;
   return {
@@ -229,7 +236,7 @@ export type StockDraftReply = { action: "confirm" | "cancel" | "edit" | "unrelat
  * "bottoles hai per bottlers 12 rupes and i have 2000 bottols". Null when AI is off or failed,
  * so the caller falls back to the rules.
  */
-export async function readStockDraftReplyWithAi(text: string, draft: string, settings: AiSettings, fetchImpl: FetchLike): Promise<StockDraftReply | null> {
+export async function readStockDraftReplyWithAi(text: string, draft: string, settings: AiSettings, fetchImpl: FetchLike, workspaceCtx?: WorkspaceAiContext): Promise<StockDraftReply | null> {
   const system = [
     "An Indian shop owner is adding a new stock item on WhatsApp, writing Hinglish, Hindi or English with spelling mistakes.",
     "Current draft: " + draft,
@@ -245,7 +252,10 @@ export async function readStockDraftReplyWithAi(text: string, draft: string, set
     "- 'okay add kar do' -> confirm",
     "- 'nahi mat karo' -> cancel",
     "Give only fields the reply states. Call read_stock_draft_reply once.",
-  ].join("\n");
+    "",
+    formatFewShotBlock(["stock", "confirm"], 8),
+    workspaceCtx ? "\nWORKSPACE CONTEXT:\n" + formatWorkspaceContext(workspaceCtx) : "",
+  ].filter(Boolean).join("\n");
   const input = await callTool(DRAFT_TOOL, system, text, settings, fetchImpl);
   if (!input) return null;
   const action = input.action === "confirm" || input.action === "cancel" || input.action === "edit" ? input.action : "unrelated";

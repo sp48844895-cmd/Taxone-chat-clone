@@ -1,0 +1,292 @@
+import type { FetchLike } from "@/lib/desk/nlu-ai";
+
+export type RagConfig = {
+  qdrantUrl: string;
+  voyageApiKey: string;
+  voyageModel: string;
+  collection: string;
+  timeoutMs: number;
+  enabled: boolean;
+};
+
+export type KnowledgeDoc = {
+  id: string;
+  category: "terminology" | "gst_faq" | "voucher" | "stock" | "money" | "report" | "workspace_example";
+  text: string;
+  workspaceId?: string | null;
+  metadata?: Record<string, unknown>;
+};
+
+export type RagHit = {
+  id: string;
+  text: string;
+  category: string;
+  score: number;
+};
+
+const DEFAULT_QDRANT_URL = "http://127.0.0.1:6333";
+const DEFAULT_VOYAGE_MODEL = "voyage-3-lite";
+const DEFAULT_COLLECTION = "taxone_knowledge";
+const VOYAGE_API_URL = "https://api.voyageai.com/v1/embeddings";
+
+/**
+ * Built-in Hinglish accounting, GST, stock, and business terminology corpus for Qdrant seeding.
+ */
+export const TAXONE_SEED_KNOWLEDGE: readonly KnowledgeDoc[] = [
+  { id: "term-udhaar", category: "terminology", text: "Hinglish: udhaar, udhari, baki, baaki, credit, khata me likho => payment_mode is credit (not cash/bank)." },
+  { id: "term-nagad", category: "terminology", text: "Hinglish: nagad, cash, rokda, hatho hath => payment_mode is cash." },
+  { id: "term-upi", category: "terminology", text: "Hinglish: gpay, phonepe, paytm, upi, neft, rtgs, imps, cheque, bank transfer => payment_mode is bank (or UPI/Bank in money flow)." },
+  { id: "term-numbers", category: "terminology", text: "Indian numbers: 1k / 1 hazar = 1000, 1 lac / 1 lakh = 100000, dedh lakh = 150000, dhai lakh = 250000, paanch sau = 500, sawa lakh = 125000." },
+  { id: "term-dates", category: "terminology", text: "Relative dates in Hindi/Hinglish: aaj = today, kal (past tense: diya, aaya, kharida) = yesterday, parso (past) = 2 days ago." },
+  { id: "term-confirm", category: "terminology", text: "Confirmations: haan, han, ok, okay add kar do, ok save kar do, thik hai, done, kardo, bana do => confirm. Cancel/skip: nahi, cancel, skip, chhod do, rehne do, mat karo => cancel." },
+  { id: "term-item-vs-party", category: "voucher", text: "Stock item vs Party: 'mai 5000kg cement kharida hu' or '10 bag chawal becha' => cement/chawal is a stock item (items[]), NOT a party. Party is only a person, shop, or firm." },
+  { id: "term-per-unit-rate", category: "voucher", text: "Per-unit rate follow-up: When pending draft has 5000 kg cement and user says 'per kg 50 rupees' or '50 rs per kg', compute total = qty * rate = 250000." },
+  { id: "term-part-payment", category: "voucher", text: "Bill with advance/part payment: '2 lakh ka bill 1 lakh mila' => sale with amount 200000 and received_amount 100000, remaining 100000 stays receivable." },
+  { id: "term-contra", category: "voucher", text: "Contra voucher: cash deposited to bank ('cash bank me jama kiya'), cash withdrawn from bank ('bank se cash nikala'), or bank-to-bank transfer." },
+  { id: "term-credit-debit-note", category: "voucher", text: "Sales return or post-sale discount to customer = Credit Note. Purchase return to supplier = Debit Note." },
+  { id: "gst-cgst-sgst-igst", category: "gst_faq", text: "GST rule: Intra-state supply (business state == party state) splits GST equally into CGST + SGST. Inter-state supply (different states) charges full IGST." },
+  { id: "gst-inclusive-exclusive", category: "gst_faq", text: "GST inclusive vs exclusive: 'gst milake', 'inclusive', 'total with gst' => amount_includes_gst = true. '+18% gst', 'gst extra', 'gst alag se' => amount_includes_gst = false." },
+  { id: "gst-unregistered", category: "gst_faq", text: "B2C / Unregistered party: If a party has no GSTIN, treat as unregistered (B2C). Do not fabricate a 15-character GSTIN." },
+  { id: "gst-gstr1-3b", category: "gst_faq", text: "GST returns: GSTR-1 reports outward sales (B2B/B2C), GSTR-3B is monthly/quarterly summary of output tax minus Input Tax Credit (ITC) from purchases. Always advise confirming final filing with a CA." },
+  { id: "stock-add-natural", category: "stock", text: "Adding stock in natural Hinglish with typos: 'bottoles hai per bottlers 12 rupes and i have 2000 bottols' => name: Bottles, unit: bottle, sale_rate: 12, opening_qty: 2000." },
+  { id: "stock-pack-size", category: "stock", text: "Stock with packs: 'Cement 1200kg, 30kg per bag, per bag 250 rupaye' => unit: kg, pack_unit: bag, pack_size: 30, rate_per: pack, sale_price: 250, opening_stock: 1200." },
+  { id: "stock-movement", category: "stock", text: "Stock movement: 'cement 300 kg aaya' = stock IN; 'cement 50 bag gaya/becha' = stock OUT; 'stock adjust / physical count' = ADJUST." },
+  { id: "money-expense", category: "money", text: "Daily shop expenses (kharcha): petrol, diesel, chai, samosa, auto, kiraya, bijli bill, salary, recharge, repair, stationery => EXPENSE in money flow." },
+  { id: "money-income", category: "money", text: "Other income (aamdani): rent received (kiraya mila), commission aaya, interest mila, scrap becha, refund mila => INCOME in money flow." },
+  { id: "money-edit", category: "money", text: "Editing pending money draft: 'nahi 60 tha' changes amount to 60; 'ye income hai' switches type to INCOME; 'category chai' changes category; 'kal ka hai' sets date to yesterday." },
+  { id: "report-daybook", category: "report", text: "Daybook / aaj ka hisaab / today's entries => report_kind: daybook. Live numbers must always be fetched from SQL." },
+  { id: "report-cash-bank", category: "report", text: "Cash balance ('galle me kitna hai', 'cash kitna bacha') => report_kind: cash_balance. Bank balance => report_kind: bank_balance." },
+  { id: "report-receivable-payable", category: "report", text: "Receivables ('kisse kitna lena hai', 'len-den', 'baki list') => report_kind: receivables. Payables ('kisko kitna dena hai') => report_kind: payables." },
+  { id: "report-pl-bs", category: "report", text: "Profit & Loss ('munafa/nuksan', 'profit kitna hua') => report_kind: profit_loss. Balance sheet => report_kind: balance_sheet." },
+];
+
+export function ragConfigFromEnv(env: Record<string, string | undefined> = process.env): RagConfig {
+  const qdrantUrl = (env.QDRANT_URL ?? DEFAULT_QDRANT_URL).trim().replace(/\/+$/, "");
+  const voyageApiKey = (env.VOYAGE_API_KEY ?? "").trim();
+  const voyageModel = (env.VOYAGE_MODEL ?? DEFAULT_VOYAGE_MODEL).trim() || DEFAULT_VOYAGE_MODEL;
+  const collection = (env.QDRANT_COLLECTION ?? DEFAULT_COLLECTION).trim() || DEFAULT_COLLECTION;
+  const timeoutMs = Number(env.RAG_TIMEOUT_MS ?? "") || 2500;
+  const explicitDisable = (env.RAG_ENABLED ?? "").trim().toLowerCase() === "false";
+  const enabled = !explicitDisable && voyageApiKey.length > 0 && qdrantUrl.length > 0;
+  return { qdrantUrl, voyageApiKey, voyageModel, collection, timeoutMs, enabled };
+}
+
+/** Deterministic UUIDv4-like string from an arbitrary doc id so Qdrant point IDs are stable & idempotent. */
+export function stablePointId(key: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  let h3 = 0x85ebca6b;
+  let h4 = 0xc2b2ae35;
+  for (let i = 0; i < key.length; i++) {
+    const ch = key.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (ch + i), 0x85ebca6b) >>> 0;
+    h3 = Math.imul(h3 ^ (ch * 31), 0xc2b2ae35) >>> 0;
+    h4 = Math.imul(h4 ^ (ch + 17), 0x27d4eb2d) >>> 0;
+  }
+  const hex = (n: number) => n.toString(16).padStart(8, "0");
+  const raw = hex(h1) + hex(h2) + hex(h3) + hex(h4);
+  return raw.slice(0, 8) + "-" + raw.slice(8, 12) + "-4" + raw.slice(13, 16) + "-a" + raw.slice(17, 20) + "-" + raw.slice(20, 32);
+}
+
+async function fetchJson(
+  fetchImpl: FetchLike,
+  url: string,
+  init: { method: string; headers: Record<string, string>; body: string },
+  timeoutMs: number,
+): Promise<{ ok: boolean; status: number; data: unknown }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetchImpl(url, { ...init, signal: controller.signal });
+    const data = res.ok ? await res.json().catch(() => null) : null;
+    return { ok: res.ok, status: res.status, data };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Generates embeddings via Voyage AI (voyageai.com). Returns null on error or when disabled.
+ */
+export async function embedTexts(
+  texts: string[],
+  config: RagConfig,
+  inputType: "document" | "query" = "document",
+  fetchImpl: FetchLike = globalThis.fetch as unknown as FetchLike,
+): Promise<number[][] | null> {
+  if (!config.enabled || !texts.length) return null;
+  try {
+    const res = await fetchJson(
+      fetchImpl,
+      VOYAGE_API_URL,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: "Bearer " + config.voyageApiKey,
+        },
+        body: JSON.stringify({
+          input: texts.map((t) => t.slice(0, 2000)),
+          model: config.voyageModel,
+          input_type: inputType,
+        }),
+      },
+      config.timeoutMs,
+    );
+    if (!res.ok || !res.data || typeof res.data !== "object") return null;
+    const rows = (res.data as { data?: { embedding?: number[] }[] }).data;
+    if (!Array.isArray(rows) || rows.length !== texts.length) return null;
+    const vectors = rows.map((r) => r.embedding);
+    if (!vectors.every((v): v is number[] => Array.isArray(v) && v.length > 0)) return null;
+    return vectors;
+  } catch (error) {
+    console.warn("[rag] Voyage embed failed:", error instanceof Error ? error.message : String(error));
+    return null;
+  }
+}
+
+/** Ensures the Qdrant collection exists with cosine distance. */
+export async function ensureCollection(
+  config: RagConfig,
+  vectorSize: number,
+  fetchImpl: FetchLike = globalThis.fetch as unknown as FetchLike,
+): Promise<boolean> {
+  if (!config.qdrantUrl || vectorSize <= 0) return false;
+  try {
+    const check = await fetchJson(
+      fetchImpl,
+      config.qdrantUrl + "/collections/" + encodeURIComponent(config.collection),
+      { method: "GET", headers: { "content-type": "application/json" }, body: "" },
+      config.timeoutMs,
+    );
+    if (check.ok) return true;
+    const created = await fetchJson(
+      fetchImpl,
+      config.qdrantUrl + "/collections/" + encodeURIComponent(config.collection),
+      {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ vectors: { size: vectorSize, distance: "Cosine" } }),
+      },
+      config.timeoutMs,
+    );
+    return created.ok;
+  } catch (error) {
+    console.warn("[rag] Qdrant ensureCollection failed:", error instanceof Error ? error.message : String(error));
+    return false;
+  }
+}
+
+/** Embeds and upserts knowledge docs into Qdrant. Never throws. */
+export async function upsertKnowledge(
+  docs: readonly KnowledgeDoc[],
+  config: RagConfig = ragConfigFromEnv(),
+  fetchImpl: FetchLike = globalThis.fetch as unknown as FetchLike,
+): Promise<{ ok: boolean; upserted: number; reason?: string }> {
+  if (!config.enabled) return { ok: false, upserted: 0, reason: "rag disabled (missing VOYAGE_API_KEY or QDRANT_URL)" };
+  if (!docs.length) return { ok: true, upserted: 0 };
+  const vectors = await embedTexts(
+    docs.map((d) => d.text),
+    config,
+    "document",
+    fetchImpl,
+  );
+  if (!vectors || !vectors[0]) return { ok: false, upserted: 0, reason: "voyage embedding failed" };
+  const ready = await ensureCollection(config, vectors[0].length, fetchImpl);
+  if (!ready) return { ok: false, upserted: 0, reason: "qdrant collection unavailable" };
+
+  const points = docs.map((doc, idx) => ({
+    id: stablePointId((doc.workspaceId ?? "global") + ":" + doc.id),
+    vector: vectors[idx],
+    payload: {
+      docId: doc.id,
+      category: doc.category,
+      text: doc.text,
+      workspaceId: doc.workspaceId ?? "global",
+      ...(doc.metadata ?? {}),
+    },
+  }));
+
+  try {
+    const res = await fetchJson(
+      fetchImpl,
+      config.qdrantUrl + "/collections/" + encodeURIComponent(config.collection) + "/points?wait=true",
+      {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ points }),
+      },
+      Math.max(config.timeoutMs, 5000),
+    );
+    if (!res.ok) return { ok: false, upserted: 0, reason: "qdrant upsert HTTP " + res.status };
+    return { ok: true, upserted: points.length };
+  } catch (error) {
+    return { ok: false, upserted: 0, reason: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/**
+ * Retrieves top-k relevant Hinglish terminology, GST FAQs, and workspace-specific examples from Qdrant.
+ * Gracefully returns [] if Qdrant or Voyage AI is unconfigured, offline, or slow.
+ */
+export async function retrieveRagContext(
+  query: string,
+  options: { workspaceId?: string | null; limit?: number; minScore?: number; config?: RagConfig; fetchImpl?: FetchLike } = {},
+): Promise<RagHit[]> {
+  const clean = query.trim();
+  if (!clean) return [];
+  const config = options.config ?? ragConfigFromEnv();
+  if (!config.enabled) return [];
+  const fetchImpl = options.fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
+  const limit = options.limit ?? 4;
+  const minScore = options.minScore ?? 0.35;
+
+  const vectors = await embedTexts([clean], config, "query", fetchImpl);
+  if (!vectors || !vectors[0]) return [];
+
+  const filter = options.workspaceId
+    ? { should: [{ key: "workspaceId", match: { value: "global" } }, { key: "workspaceId", match: { value: options.workspaceId } }] }
+    : { must: [{ key: "workspaceId", match: { value: "global" } }] };
+
+  try {
+    const res = await fetchJson(
+      fetchImpl,
+      config.qdrantUrl + "/collections/" + encodeURIComponent(config.collection) + "/points/search",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          vector: vectors[0],
+          limit,
+          with_payload: true,
+          score_threshold: minScore,
+          filter,
+        }),
+      },
+      config.timeoutMs,
+    );
+    if (!res.ok || !res.data || typeof res.data !== "object") return [];
+    const results = (res.data as { result?: { id?: string; score?: number; payload?: { text?: string; category?: string; docId?: string } }[] }).result;
+    if (!Array.isArray(results)) return [];
+    return results
+      .filter((r) => typeof r.payload?.text === "string" && r.payload.text.length > 0)
+      .map((r) => ({
+        id: String(r.payload?.docId ?? r.id ?? ""),
+        text: String(r.payload?.text ?? ""),
+        category: String(r.payload?.category ?? "terminology"),
+        score: typeof r.score === "number" ? r.score : 0,
+      }));
+  } catch (error) {
+    console.warn("[rag] Qdrant search failed:", error instanceof Error ? error.message : String(error));
+    return [];
+  }
+}
+
+/** Seeds the built-in Taxone Hinglish accounting/bot corpus into Qdrant. */
+export async function seedTaxoneKnowledge(
+  config: RagConfig = ragConfigFromEnv(),
+  fetchImpl: FetchLike = globalThis.fetch as unknown as FetchLike,
+): Promise<{ ok: boolean; upserted: number; reason?: string }> {
+  return upsertKnowledge(TAXONE_SEED_KNOWLEDGE, config, fetchImpl);
+}

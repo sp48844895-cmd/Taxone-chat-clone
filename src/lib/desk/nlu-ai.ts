@@ -1,3 +1,4 @@
+import { formatFewShotBlock, formatWorkspaceContext } from "@/lib/ai/few-shot";
 import { aiFetch } from "@/lib/ai-usage/record";
 import { extractionSchema, indiaDate, ruleExtract, type EntryDraft, type Extraction, type NluContext } from "./nlu";
 import { partyIsItem } from "./items";
@@ -137,6 +138,17 @@ export function systemPrompt(context: NluContext): string {
     "today: " + today + " (India) | user_role: " + role + " | business_state: " + state,
     "known_parties: " + parties,
     "known_items: " + items,
+    "",
+    formatFewShotBlock(["voucher", "report", "confirm"], 14),
+    (() => {
+      const ws = formatWorkspaceContext({
+        parties: context.knownParties,
+        stockItems: context.knownItemDetails ?? context.knownItems?.map((name) => ({ name })),
+        units: context.knownUnits,
+        ragSnippets: context.ragSnippets,
+      });
+      return ws ? "WORKSPACE CONTEXT:\n" + ws : "";
+    })(),
     "Pending entry: " + describeDraft(context.draft),
     "",
     "SUPPORTED INTENTS:",

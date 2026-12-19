@@ -1,6 +1,6 @@
 "use client";
 
-import { Coins, FileImage, FileText, MessageSquare, Reply } from "lucide-react";
+import { Coins, Download, FileImage, FileText, MessageSquare, Reply } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { api } from "./api";
@@ -17,6 +17,7 @@ type UserRow = {
 };
 type UserSort = "inr" | "calls" | "avgInr" | "inputTokens" | "outputTokens" | "lastUsedAt" | "name";
 const RANGES: [Range, string][] = [["today", "Today"], ["week", "Last 7 days"], ["month", "This month"], ["30d", "Last 30 days"], ["all", "All time"]];
+type TrainingStats = { total: number; verified: number; edited: number; byFlow: Record<string, number> };
 type Summary = {
   rate: number;
   range: Range;
@@ -137,6 +138,7 @@ export function AiUsageScreen() {
   const [data, setData] = useState<Summary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [range, setRange] = useState<Range>("all");
+  const [training, setTraining] = useState<TrainingStats | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -145,6 +147,9 @@ export function AiUsageScreen() {
         .then((next) => { if (live) { setData(next); setError(null); } })
         .catch((caught: unknown) => { if (live) setError(caught instanceof Error ? caught.message : "Could not load AI usage."); });
     load();
+    api<TrainingStats>("/api/ai-training/export?format=stats")
+      .then((stats) => { if (live) setTraining(stats); })
+      .catch(() => {});
     const timer = window.setInterval(load, 60_000);
     return () => { live = false; window.clearInterval(timer); };
   }, [range]);
@@ -177,6 +182,34 @@ export function AiUsageScreen() {
           <StatCard key={label} label={label} value={inr(total.inr)} hint={usd(total.usd) + " · " + int(total.calls) + " calls · " + int(total.tokens) + " tokens" + (total.failed ? " · " + total.failed + " failed" : "")} icon={Coins} />
         ))}
       </div>
+
+
+      <Panel
+        title="Fine-Tuning Dataset"
+        subtitle="Verified & user-corrected WhatsApp messages logged automatically for chat fine-tuning (.jsonl)"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
+          <div className="space-y-1">
+            <p className="text-sm font-semibold">
+              {training ? int(training.verified) + " verified examples" : "Loading dataset stats…"}
+              {training && training.edited > 0 ? <span className="ml-2 text-xs font-normal text-muted-foreground">({int(training.edited)} user-corrected)</span> : null}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              {training && Object.keys(training.byFlow).length > 0
+                ? Object.entries(training.byFlow).map(([flow, count]) => flow + ": " + int(count)).join(" · ")
+                : "Examples are captured automatically whenever a user confirms or edits a voucher, stock, or income/expense draft on WhatsApp."}
+            </p>
+          </div>
+          <a
+            href="/api/ai-training/export"
+            download
+            className="inline-flex items-center gap-2 rounded-lg border border-primary bg-primary px-4 py-2 text-xs font-bold text-primary-foreground hover:opacity-90"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Export Training Data (.jsonl)
+          </a>
+        </div>
+      </Panel>
 
       <Panel title="Cost per type of work" subtitle={"Average and total cost of each kind of AI work · " + data.rangeLabel}>
         <div className="overflow-x-auto">

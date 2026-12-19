@@ -1,3 +1,5 @@
+import { buildWorkspaceAiContext } from "@/server/ai-context";
+import { recordTrainingExample } from "@/server/ai-training";
 import "server-only";
 
 import { aiUsageContext, withAiUsageContext } from "@/lib/ai-usage/record";
@@ -343,7 +345,8 @@ export async function handleStockText(client: Target, body: string, options: { n
   if (!command || (command.kind === "show" && maybeStockMessage(command.name))) {
     // The rules did not read it as stock, or read "stock ..." as a lookup of a command phrase: ask the model.
     const settings = maybeStockMessage(body) ? aiReady() : null;
-    const ai = settings ? await readStockMessageWithAi(body, settings, aiFetch(options.fetchImpl)) : null;
+    const wsCtx = settings ? await buildWorkspaceAiContext(client.id, client.workspaceId, body, { fetchImpl: options.fetchImpl }) : undefined;
+    const ai = settings ? await readStockMessageWithAi(body, settings, aiFetch(options.fetchImpl), wsCtx) : null;
     if (ai?.intent === "add_item") {
       const name = ai.name ? cleanItemName(cleanNameWords(ai.name)) : "";
       command = { kind: "add_item", spec: specFromAi({ ...ai, name }) };
@@ -559,7 +562,8 @@ async function readPendingEdit(client: Target, action: StockAction, body: string
       const clear = readStockCommand(body, lite(await rows()), new Date());
       if (clear && (clear.kind === "move" || clear.kind === "adjust" || clear.kind === "set")) return null;
       const settings = aiReady();
-      const ai = settings ? await readStockEditWithAi(body, draftLine(action), settings, aiFetch(fetchImpl)) : null;
+      const wsCtx = settings ? await buildWorkspaceAiContext(client.id, client.workspaceId, body, { fetchImpl }) : undefined;
+      const ai = settings ? await readStockEditWithAi(body, draftLine(action), settings, aiFetch(fetchImpl), wsCtx) : null;
       if (ai?.correction) {
         edit = {};
         if (ai.name) edit.name = cleanItemName(cleanNameWords(ai.name));
@@ -581,7 +585,9 @@ async function readPendingEdit(client: Target, action: StockAction, body: string
     if (!edit && !current.name) {
       // Waiting for the name: a sentence the rules missed goes to the model.
       const settings = aiReady();
-      const ai = settings && !(await isNewCommand(client, body)) ? await readStockDraftReplyWithAi(body, draftLine(action), settings, aiFetch(fetchImpl)) : null;
+      const useAi = Boolean(settings) && !(await isNewCommand(client, body));
+      const wsCtx = useAi ? await buildWorkspaceAiContext(client.id, client.workspaceId, body, { fetchImpl }) : undefined;
+      const ai = useAi && settings ? await readStockDraftReplyWithAi(body, draftLine(action), settings, aiFetch(fetchImpl), wsCtx) : null;
       if (ai && ai.action === "edit") {
         edit = {};
         if (ai.name) edit.name = cleanItemName(cleanNameWords(ai.name));
@@ -714,6 +720,23 @@ async function applyAction(client: Target, action: StockAction): Promise<string>
       const clash = await prisma.stockItem.findFirst({ where: { clientId: client.id, name: { equals: spec.name, mode: "insensitive" } } });
       if (clash) return clash.name + " pehle se stock me hai.";
       await prisma.stockItem.create({ data: { workspaceId: client.workspaceId, clientId: client.id, ...specData(spec) } });
+      await recordTrainingExample({
+        workspaceId: client.workspaceId,
+        clientId: client.id,
+        flow: "stock",
+        intent: "add_item",
+        userMessage: spec.name,
+        verifiedOutput: {
+          intent: "add_item",
+          name: spec.name,
+          unit: spec.unit,
+          sale_price: spec.salePrice,
+          purchase_price: spec.purchasePrice,
+          opening_stock: spec.opening,
+          pack_unit: spec.packUnit ?? null,
+          pack_size: spec.packSize ?? null,
+        },
+      });
       const rows = await loadRows({ clientId: client.id, name: spec.name });
       return "✅ Item add ho gaya.\n\n" + itemCard(rows[0]!);
     }

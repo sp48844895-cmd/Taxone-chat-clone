@@ -1029,3 +1029,24 @@ model AccountingAuditLog {
   @@index([clientId, createdAt])
   @@index([voucherId])
 }
+
+/// Verified / user-corrected WhatsApp interaction logged for chat fine-tuning (.jsonl export).
+model AiTrainingExample {
+  id             String   @id @default(cuid())
+  workspaceId    String
+  clientId       String?
+  /// voucher, stock, money, report, confirm
+  flow           String
+  intent         String   @default("")
+  userMessage    String
+  systemContext  String   @default("")
+  rawAiOutput    Json?
+  verifiedOutput Json
+  wasEdited      Boolean  @default(false)
+  verified       Boolean  @default(true)
+  source         String   @default("WHATSAPP")
+  createdAt      DateTime @default(now())
+
+  @@index([workspaceId, verified, createdAt])
+  @@index([flow, verified])
+}
