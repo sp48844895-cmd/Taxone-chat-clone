@@ -121,6 +121,20 @@ export const FEW_SHOT_EXAMPLES: readonly FewShotExample[] = [
     output: { action: "unrelated" },
     note: "Different topic while draft is open.",
   },
+  {
+    id: "s-add-request-no-name",
+    flow: "stock",
+    input: "stock add karna hai mere ko",
+    output: { intent: "add_item", name: null },
+    note: "Only a request to add stock: mere, mujhe, mujhko, hume, ko are pronouns, never the item name. Leave name null so the bot asks for the item name.",
+  },
+  {
+    id: "s-add-request-please",
+    flow: "stock",
+    input: "naya item add karna hai please",
+    output: { intent: "add_item", name: null },
+    note: "No product named yet; name stays null.",
+  },
 
   // ---------- MONEY (INCOME & EXPENSE) ----------
   {

@@ -5,7 +5,7 @@ import { isAffirmativeConfirm, isNegativeCancel } from "@/lib/desk/confirm";
 import { readStockDraftReplyWithAi } from "@/lib/stock/ai";
 import type { FetchLike } from "@/lib/desk/nlu-ai";
 
-import { applySpecEdit, readSpecEdit } from "./parse";
+import { applySpecEdit, cleanNameWords, readSpecEdit, readStockCommand } from "./parse";
 import { isNaturalItemSentence, readNaturalItem } from "./natural";
 
 const emptySpec = { name: "", unit: "pcs", salePrice: null, purchasePrice: null, opening: null, lowStock: null, hsn: "", gstRate: null, sku: "", category: "", aliases: [] };
@@ -134,4 +134,34 @@ test("mocked model reads the stock draft reply", async () => {
 
   // Model off: null, so the rules answer.
   assert.equal(await readStockDraftReplyWithAi("bottols", "draft", { ...settings, mode: "mock" }, fake), null);
+});
+
+test("a request to add stock with no product name never takes a pronoun as the item name", () => {
+  for (const text of [
+    "stock add karna hai mere ko",
+    "mujhe stock add karna hai",
+    "naya item add karna hai please",
+    "add stock mere ko",
+    "stock add karna hai mujhko",
+    "hume stock add karna hai",
+    "mere ko stock add karna hai",
+    "stock add karna hai mereko",
+  ]) {
+    const command = readStockCommand(text, [], new Date("2026-12-19T06:00:00Z"));
+    assert.ok(command && command.kind === "add_item", text + " should start adding an item");
+    if (command && command.kind === "add_item") assert.equal(command.spec.name, "", text + " must not become an item name");
+  }
+  for (const text of ["stock add karna hai cement", "stock add karo cement", "item add Maggi 12 rs 100 pcs"]) {
+    const command = readStockCommand(text, [], new Date("2026-12-19T06:00:00Z"));
+    assert.ok(command && command.kind === "add_item", text);
+    if (command && command.kind === "add_item") assert.ok(command.spec.name.length > 0 && !/^(mere|mujhe)$/i.test(command.spec.name), text + " keeps its item name: " + command.spec.name);
+  }
+  const cement = readStockCommand("stock add karna hai cement", [], new Date("2026-12-19T06:00:00Z"));
+  if (cement && cement.kind === "add_item") assert.equal(cement.spec.name.toLowerCase(), "cement");
+  const natural = readNaturalItem("bottoles hai per bottlers 12 rupes and i have 2000 bottols");
+  assert.ok(natural);
+  assert.equal(natural?.name, "Bottles");
+  assert.equal(natural?.salePrice, 12);
+  assert.equal(natural?.opening, 2000);
+  assert.equal(cleanNameWords("mere ko"), "");
 });

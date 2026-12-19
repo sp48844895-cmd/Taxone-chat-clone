@@ -275,6 +275,8 @@ const STOCK_WORD = /^(stock|stocks|inventory)$/i;
 const VERB1 = /^(add|adds|create|creates|bana|banao|banaa|banana|banani|banaye|banayein|banaiye|banaen|bnana|bnao|bnado|jodo|jode|jod|jodiye|jodna|daalo|dalo|daal|dal|daalna|dalna|daaliye|daliye|daale|dale|daalen|insert)$/i;
 const VERB2 = /^(do|de|dena|dijiye|dijie|dijiyega|dejiye|lo|lena|hai|hain|karo|kar|kardo|krdo|karna|kijiye|kare|dein|den)$/i;
 const HELPER = /^(karo|kar|kardo|krdo|karna|kijiye|kariye|kare|kar\s?do|do|de|dena|dijiye|dijie|lo|lena|please|plz|pls|zara|jara|bhai|yaar|ji|sir|ek|na|bhi|ab|abhi|to|toh|mujhe|muje|mera|meri|hamara|humara|hum|ham|naya|nayi|naye)$/i;
+/** Hindi / Hinglish pronouns and request words that are never an item name ("stock add karna hai mere ko"). */
+const PRONOUN_FILLER = /^(mere|mereko|mujhko|mujh|muje|mujhe|humko|hume|humein|hamein|hamko|apne|apna|apni|aap|aapko|aapka|karni|karne|krni|chahiye|chahie|chaiye|chahta|chahti|chahte|bro|maal)$/i;
 const LINK = /^(me|mein|main|mai|m|ka|ki|ke|ko|par|pe|andar|andher|list|mee)$/i;
 const POLITE = /^(please|plz|pls|zara|jara|bhai|yaar|ji|sir)$/i;
 const QUERY_AFTER_NOUN = /^(report|value|list|low|kitna|kitni|kitne|dikhao|batao|check|dekho|adjust|in|out|delete|hatao|remove|undo)\b/i;
@@ -338,7 +340,7 @@ export function readAddIntent(text: string): AddIntent {
     if (drop[i]) continue;
     const word = tokens[i]!.toLowerCase();
     const packWord = LINK.test(word) && Boolean(unitOf((tokens[i - 1] ?? "").replace(/^\d+(?:\.\d+)?/, ""))) && Boolean(unitOf(tokens[i + 1] ?? ""));
-    if ((hasNoun || hasStockWord) && !packWord && (HELPER.test(word) || LINK.test(word) || POLITE.test(word))) continue;
+    if ((hasNoun || hasStockWord) && !packWord && (HELPER.test(word) || PRONOUN_FILLER.test(word) || LINK.test(word) || POLITE.test(word))) continue;
     if (/^per$/i.test(word) && !unitOf(tokens[i + 1] ?? "")) continue;
     rest.push(tokens[i]!);
   }
@@ -351,7 +353,7 @@ export function cleanNameWords(text: string): string {
   const words = tokensOf(text).map(bare).filter(Boolean);
   const filler = (word: string) => {
     const w = word.toLowerCase();
-    return NOUN.test(w) || STOCK_WORD.test(w) || HELPER.test(w) || /^(karo|kar|kardo|krdo|karna|add|bana|banao|naya|new|nahi|nahin|nhi|wo|woh|ye|yeh|naam|name|iska|uska|hai|hain|bol|bolo|likho|likh|rakho|rakh|the|a|naam\?)$/.test(w) || /^(me|mein|ka|ki|ke|ko)$/.test(w);
+    return NOUN.test(w) || STOCK_WORD.test(w) || HELPER.test(w) || PRONOUN_FILLER.test(w) || /^(karo|kar|kardo|krdo|karna|add|bana|banao|naya|new|nahi|nahin|nhi|wo|woh|ye|yeh|naam|name|iska|uska|hai|hain|bol|bolo|likho|likh|rakho|rakh|the|a|naam\?)$/.test(w) || /^(me|mein|ka|ki|ke|ko)$/.test(w);
   };
   let start = 0;
   let end = words.length;
