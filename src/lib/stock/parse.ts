@@ -517,11 +517,14 @@ export function readFreeItem(text: string): ItemSpec | null {
   return spec;
 }
 
+/** Words that are never an item name on their own ("bottle mere item ka nam hai" must not give "Nam"). */
+export const NAME_FILLER = /^(nam|naam|name|item|mera|mere|meri|mujhe|ka|ki|ke|ko|hai|hain|h|he|ho|tha|the)$/i;
+
 /** Returns true when a candidate item name is empty or only Hinglish/English filler/pronoun words (e.g. ak, ek, mere, mujhe, k). */
 export function isFillerItemName(raw: string): boolean {
   const cleaned = raw.trim().replace(/[.,!?;:'"()]+/g, " ").replace(/\s+/g, " ").trim();
   if (!cleaned || cleaned.length < 2) return true;
   const tokens = cleaned.toLowerCase().split(/\s+/).filter(Boolean);
   if (!tokens.length) return true;
-  return tokens.every((w) => NOUN.test(w) || STOCK_WORD.test(w) || VERB1.test(w) || VERB2.test(w) || HELPER.test(w) || PRONOUN_FILLER.test(w) || LINK.test(w) || POLITE.test(w) || /^(a|an|the|my|me|i|we|one|ak|ek|k|ko|item|items|stock|stocks|naya|new|kuch|koi)$/i.test(w));
+  return tokens.every((w) => NOUN.test(w) || STOCK_WORD.test(w) || VERB1.test(w) || VERB2.test(w) || HELPER.test(w) || PRONOUN_FILLER.test(w) || LINK.test(w) || POLITE.test(w) || /^(a|an|the|my|me|i|we|one|ak|ek|k|ko|item|items|stock|stocks|naya|new|kuch|koi)$/i.test(w) || NAME_FILLER.test(w));
 }

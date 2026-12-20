@@ -237,3 +237,63 @@ export function isNaturalItemSentence(text: string): boolean {
     /\b\d+(?:\.\d+)?\s*(?:rs\.?|rupees?|rupes|rupaye?|rupay)\s*(?:per|\/)\s*[a-z]+/i.test(value);
   return sentence;
 }
+
+const NAME_LABEL_FILLER = new Set([
+  ...FILLER,
+  "nam", "naam", "name", "item", "items", "mera", "mere", "meri", "mujhe", "ka", "ki", "ke", "ko", "hai", "hain", "h", "he", "ho",
+  "rakho", "rakh", "likho", "likh", "bolo", "bol", "isko", "ye", "yeh", "wo", "woh", "iska", "uska", "k", "ak", "ek",
+]);
+
+/**
+ * Fallback (AI offline) for the reply to "Item ka naam kya hai?". A container word such as
+ * "bottles", "bottle", "box" or "bag" is the item's NAME here, not its unit, and filler words
+ * ("mere item ka nam hai") are dropped. Numbers in the same reply are read as rate / stock.
+ * Returns null when nothing usable is left, so the caller can ask again.
+ */
+export function readAwaitedItemName(text: string): SpecEdit | null {
+  const value = text.trim().replace(/[,;:!?]+/g, " ").replace(/\s+/g, " ");
+  if (!value || value.length > 160) return null;
+  if (/^(?:unit|units)\b/i.test(value)) return null;
+  const edit: SpecEdit = {};
+  const words: string[] = [];
+  const numbers: { n: number; unit: string; rate: boolean }[] = [];
+  const tokens = value.split(" ");
+  for (let i = 0; i < tokens.length; i += 1) {
+    const raw = tokens[i]!;
+    const lower = raw.toLowerCase().replace(/[^\p{L}\p{N}.]/gu, "");
+    if (!lower) continue;
+    const m = lower.match(/^(?:rs\.?|₹)?(\d+(?:\.\d+)?)(rs\.?|rupees?|rupaye|rupay)?$/);
+    if (m) {
+      const next = (tokens[i + 1] ?? "").toLowerCase();
+      const rate = Boolean(m[2]) || /^(rs\.?|rupees?|rupaye|rupay|rupiya)$/.test(next) || /^(rs\.?|₹)/.test(raw.toLowerCase());
+      const unitAfter = looseUnit(next);
+      numbers.push({ n: Number(m[1]), unit: unitAfter, rate });
+      continue;
+    }
+    if (/^(rs\.?|rupees?|rupaye|rupay|rupiya)$/.test(lower)) continue;
+    if (NAME_LABEL_FILLER.has(lower)) continue;
+    words.push(raw);
+  }
+  if (!words.length) return null;
+  const nameWords: string[] = [];
+  let unit = "";
+  for (const w of words) {
+    const u = looseUnit(w);
+    if (u && nameWords.length > 0 && /^(pcs|piece|pieces|nos)$/i.test(u) ) { unit = unit || u; continue; }
+    if (u && nameWords.length > 0 && numbers.some((x) => x.unit === u)) { unit = unit || u; continue; }
+    nameWords.push(w);
+  }
+  if (!nameWords.length || nameWords.length > 4) return null;
+  const name = nameWords.join(" ");
+  if (name.length < 2) return null;
+  edit.name = titleCase(name.replace(/[^\p{L}\p{N}&/. +%-]+/gu, " ").trim());
+  for (const x of numbers) {
+    if (x.rate && edit.salePrice === undefined) edit.salePrice = x.n;
+    else if (!x.rate && x.unit && edit.opening === undefined) edit.opening = x.n;
+    else if (edit.salePrice === undefined) edit.salePrice = x.n;
+    else if (edit.opening === undefined) edit.opening = x.n;
+    if (x.unit) unit = unit || x.unit;
+  }
+  if (unit) edit.unit = unit;
+  return edit;
+}

@@ -18,7 +18,9 @@ import { rupees } from "@/lib/money/report";
 import { specFromAi } from "@/lib/stock/pack";
 import { hasPack, rateToItem, ratePerBase, toItemQty, type PackInfo } from "@/lib/stock/units";
 import { matchLinesWithAi, readStockDraftReplyWithAi, readStockEditWithAi, readStockMessageWithAi } from "@/lib/stock/ai";
-import { isNaturalItemSentence, readNaturalItem } from "@/lib/stock/natural";
+import { isNaturalItemSentence, readAwaitedItemName, readNaturalItem } from "@/lib/stock/natural";
+import { extractStockFollowUpWithAI } from "@/lib/ai/followup-nlu";
+import { matchExactControlCommand } from "@/lib/ai/router";
 import { isAffirmativeConfirm, isNegativeCancel } from "@/lib/desk/confirm";
 import { cleanItemName, itemsInText, matchItem, nameScore, normalizeName, unitOf, UNIT_LIST, type StockItemLite } from "@/lib/stock/match";
 import { applySpecEdit, cleanNameWords, readAddIntent, readFreeItem, readSpecEdit, readStockCommand, type ItemField, type ItemSpec, type SpecEdit } from "@/lib/stock/parse";
@@ -523,6 +525,15 @@ async function readPendingEdit(client: Target, action: StockAction, body: string
   const rows = async () => loadRows({ clientId: client.id });
   if (action.op === "add_item") {
     const current = action.spec;
+    // Waiting for the name: the reply answers "Item ka naam kya hai?". Container words ("bottles", "box")
+    // are the name here, and filler ("bottle mere item ka nam hai") is dropped. Labelled edits keep their reader.
+    if (!current.name && !/^(?:ok(?:ay)?\s+)?(?:item\s+)?(?:ka\s+|iska\s+)?(?:unit|rate|price|mrp|stock|qty|quantity|opening|low|min|hsn|gst|purchase|cost|sku|category|pack)\b/i.test(body.trim())) {
+      const awaited = readAwaitedItemName(body);
+      if (awaited?.name && !isFillerItemName(awaited.name) && !readStockCommand(body, [], new Date())) {
+        const spec = applySpecEdit(current, awaited);
+        if (spec.name && spec.name.length >= 2 && !isFillerItemName(spec.name)) return { ...action, spec };
+      }
+    }
     // A natural sentence ("bottoles hai per bottlers 12 rupes and i have 2000 bottols"): name, rate and stock in one go.
     const natural = isNaturalItemSentence(body) && !(await isNewCommand(client, body)) ? readNaturalItem(body) : null;
     if (natural && (natural.salePrice !== undefined || natural.opening !== undefined || natural.purchasePrice !== undefined || natural.lowStock !== undefined || (!current.name && natural.name))) {
@@ -601,6 +612,8 @@ async function readPendingEdit(client: Target, action: StockAction, body: string
     }
     if (!edit) return null;
     if (edit.name !== undefined && edit.name.length < 2) return null;
+    // "nam" / "naam" alone is never the item's name.
+    if (!action.spec.name && edit.name !== undefined && isFillerItemName(edit.name)) return null;
     const spec = applySpecEdit(action.spec, edit);
     return { ...action, spec };
   }
@@ -673,6 +686,73 @@ export async function handleStockIntake(client: Target, intake: { id: string; pa
     if (claimed.count === 0) return "handled";
     await botReply(client, await applyAction(client, pending.action));
     return "handled";
+  }
+  // AI-first follow-up NLU: while a new-item draft waits, Claude reads the natural-language reply into JSON
+  // fields. Exact control words (haan / cancel / skip / buttons) keep their own handling. Regex is the fallback.
+  if (
+    pending.action.op === "add_item" &&
+    !isAffirmativeConfirm(body) &&
+    !isNegativeCancel(body) &&
+    !matchExactControlCommand(body) &&
+    !/^\s*(skip|chhodo|chod do|rehne do)\s*$/i.test(body) &&
+    !/^(?:ok(?:ay)?\s+)?(?:item\s+)?(?:ka\s+|iska\s+)?(?:unit|naam|name|rate|price|mrp|stock|qty|quantity|opening|low|min|hsn|gst|purchase|cost|sku|category|pack)\b/i.test(body.trim()) &&
+    aiReady()
+  ) {
+    const spec = pending.action.spec;
+    const ai = await extractStockFollowUpWithAI(
+      {
+        message: body,
+        draft: { name: spec.name, unit: spec.unit, rate: spec.salePrice, opening_stock: spec.opening },
+        missingField: spec.name ? "none (waiting for confirmation)" : "item_name",
+      },
+      { fetchImpl },
+    ).catch(() => null);
+    if (ai) {
+      if (ai.intent === "cancel") {
+        await prisma.intake.update({ where: { id: intake.id }, data: { status: "CANCELLED" } });
+        await botReply(client, "Theek hai, cancel kar diya. Kuch save nahi hua.", false);
+        return "handled";
+      }
+      if (ai.intent === "switch_topic" && (await isNewCommand(client, body))) {
+        await prisma.intake.update({ where: { id: intake.id }, data: { status: "CANCELLED" } });
+        return "unrelated";
+      }
+      if (ai.intent === "fill_fields") {
+        const edit: SpecEdit = {};
+        if (ai.item_name) edit.name = ai.item_name;
+        if (ai.rate !== null && ai.rate > 0) edit.salePrice = ai.rate;
+        if (ai.opening_stock !== null) edit.opening = ai.opening_stock;
+        const unit = ai.unit ? unitOf(ai.unit) : "";
+        // "bottles" as the name does not make the unit "bottle": the unit changes only when the reply says a
+        // different unit word, or the name is not itself a container word.
+        const nameWord = (edit.name ?? spec.name).trim();
+        const qtyWithUnit = new RegExp("\\d\\s*" + unit.slice(0, 3), "i").test(body);
+        const unitIsJustTheName = Boolean(unit) && !/\s/.test(nameWord) && unitOf(nameWord) === unit && !qtyWithUnit;
+        if (unit && !unitIsJustTheName) edit.unit = unit;
+        if (ai.pack_unit && ai.pack_size && unitOf(ai.pack_unit)) {
+          edit.packUnit = unitOf(ai.pack_unit);
+          edit.packSize = ai.pack_size;
+        }
+        if (edit.name && isFillerItemName(edit.name)) delete edit.name;
+        const nextSpec = applySpecEdit(spec, edit);
+        if (Object.keys(edit).length && nextSpec.name && !isFillerItemName(nextSpec.name)) {
+          await prisma.intake.update({
+            where: { id: intake.id },
+            data: { parsed: JSON.parse(JSON.stringify({ ...pending, action: { ...pending.action, spec: nextSpec } })), expiresAt: new Date(Date.now() + INTAKE_MS) },
+          });
+          const rows = await loadRows({ clientId: client.id });
+          const same = rows.find((row) => normalizeName(row.name) === normalizeName(nextSpec.name));
+          if (same) {
+            await prisma.intake.update({ where: { id: intake.id }, data: { status: "CANCELLED" } });
+            await botReply(client, same.name + " pehle se stock me hai.\n\n" + itemCard(same), false);
+            return "handled";
+          }
+          await showPending(client, { ...pending.action, spec: nextSpec }, spec.name ? "✏️ Badal diya." : "");
+          return "handled";
+        }
+      }
+      // confirm / chat / nothing usable: never save from here; the rules below answer again.
+    }
   }
   if (pending.action.op !== "create_items" && pending.action.op !== "delete_item") {
     const edited = await readPendingEdit(client, pending.action, body, fetchImpl);

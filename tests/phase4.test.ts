@@ -216,3 +216,85 @@ test("Sentry monitoring is safe no-op when SENTRY_DSN is unset", () => {
   assert.equal(isSentryEnabled({ SENTRY_DSN: "https://abc@o1.ingest.sentry.io/1" }), true);
   assert.doesNotThrow(() => captureServerError(new Error("test"), { stage: "unit" }));
 });
+
+test("AI tool router default fetch reaches Anthropic (usage recorder wrapped correctly)", async () => {
+  let called = 0;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    called += 1;
+    return new Response(JSON.stringify({ content: [{ type: "tool_use", name: "ask_user", input: { missing_field: "item_name", question: "Item ka naam?" } }], usage: { input_tokens: 10, output_tokens: 5 } }), { status: 200, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  try {
+    const res = await routeMessageWithTools({ message: "ak naya stock add karna hai mere ko", liveContext: "", apiKey: "test-key" });
+    assert.equal(called, 1);
+    assert.equal(res.ok, true);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("stock follow-up fallback: container words are the item name while the name is awaited", async () => {
+  const { readAwaitedItemName } = await import("../src/lib/stock/natural");
+  assert.deepEqual(readAwaitedItemName("bottles"), { name: "Bottles" });
+  assert.deepEqual(readAwaitedItemName("bottle"), { name: "Bottle" });
+  assert.equal(readAwaitedItemName("bottle mere item ka nam hai")?.name, "Bottle");
+  assert.deepEqual(readAwaitedItemName("water bottle 20 rs 50 pcs"), { name: "Water Bottle", salePrice: 20, opening: 50, unit: "pcs" });
+  assert.equal(readAwaitedItemName("nam"), null);
+  for (const w of ["nam", "naam", "name", "mere", "mera", "meri", "hai"]) assert.equal(isFillerItemName(w), true, w);
+  const start = readStockCommand("ak naya stock add karna hai mere ko", [], new Date());
+  if (start?.kind === "add_item") assert.equal(Boolean(start.spec.name) && !isFillerItemName(start.spec.name), false);
+});
+
+test("Claude structured JSON follow-up NLU reads stock answers and drops filler names", async () => {
+  const { extractStockFollowUpWithAI, extractVoucherFollowUpWithAI } = await import("../src/lib/ai/followup-nlu");
+  const settings = { mode: "live", apiKey: "test-key", model: "", timeoutMs: 5000 } as never;
+  const mock = (input: Record<string, unknown>) => (async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ content: [{ type: "tool_use", input }], usage: { input_tokens: 50, output_tokens: 20 } }),
+    text: async () => "",
+  })) as never;
+  const draft = { name: "", unit: "pcs" };
+  const a = await extractStockFollowUpWithAI({ message: "bottles", draft, missingField: "item_name" }, { settings, fetchImpl: mock({ intent: "fill_fields", item_name: "Bottles", unit: null }) });
+  assert.equal(a?.item_name, "Bottles");
+  const b = await extractStockFollowUpWithAI({ message: "bottle mere item ka nam hai", draft, missingField: "item_name" }, { settings, fetchImpl: mock({ intent: "fill_fields", item_name: "Nam", unit: "bottle" }) });
+  assert.equal(b?.item_name, null);
+  const c = await extractStockFollowUpWithAI({ message: "water bottle 20 rs 50 pcs", draft, missingField: "item_name" }, { settings, fetchImpl: mock({ intent: "fill_fields", item_name: "water bottle", rate: 20, opening_stock: 50, unit: "pcs" }) });
+  assert.deepEqual([c?.item_name, c?.rate, c?.opening_stock, c?.unit], ["Water Bottle", 20, 50, "pcs"]);
+  const off = await extractStockFollowUpWithAI({ message: "bottles", draft, missingField: "item_name" }, { settings: { mode: "mock", apiKey: "", model: "", timeoutMs: 5000 } as never, fetchImpl: mock({}) });
+  assert.equal(off, null);
+  const v = await extractVoucherFollowUpWithAI({ message: "ramesh bhai hai", draft: { kind: "receipt" }, missingField: "party" }, { settings, fetchImpl: mock({ intent: "fill_fields", party: "ramesh bhai" }) });
+  assert.equal(v?.party, "Ramesh Bhai");
+});
+
+
+test("live mode: exact controls only, and Claude JSON turn is parsed", async () => {
+  const { exactControl, liveAiConfigured, understandLiveTurn } = await import("../src/lib/ai/live-turn");
+  assert.equal(exactControl("haan"), "yes");
+  assert.equal(exactControl("btn_confirm"), "yes");
+  assert.equal(exactControl("Cancel"), "no");
+  assert.equal(exactControl("bottles"), null);
+  assert.equal(liveAiConfigured({ AI_MODE: "mock", ANTHROPIC_API_KEY: "x" }), false);
+  assert.equal(liveAiConfigured({ AI_MODE: "live", ANTHROPIC_API_KEY: "x" }), true);
+  const prev = { mode: process.env.AI_MODE, key: process.env.ANTHROPIC_API_KEY };
+  process.env.AI_MODE = "live";
+  process.env.ANTHROPIC_API_KEY = "test-key";
+  try {
+    const fetchImpl = (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ content: [{ type: "tool_use", input: { action: "update_draft", intent: "stock_add", item_name: "bottles", unit: null } }] }),
+      text: async () => "",
+    })) as never;
+    const res = await understandLiveTurn({ message: "bottles", draft: { type: "new_stock_item", name: null }, draftKind: "stock", history: [], businessContext: "" }, { fetchImpl });
+    assert.equal(res.ok, true);
+    if (res.ok) assert.equal(res.turn.itemName, "Bottles");
+    const fail = (async () => ({ ok: false, status: 500, json: async () => ({}), text: async () => "" })) as never;
+    const bad = await understandLiveTurn({ message: "bottles", draft: null, draftKind: null, history: [], businessContext: "" }, { fetchImpl: fail });
+    assert.equal(bad.ok, false);
+  } finally {
+    process.env.AI_MODE = prev.mode;
+    process.env.ANTHROPIC_API_KEY = prev.key;
+  }
+});
+

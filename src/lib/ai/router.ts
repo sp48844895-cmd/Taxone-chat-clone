@@ -429,7 +429,10 @@ export async function routeMessageWithTools(input: {
   const tier: ModelTier = routed.tier;
   const routeReason = routed.reason;
 
-  const fetcher: FetchLike = input.fetchImpl ?? (aiFetch as unknown as FetchLike);
+  // aiFetch records usage and has the signature (kind, feature, fetchImpl, url, init); wrap it so it behaves like fetch.
+  const fetcher: FetchLike =
+    input.fetchImpl ??
+    ((url, init) => aiFetch("message-parse", "ai-router", globalThis.fetch as unknown as FetchLike, url, init) as ReturnType<FetchLike>);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), input.timeoutMs ?? 12000);
 
@@ -466,6 +469,7 @@ export async function routeMessageWithTools(input: {
     const latencyMs = Date.now() - startedAt;
 
     if (!response.ok) {
+      console.warn("[ai-router] failed tier=" + tier + " model=" + model + " http=" + response.status + " latencyMs=" + latencyMs);
       return { ok: false, fallbackText: GRACEFUL_FALLBACK_MENU, error: "Anthropic HTTP " + response.status, model, tier, latencyMs };
     }
 
@@ -530,6 +534,7 @@ export async function routeMessageWithTools(input: {
   } catch (err) {
     const latencyMs = Date.now() - startedAt;
     const msg = err instanceof Error ? err.message : "router error";
+    console.warn("[ai-router] failed tier=" + tier + " model=" + model + " latencyMs=" + latencyMs + " error=" + msg);
     return { ok: false, fallbackText: GRACEFUL_FALLBACK_MENU, error: msg, model, tier, latencyMs };
   } finally {
     clearTimeout(timer);
