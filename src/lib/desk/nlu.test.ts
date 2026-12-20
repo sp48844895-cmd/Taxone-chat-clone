@@ -109,7 +109,9 @@ test("rules: casual gst talk in an entry is not a report, but a report request i
 });
 
 test("rules fallback: the Ayush Enterprises message goes straight to a sale summary for yesterday", async () => {
-  const { draft, replies } = await converse([FIRST], OFF);
+  const { draft, replies: asked } = await converse([FIRST], OFF);
+  assert.match(asked[0]!, /Payment kaise hua/);
+  const replies = (await converse([FIRST, "cash"], OFF)).replies.slice(1);
   assert.equal(draft.kind, "sale");
   assert.equal(draft.party, "ayush enterprises");
   assert.equal(draft.date, "2026-12-10");
@@ -136,13 +138,14 @@ test("rules fallback: other-state GSTIN gives IGST", () => {
 });
 
 test("rules fallback: 'receipt hai' or 'purchase hai' switches the type", async () => {
-  const receipt = await converse([FIRST, "receipt hai"], OFF);
+  const receipt = await converse([FIRST, "receipt hai", "cash"], OFF);
   assert.equal(receipt.draft.kind, "receipt");
-  assert.match(receipt.replies[1]!, /Payment mila/);
-  assert.match(receipt.replies[1]!, /Amount: ₹1,18,000/);
-  const purchase = await converse([FIRST, "purchase hai"], OFF);
+  assert.match(receipt.replies[1]!, /Cash mein aaya/);
+  assert.match(receipt.replies[2]!, /Payment mila/);
+  assert.match(receipt.replies[2]!, /Amount: ₹1,18,000/);
+  const purchase = await converse([FIRST, "purchase hai", "credit"], OFF);
   assert.equal(purchase.draft.kind, "purchase");
-  assert.match(purchase.replies[1]!, /Type: Purchase/);
+  assert.match(purchase.replies[2]!, /Type: Purchase/);
 });
 
 test("rules fallback: without GST, 'se ... aaya' still asks sale or payment", async () => {
@@ -156,15 +159,15 @@ test("rules fallback: 'amount to 1 lac bola bhai' fills the amount the bot asked
   const extraction = ruleExtract(SECOND, ctx(draft));
   assert.equal(extraction.intent, "clarify_reply");
   assert.equal(extraction.amount, 100000);
-  const next = applyExtraction(draft, extraction, NOW);
+  const next = applyExtraction({ ...draft, mode: "Cash" }, extraction, NOW);
   assert.equal(next.amount, 100000);
   assert.equal(nextQuestion(next), null);
 });
 
 test("rules fallback: amount is before GST by default, 'milake' switches it", async () => {
-  const { draft, replies } = await converse(["sale to Ramesh Traders 1 lac 18% gst", "milake"], OFF);
-  assert.match(replies[0]!, /GST se pehle ka maana/);
-  assert.match(replies[0]!, /Total: ₹1,18,000/);
+  const { draft, replies } = await converse(["sale to Ramesh Traders 1 lac 18% gst", "cash", "milake"], OFF);
+  assert.match(replies[1]!, /GST se pehle ka maana/);
+  assert.match(replies[1]!, /Total: ₹1,18,000/);
   assert.equal(draft.gstIncluded, true);
   assert.deepEqual(totals(draft), { taxable: 84745.76, gst: 15254.24, total: 100000 });
 });
@@ -276,10 +279,12 @@ test("ai: full conversation with the model mocked ends in a summary", async () =
     { intent: "sale", kind_certain: true },
   ]);
   const { draft, replies } = await converse([FIRST, "bill tha, sale"], LIVE, fake.fetchImpl);
-  assert.match(replies[0]!, /Type: Sale/);
-  assert.match(replies[0]!, /Total: ₹1,18,000/);
+  // Mode not stated: ask it; the summary itself is checked on the draft.
+  assert.match(replies[0]!, /Payment kaise hua/);
+  assert.match(confirmationText(draft), /Type: Sale/);
+  assert.match(confirmationText(draft), /Total: ₹1,18,000/);
   assert.equal(draft.kind, "sale");
-  assert.match(replies[1]!, /Total: ₹1,18,000/);
+  assert.match(confirmationText(draft), /Total: ₹1,18,000/);
 });
 
 test("multi-word party names keep a trailing Party, Customer or Supplier", () => {
@@ -299,5 +304,5 @@ test("ai: a party name ending in Party is kept in the entry summary", async () =
   const fake = fakeAnthropic([{ intent: "sale", kind_certain: true, party: "Test", amount: 1180, gst_rate: 18 }]);
   const ai = await converse(["sale to Test Party rs 1180 18%"], LIVE, fake.fetchImpl);
   assert.equal(ai.draft.party, "Test Party");
-  assert.match(ai.replies[0]!, /Party: Test Party/);
+  assert.match(confirmationText(ai.draft), /Party: Test Party/);
 });

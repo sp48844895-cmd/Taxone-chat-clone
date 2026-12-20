@@ -11,6 +11,7 @@ import { isCasualConversationMessage, matchExactControlCommand, routeMessageWith
 import { exactControl, liveAiConfigured, understandLiveTurn } from "@/lib/ai/live-turn";
 import { openingStockValue, stockDraftStep } from "@/lib/stock/intake-step";
 import { priceItemBill, hasMoneyWord } from "@/lib/desk/item-bill";
+import { readModeAnswer } from "@/lib/desk/voucher-merge";
 import { mergeVoucherTurn } from "@/lib/desk/voucher-merge";
 import type { ItemSpec } from "@/lib/stock/parse";
 import { unitOf } from "@/lib/stock/match";
@@ -604,16 +605,9 @@ function hasEntryFields(extraction: Extraction): boolean {
 /** Asks the next missing thing, finds the customer's existing party, or shows the summary and waits for haan. */
 async function ask(client: CustomerClient, intakeId: string, draft: EntryDraft, preface = "") {
   let enrichedDraft = draft;
-  if (draft.party && (!draft.mode || !draft.bankName)) {
+  if (draft.party && draft.mode === "Bank" && !draft.bankName) {
     const learned = await loadPartyDefault(client.id, draft.party);
-    if (learned) {
-      const modeTitle = learned.defaultMode === "bank" ? "Bank" : learned.defaultMode === "cash" ? "Cash" : learned.defaultMode === "credit" ? "Credit" : "";
-      enrichedDraft = {
-        ...draft,
-        mode: draft.mode || (modeTitle as EntryDraft["mode"]),
-        bankName: draft.bankName || learned.defaultBank,
-      };
-    }
+    if (learned?.defaultBank) enrichedDraft = { ...draft, bankName: learned.defaultBank };
   }
   let question = nextQuestion(enrichedDraft);
   draft = enrichedDraft;
@@ -1177,7 +1171,7 @@ function example(kind: LedgerEntry["kind"]): string {
 const LIVE_RETRY_TEXT = "🙏 Abhi main aapka message theek se samajh nahi paaya. Kripya thodi der baad dobara bhejiye, ya thoda aur detail ke saath likhiye.\n_Kuch bhi save nahi hua hai._";
 
 function emptyStockSpec(): ItemSpec {
-  return { name: "", unit: "pcs", salePrice: null, purchasePrice: null, opening: null, lowStock: null, hsn: "", gstRate: null, sku: "", category: "", aliases: [] };
+  return { name: "", unit: "", salePrice: null, purchasePrice: null, opening: null, lowStock: null, hsn: "", gstRate: null, sku: "", category: "", aliases: [] };
 }
 
 async function liveBusinessContext(client: CustomerClient, role: WhatsAppRoleValue): Promise<string> {
@@ -1203,7 +1197,7 @@ function stockRateOf(spec: ItemSpec): number | null {
 async function writeStockDraft(client: CustomerClient, intakeId: string | null, spec: ItemSpec, raw: string, status: "ASKING" | "CONFIRM", rateSkipped = false) {
   const parsed = JSON.parse(JSON.stringify({ v: "stock", stock: true, action: { op: "add_item", spec }, rateSkipped }));
   const step = stockDraftStep(spec, rateSkipped);
-  const missingField = step === "confirm" ? "" : step === "name" ? "item_name" : step === "opening" ? "opening_stock" : "rate";
+  const missingField = step === "confirm" ? "" : step === "name" ? "item_name" : step === "opening" ? "opening_stock" : step === "unit" ? "unit" : "rate";
   if (intakeId) {
     await prisma.intake.update({ where: { id: intakeId }, data: { parsed, status, missingField, expiresAt: new Date(Date.now() + INTAKE_MS) } });
     return;
@@ -1222,11 +1216,16 @@ async function showStockDraft(client: CustomerClient, spec: ItemSpec, lead: stri
   if (step === "opening") {
     await botReply(
       client,
-      prefix + "👍 Item: *" + spec.name + "*\n\nAb bataiye, abhi iska *kitna stock* hai aur *kis rate* ka? (Opening stock ki value = quantity × rate)\n" +
-        "Saath mein unit bhi likh sakte ho, aur GST % / HSN pata ho to wo bhi.\n_Example: 50 pcs, 20 rs_" +
-        "\n\nAgar abhi stock nahi hai to likhiye: _0 stock_ ya _sirf item banana hai_.",
+      prefix + "👍 Item: *" + spec.name + "*\n\n" + spec.name + " ka *opening stock, unit aur rate* ek saath bata do — jaise: _50 " + (spec.unit || "box") + ", ₹120/" + (spec.unit || "box") + "_.\n" +
+        "Abhi stock nahi hai to likhiye: _0 stock_." +
+        (spec.unit ? "" : ""),
       false,
     );
+    return;
+  }
+  if (step === "unit") {
+    const q = spec.opening === null || spec.opening === undefined ? "" : String(spec.opening) + " ";
+    await botReply(client, prefix + "👍 *" + spec.name + "*" + (q ? ": " + q.trim() : "") + ".\n\n" + (q ? q.trim() + " kis unit mein" : spec.name + " kis unit mein") + " ginte ho — pcs, box, kg, bag, litre? Aur rate pata ho to wo bhi likh do (jaise: _box, 120 rs_).", false);
     return;
   }
   if (step === "rate") {
@@ -1440,6 +1439,11 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
     return true;
   }
 
+  if (voucher && !switching && !turn.mode && (voucher.asking === "mode" || voucher.asking === "gstRate" || voucher.asking === "partyMode")) {
+    const said = readModeAnswer(body);
+    if (said.mode) turn.mode = said.mode;
+    if (said.gstRate !== null && turn.gstRate === null && voucher.gstRate === null && voucher.asking === "gstRate") turn.gstRate = said.gstRate;
+  }
   const merged = mergeVoucherTurn(voucher && !switching ? voucher : null, turn, body);
   const voucherKind = merged.kind;
   if (voucherKind || (voucher && !switching)) {
@@ -1532,7 +1536,7 @@ async function dispatchAiRouterTool(
             workspaceId: client.workspaceId,
             clientId: client.id,
             raw: rawBody.slice(0, 500),
-            parsed: { stock: true, action: { op: "add_item", spec: { name: "", unit: "pcs", salePrice: null, purchasePrice: null, opening: null, lowStock: null, hsn: "", gstRate: null, sku: "", category: "", aliases: [] } } },
+            parsed: { stock: true, action: { op: "add_item", spec: { name: "", unit: "", salePrice: null, purchasePrice: null, opening: null, lowStock: null, hsn: "", gstRate: null, sku: "", category: "", aliases: [] } } },
             status: "ASKING",
             expiresAt: new Date(Date.now() + INTAKE_MS),
           },

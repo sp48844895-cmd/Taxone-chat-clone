@@ -105,7 +105,11 @@ test("party / mode answers: cash without a party saves as Cash; credit needs a p
 
   const party = await converse([...base, "Ramesh Traders"]);
   assert.equal(party.draft.party, "Ramesh Traders");
-  assert.match(party.replies[3]!, /Item: Cement — 5,000 kg × ₹50\/kg/);
+  // Mode was not stated, so the bot asks it before the summary.
+  assert.match(party.replies[3]!, /Payment kaise hua/);
+  const partyMode = await converse([...base, "Ramesh Traders", "credit"]);
+  assert.equal(partyMode.draft.mode, "Credit");
+  assert.match(partyMode.replies[4]!, /Item: Cement — 5,000 kg × ₹50\/kg/);
   const both = await converse([...base, "Ramesh Traders cash"]);
   assert.equal(both.draft.party, "Ramesh Traders");
   assert.equal(both.draft.mode, "Cash");

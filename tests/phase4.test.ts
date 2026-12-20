@@ -380,3 +380,52 @@ test("item sale: 10 Chair at saved Rs 300 is Rs 3,000 taxable, never Rs 10; miss
   // Not a bill kind.
   assert.equal(priceItemBill({ ...base, kind: "payment" }).kind, "none");
 });
+
+test("no silent defaults: missing payment mode is asked (bundled with GST), missing stock unit is asked", async () => {
+  const { nextQuestion, emptyEntryDraft } = await import("../src/lib/desk/nlu");
+  const { readModeAnswer } = await import("../src/lib/desk/voucher-merge");
+  const { stockDraftStep } = await import("../src/lib/stock/intake-step");
+  const sale = { ...emptyEntryDraft(), kind: "sale" as const, party: "Table House", amount: 3000, items: [{ name: "Chair", qty: 10, unit: "pcs", rate: 300, gstRate: null, amount: 3000 }] };
+  const both = nextQuestion(sale);
+  assert.equal(both?.field, "gstRate");
+  assert.match(both!.text, /GST kitna %/);
+  assert.match(both!.text, /Cash, Bank/);
+  assert.match(both!.text, /Table House ko 10 pcs Chair/);
+  // GST answered, mode still missing: ask only the mode.
+  const afterGst = nextQuestion({ ...sale, gstRate: 12 });
+  assert.equal(afterGst?.field, "mode");
+  assert.match(afterGst!.text, /Payment kaise hua/);
+  // Mode answered, GST missing: ask only GST.
+  assert.equal(nextQuestion({ ...sale, mode: "Credit" })?.field, "gstRate");
+  assert.doesNotMatch(nextQuestion({ ...sale, mode: "Credit" })!.text, /Cash, Bank/);
+  // Everything given: confirmation.
+  assert.equal(nextQuestion({ ...sale, gstRate: 12, mode: "Credit" }), null);
+  const purchase = nextQuestion({ ...sale, kind: "purchase", gstRate: 18 });
+  assert.equal(purchase?.field, "mode");
+  const receipt = nextQuestion({ ...emptyEntryDraft(), kind: "receipt", party: "Ramesh", amount: 5000, gstRate: 0 });
+  assert.equal(receipt?.field, "mode");
+  assert.match(receipt!.text, /Cash mein aaya ya Bank/);
+  const payment = nextQuestion({ ...emptyEntryDraft(), kind: "payment", party: "Ramesh", amount: 2500, gstRate: 0 });
+  assert.equal(payment?.field, "mode");
+  assert.match(payment!.text, /Cash mein diya ya Bank/);
+  assert.equal(nextQuestion({ ...emptyEntryDraft(), kind: "payment", party: "Ramesh", amount: 2500, gstRate: 0, mode: "Cash" }), null);
+
+  assert.deepEqual(readModeAnswer("credit"), { mode: "credit", gstRate: null });
+  assert.deepEqual(readModeAnswer("upi"), { mode: "bank", gstRate: null });
+  assert.deepEqual(readModeAnswer("cash"), { mode: "cash", gstRate: null });
+  assert.deepEqual(readModeAnswer("udhaar"), { mode: "credit", gstRate: null });
+  assert.deepEqual(readModeAnswer("12 credit"), { mode: "credit", gstRate: 12 });
+  assert.deepEqual(readModeAnswer("18% cash"), { mode: "cash", gstRate: 18 });
+  assert.deepEqual(readModeAnswer("12"), { mode: null, gstRate: 12 });
+  assert.deepEqual(readModeAnswer("ramesh ko diya"), { mode: null, gstRate: null });
+
+  const item = { name: "Bottle", unit: "", salePrice: null, purchasePrice: null, opening: null, lowStock: null, hsn: "", gstRate: null, sku: "", category: "", aliases: [] };
+  assert.equal(stockDraftStep({ ...item }, false), "opening");
+  // "50" without a unit: ask the unit, never assume pcs.
+  assert.equal(stockDraftStep({ ...item, opening: 50 }, false), "unit");
+  assert.equal(stockDraftStep({ ...item, opening: 50, unit: "box" }, false), "rate");
+  assert.equal(stockDraftStep({ ...item, opening: 50, unit: "box", purchasePrice: 120 }, false), "confirm");
+  assert.equal(stockDraftStep({ ...item, opening: 0 }, false), "unit");
+  assert.equal(stockDraftStep({ ...item, opening: 0, unit: "pcs" }, false), "confirm");
+  assert.equal(stockDraftStep({ ...item, opening: 50, unit: "box" }, true), "confirm");
+});

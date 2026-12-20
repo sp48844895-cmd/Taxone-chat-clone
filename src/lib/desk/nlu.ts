@@ -78,7 +78,7 @@ export type Extraction = z.infer<typeof extractionSchema>;
 
 /** "in" = money came from the party (sale or receipt), "out" = money went to the party (purchase or payment). */
 export type EntryKind = "sale" | "purchase" | "payment" | "receipt" | "contra" | "credit_note" | "debit_note" | "journal" | "in" | "out" | "";
-export type AskField = "kind" | "party" | "amount" | "gstRate" | "gstIncluded" | "partyChoice" | "received" | "partyMode" | "";
+export type AskField = "kind" | "party" | "amount" | "gstRate" | "gstIncluded" | "partyChoice" | "received" | "partyMode" | "mode" | "";
 
 export type EntryDraft = {
   v: 2;
@@ -732,7 +732,14 @@ export function nextQuestion(draft: EntryDraft): { field: AskField; text: string
   if (!billEntry && !draft.party && draft.kind !== "contra" && draft.kind !== "journal") {
     return { field: "party", text: "Party ka naam kya hai?" };
   }
-  if ((draft.kind === "sale" || draft.kind === "purchase" || draft.kind === "credit_note" || draft.kind === "debit_note") && draft.gstRate === null) {
+  const needsGst = (draft.kind === "sale" || draft.kind === "purchase" || draft.kind === "credit_note" || draft.kind === "debit_note") && draft.gstRate === null;
+  const needsMode = (billEntry || draft.kind === "receipt" || draft.kind === "payment") && !draft.mode;
+  const modeAsk = billEntry ? "payment Cash, Bank (UPI) ya Credit (udhaar) par hua?" : "paisa Cash mein " + (draft.kind === "receipt" ? "aaya" : "diya") + " ya Bank / UPI mein?";
+  if (needsGst && needsMode) {
+    const what = item?.qty ? draft.party + (draft.kind === "purchase" ? " se " : " ko ") + item.qty + " " + (item.unit ? item.unit + " " : "") + item.name + " (" + inr(draft.amount) + ")" : (draft.party ? draft.party + " — " : "") + inr(draft.amount);
+    return { field: "gstRate", text: what + "\nGST kitna % hai (0, 5, 12, 18 ya 28) aur " + modeAsk + "\nDono ek saath likh sakte ho, jaise: _12 credit_" };
+  }
+  if (needsGst) {
     return { field: "gstRate", text: "GST kitna % hai? (0, 5, 12, 18 ya 28)" };
   }
   if (billEntry && !draft.party) {
@@ -744,6 +751,9 @@ export function nextQuestion(draft: EntryDraft): { field: AskField; text: string
   }
   if (!draft.party && draft.kind !== "contra" && draft.kind !== "journal") {
     return { field: "party", text: "Party ka naam kya hai?" };
+  }
+  if (needsMode) {
+    return { field: "mode", text: billEntry ? "Payment kaise hua — Cash, Bank (UPI/NEFT), ya Credit (udhaar) par?" : "Paisa Cash mein " + (draft.kind === "receipt" ? "aaya" : "diya") + " ya Bank / UPI mein?" };
   }
   if ((draft.kind === "sale" || draft.kind === "purchase") && !draft.receivedFull && (draft.received ?? 0) > totals(draft).total + 0.5) {
     return {
@@ -858,7 +868,7 @@ export function confirmationText(
   } else {
     lines.push("Amount: " + inr(t.total) + (bill ? " (GST 0%)" : ""));
   }
-  lines.push("Mode: " + (draft.mode || defaultMode(draft.kind)) + (!draft.mode && bill ? " (payment mode nahi bataya, isliye Credit maana — cash/upi ho to likh dijiye)" : ""));
+  lines.push("Mode: " + (draft.mode || defaultMode(draft.kind)));
   const paidNow = receivedNow(draft);
   if (bill && paidNow > 0) {
     const sale = draft.kind === "sale";

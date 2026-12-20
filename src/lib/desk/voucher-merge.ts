@@ -54,3 +54,30 @@ export function mergeVoucherTurn(draft: Pick<EntryDraft, "kind" | "party" | "amo
   out.changed = Boolean(out.kind || out.party || out.amount !== null || out.mode || out.date || out.gstRate !== null);
   return out;
 }
+
+const MODE_WORDS: Record<string, "cash" | "bank" | "credit"> = {
+  cash: "cash", nakad: "cash", nagad: "cash",
+  bank: "bank", upi: "bank", neft: "bank", imps: "bank", rtgs: "bank", online: "bank", cheque: "bank", gpay: "bank", phonepe: "bank", paytm: "bank",
+  credit: "credit", udhaar: "credit", udhar: "credit", baaki: "credit", baki: "credit",
+};
+const GST_WORDS = new Set(["gst", "%", "percent", "pratishat"]);
+
+/**
+ * Short answer to the payment-mode question (or the combined GST + mode question):
+ * "credit", "upi se", "12 credit", "18% cash". Returns only what the words state.
+ */
+export function readModeAnswer(message: string): { mode: "cash" | "bank" | "credit" | null; gstRate: number | null } {
+  const words = message.toLowerCase().replace(/[.,!?]/g, " ").split(/\s+/).filter(Boolean);
+  if (!words.length || words.length > 5) return { mode: null, gstRate: null };
+  let mode: "cash" | "bank" | "credit" | null = null;
+  let gst: number | null = null;
+  for (const raw of words) {
+    const w = raw.replace(/%$/, "");
+    if (MODE_WORDS[w]) { mode = MODE_WORDS[w]!; continue; }
+    if (GST_WORDS.has(raw) || GST_WORDS.has(w) || ["me", "mein", "se", "par", "pe", "hai", "tha", "hua", "kiya", "payment", "aur"].includes(w)) continue;
+    const n = /^\d+(?:\.\d+)?$/.test(w) ? Number(w) : null;
+    if (n !== null && n <= 40 && GST_SLABS.includes(n)) { gst = n; continue; }
+    return { mode: null, gstRate: null };
+  }
+  return { mode, gstRate: gst };
+}
