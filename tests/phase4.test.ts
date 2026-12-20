@@ -313,3 +313,27 @@ test("CA stock intake: name alone does not confirm; opening stock and rate are a
   assert.equal(openingStockValue(50, null), null);
 });
 
+
+test("multi-turn voucher follow-up keeps party and amount, and maps a bare GST answer to gstRate", async () => {
+  const { mergeVoucherTurn } = await import("../src/lib/desk/voucher-merge");
+  const draft = { kind: "purchase" as const, party: "Table House", amount: 1200, gstRate: null, asking: "gstRate" as const };
+  const none = { voucherKind: null, intent: null, party: null, amount: null, mode: null, date: null, gstRate: null };
+  const gst = mergeVoucherTurn(draft, { ...none, gstRate: 5 }, "5");
+  assert.equal(gst.gstRate, 5);
+  assert.equal(gst.amount, null);
+  assert.equal(gst.changed, true);
+  // Model put the bare 5 into amount: still read as GST, amount untouched.
+  const misplaced = mergeVoucherTurn(draft, { ...none, amount: 5 }, "5");
+  assert.equal(misplaced.gstRate, 5);
+  assert.equal(misplaced.amount, null);
+  // Model returned nothing: bare number while awaiting GST is still the GST rate.
+  assert.equal(mergeVoucherTurn(draft, none, "18%").gstRate, 18);
+  assert.equal(mergeVoucherTurn(draft, none, "0").gstRate, 0);
+  // Party answer merges party only.
+  const party = mergeVoucherTurn({ ...draft, party: "", asking: "party" }, { ...none, party: "Table House" }, "table house se kharida hu");
+  assert.equal(party.party, "Table House");
+  assert.equal(party.amount, null);
+  // Nothing understood: not changed, so the caller keeps the draft.
+  assert.equal(mergeVoucherTurn({ ...draft, asking: "party" }, none, "hmm").changed, false);
+});
+

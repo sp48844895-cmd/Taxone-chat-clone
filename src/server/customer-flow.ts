@@ -10,6 +10,7 @@ import { allocateBillsFifo, buildDoubleEntry, explainVoucherInPlainHindi, format
 import { isCasualConversationMessage, matchExactControlCommand, routeMessageWithTools } from "@/lib/ai/router";
 import { exactControl, liveAiConfigured, understandLiveTurn } from "@/lib/ai/live-turn";
 import { openingStockValue, stockDraftStep } from "@/lib/stock/intake-step";
+import { mergeVoucherTurn } from "@/lib/desk/voucher-merge";
 import type { ItemSpec } from "@/lib/stock/parse";
 import { unitOf } from "@/lib/stock/match";
 import { runFixedBusinessMetric, type FixedMetricName } from "@/server/metrics";
@@ -1324,7 +1325,7 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
   }
   const turn = result.turn;
   const reply = turn.reply?.trim() || "";
-  const noFields = !turn.itemName && turn.rate === null && turn.openingStock === null && !turn.party && turn.amount === null && !turn.voucherKind;
+  const noFields = !turn.itemName && turn.rate === null && turn.openingStock === null && !turn.party && turn.amount === null && !turn.voucherKind && turn.gstRate === null && !turn.mode;
 
   if (turn.action === "cancel") {
     if (intake) await prisma.intake.update({ where: { id: intake.id }, data: { status: "CANCELLED" } });
@@ -1347,6 +1348,25 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
   if (turn.rateSkipped && stock && stock.action.op === "add_item" && stock.action.spec && stockDraftStep(stock.action.spec, false) === "rate") {
     await writeStockDraft(client, intake!.id, stock.action.spec, body, "CONFIRM", true);
     await showStockDraft(client, stock.action.spec, "", true);
+    return true;
+  }
+
+  const startKinds = ["receipt", "payment", "sale", "purchase", "contra", "credit_note", "debit_note"];
+  const startKind = turn.voucherKind ?? (startKinds.includes(turn.intent ?? "") ? turn.intent : turn.intent === "expense" ? "payment" : turn.intent === "income" ? "receipt" : "");
+  if (turn.action === "clarify" && startKind && !voucher && !stock && !money) {
+    const fresh = emptyEntryDraft(body.slice(0, 500));
+    fresh.kind = startKind as EntryDraft["kind"];
+    if (turn.party) fresh.party = turn.party;
+    if (turn.amount !== null && turn.amount > 0) fresh.amount = turn.amount;
+    if (turn.mode) fresh.mode = turn.mode === "cash" ? "Cash" : turn.mode === "bank" ? "Bank" : "Credit";
+    fresh.date = new Date().toISOString().slice(0, 10);
+    await prisma.intake.updateMany({ where: { clientId: client.id, status: { in: ["CONFIRM", "ASKING"] } }, data: { status: "CANCELLED" } });
+    const created = await prisma.intake.create({ data: { workspaceId: client.workspaceId, clientId: client.id, raw: body.slice(0, 500), parsed: JSON.parse(JSON.stringify(fresh)), status: "ASKING", expiresAt: new Date(Date.now() + INTAKE_MS) } });
+    if (reply) {
+      const q = nextQuestion(fresh);
+      await prisma.intake.update({ where: { id: created.id }, data: { parsed: JSON.parse(JSON.stringify({ ...fresh, asking: q?.field ?? "" })), missingField: q?.field ?? "" } });
+      await botReply(client, reply, false);
+    } else await ask(client, created.id, fresh);
     return true;
   }
 
@@ -1419,22 +1439,29 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
     return true;
   }
 
-  const kinds = ["receipt", "payment", "sale", "purchase", "contra", "credit_note", "debit_note"];
-  const voucherKind = turn.voucherKind ?? (kinds.includes(turn.intent ?? "") ? turn.intent : turn.intent === "expense" ? "payment" : turn.intent === "income" ? "receipt" : "");
+  const merged = mergeVoucherTurn(voucher && !switching ? voucher : null, turn, body);
+  const voucherKind = merged.kind;
   if (voucherKind || (voucher && !switching)) {
-    const base = voucher && !switching ? voucher : emptyEntryDraft(body.slice(0, 500));
-    const extraction: Extraction = { intent: (voucherKind || "clarify_reply") as Extraction["intent"] };
-    if (turn.party) extraction.party = turn.party;
-    if (turn.amount !== null && turn.amount > 0) extraction.amount = turn.amount;
-    if (turn.mode) extraction.payment_mode = turn.mode;
-    if (turn.date) extraction.date = turn.date;
-    if (!voucherKind && !turn.party && !extraction.amount && !turn.mode && !turn.date) {
-      await botReply(client, reply || "Thoda aur bataiye: kis party ka, kitna amount?", false);
+    if (voucher && !switching && intake && !merged.changed) {
+      // Nothing new understood: keep the draft exactly as it is and repeat the pending question.
+      const pending = nextQuestion(voucher);
+      await botReply(client, (reply ? reply + "\n\n" : "") + (pending ? pending.text : confirmationText(voucher, { ownGstin: client.gstin ?? "" })), false);
       return true;
     }
+    const base = voucher && !switching ? voucher : emptyEntryDraft(body.slice(0, 500));
+    const extraction: Extraction = { intent: (voucherKind || base.kind || "clarify_reply") as Extraction["intent"] };
+    if (merged.party) extraction.party = merged.party;
+    if (merged.amount !== null) extraction.amount = merged.amount;
+    if (merged.mode) extraction.payment_mode = merged.mode;
+    if (merged.date) extraction.date = merged.date;
+    if (merged.gstRate !== null) extraction.gst_rate = merged.gstRate;
     const items = await prisma.stockItem.findMany({ where: { clientId: client.id }, select: { name: true }, take: 40 });
     const next = applyExtraction(base, extraction, new Date(), items.map((i) => i.name));
-    if (!next.date) next.date = new Date().toISOString().slice(0, 10);
+    if (!next.kind && base.kind) next.kind = base.kind;
+    if (!next.party && base.party) next.party = base.party;
+    if (!next.amount && base.amount) next.amount = base.amount;
+    if (next.gstRate === null && base.gstRate !== null) next.gstRate = base.gstRate;
+    if (!next.date) next.date = base.date || new Date().toISOString().slice(0, 10);
     let id: string;
     if (voucher && !switching && intake) id = intake.id;
     else {

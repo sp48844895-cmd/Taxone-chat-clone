@@ -133,6 +133,10 @@ const SYSTEM = [
   "- If the bot asked for the party and the user answers 'ramesh bhai hai' -> party 'Ramesh Bhai'.",
   "- Amounts in words: 'paanch hazaar' = 5000, '1.5 lac' = 150000.",
   "",
+  "FOLLOW-UP RULES FOR AN OPEN VOUCHER DRAFT:",
+  "- Never drop details already in the draft. Return only the NEW fields this message gives.",
+  "- When bot_is_asking is gstRate and the user replies with a bare number ('5', '18', '0', '12%'), that is gst_rate, NOT amount. Set action update_draft.",
+  "- When bot_is_asking is amount and the user replies '1200 ka hai table' -> amount 1200. When it is party and the user replies 'table house se kharida hu' -> party 'Table House'.",
   "REPLY: write reply in warm, simple Hinglish (or the user's language), short, WhatsApp friendly. For update_draft you may leave reply null; the app shows the draft card.",
 ].join("\n");
 
