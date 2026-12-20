@@ -1415,7 +1415,7 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
     const step = stockDraftStep(next, rateSkipped);
     await writeStockDraft(client, editingExisting && intake ? intake.id : null, next, body, step === "confirm" ? "CONFIRM" : "ASKING", rateSkipped);
     if (!next.name && reply) await botReply(client, reply, false);
-    else await showStockDraft(client, next, editingExisting && base.name && (turn.itemName || turn.rate !== null || turn.openingStock !== null) && step === "confirm" ? "✏️ Badal diya." : "", rateSkipped);
+    else await showStockDraft(client, next, editingExisting && step === "confirm" && stockDraftStep(base, Boolean(stock?.rateSkipped)) === "confirm" ? "✏️ Badal diya." : "", rateSkipped);
     return true;
   }
 
