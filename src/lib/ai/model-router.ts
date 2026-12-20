@@ -15,7 +15,7 @@ export type ModelRouteOptions = {
 };
 
 export const DEFAULT_HAIKU_MODEL = "claude-haiku-4-5-20251001";
-export const DEFAULT_SONNET_MODEL = "claude-sonnet-4-20250514";
+export const DEFAULT_SONNET_MODEL = "claude-sonnet-4-6";
 
 /**
  * Automatically routes messages between fast/cheap Claude Haiku and deep Claude Sonnet:
