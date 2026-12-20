@@ -44,6 +44,10 @@ export type LiveTurn = {
   mode: "cash" | "bank" | "credit" | null;
   date: string | null;
   reportKind: string | null;
+  /** User explicitly skipped the rate ("skip", "baad mein", "rate nahi pata"). */
+  rateSkipped: boolean;
+  gstRate: number | null;
+  hsn: string | null;
   reply: string | null;
 };
 
@@ -63,6 +67,9 @@ const turnSchema = z.object({
   mode: z.enum(["cash", "bank", "credit"]).nullish().transform((v) => v ?? null),
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullish().transform((v) => v ?? null),
   report_kind: text(40),
+  rate_skipped: z.boolean().nullish().transform((v) => v === true),
+  gst_rate: z.coerce.number().min(0).max(40).nullish().transform((v) => (v === undefined || v === null ? null : v)),
+  hsn: text(12),
   reply: text(700),
 });
 
@@ -84,6 +91,9 @@ const TOOL = {
       mode: { type: ["string", "null"], enum: ["cash", "bank", "credit", null] },
       date: { type: ["string", "null"], description: "YYYY-MM-DD" },
       report_kind: { type: ["string", "null"], enum: ["cash_balance", "bank_balance", "receivables", "payables", "outstanding", "daybook", "sales", "purchases", "stock", "daily_summary", "party_ledger", null] },
+      rate_skipped: { type: ["boolean", "null"], description: "true when the user says they don't know the rate, skip, or later (baad mein)." },
+      gst_rate: { type: ["number", "null"], description: "GST % for the item if stated." },
+      hsn: { type: ["string", "null"], description: "HSN code if stated." },
       reply: { type: ["string", "null"], description: "Warm natural Hinglish reply for chat/clarify/report-less answers, or a short lead-in." },
     },
     required: ["action"],
@@ -111,6 +121,12 @@ const SYSTEM = [
   "- 'water bottle 20 rs 50 pcs' -> item_name 'Water Bottle', rate 20, opening_stock 50, unit 'pcs'. 'rate 25 rs aur 50 stock hai' -> rate 25, opening_stock 50, item_name null (keep draft name).",
   "- Corrections to an open draft ('naam plastic bottle kar do', 'rate 30 kar do') -> update_draft with only the changed fields.",
   "- unit: only when the user states a unit separately (e.g. '50 pcs', 'unit kg'); otherwise null.",
+  "- Never assume opening stock is 0. If the user only gives the name ('bottle'), opening_stock stays null.",
+  "- '0 stock', 'abhi stock nahi hai', 'stock zero hai', 'sirf item banana hai' -> opening_stock 0 (explicit).",
+  "- 'skip', 'baad mein', 'rate nahi pata', 'abhi nahi' when the bot asked for the rate -> rate_skipped true.",
+  "- 'cement 100 bag 350 rs' -> item_name 'Cement', opening_stock 100, unit 'bag', rate 350.",
+  "- A number with a unit while the bot asked for opening stock ('50 pcs') -> opening_stock 50, unit pcs. A number with rs while the bot asked for the rate ('20 rs') -> rate 20.",
+  "- GST % ('18% gst') -> gst_rate 18; HSN code -> hsn.",
   "",
   "VOUCHER RULES:",
   "- 'Ramesh se 5000 cash mila' -> receipt, party Ramesh, amount 5000, mode cash. 'Suresh ko 2000 diya' -> payment. 'Sharma ko 10000 ka maal becha' -> sale.",
@@ -188,6 +204,9 @@ export async function understandLiveTurn(input: LiveTurnInput, options: { fetchI
         mode: d.mode,
         date: d.date,
         reportKind: d.report_kind,
+        rateSkipped: d.rate_skipped,
+        gstRate: d.gst_rate,
+        hsn: d.hsn,
         reply: d.reply,
       };
       const latencyMs = Date.now() - started;

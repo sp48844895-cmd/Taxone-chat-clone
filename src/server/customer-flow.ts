@@ -9,8 +9,8 @@ import { prisma } from "@/lib/db";
 import { allocateBillsFifo, buildDoubleEntry, explainVoucherInPlainHindi, formatDoubleEntryLines, validateVoucherInvariants } from "@/lib/accounting/engine";
 import { isCasualConversationMessage, matchExactControlCommand, routeMessageWithTools } from "@/lib/ai/router";
 import { exactControl, liveAiConfigured, understandLiveTurn } from "@/lib/ai/live-turn";
+import { openingStockValue, stockDraftStep } from "@/lib/stock/intake-step";
 import type { ItemSpec } from "@/lib/stock/parse";
-import { specText } from "@/lib/stock/report";
 import { unitOf } from "@/lib/stock/match";
 import { runFixedBusinessMetric, type FixedMetricName } from "@/server/metrics";
 import { captureServerError } from "@/server/monitoring";
@@ -51,7 +51,8 @@ import { botReply, botReplyWithButtons } from "@/server/bot-reply";
 import { cancelOpenIntake, continueOpenIntake, postIntake, sendSelfServiceReport } from "@/server/desk-flow";
 import { answerBooksQuestion, handlePdfRequest, isPdfRequest } from "@/server/books-question";
 import { handleBatchText, isBatchIntake } from "@/server/media-flow";
-import { MONEY_HELP } from "@/lib/money/report";
+import { MONEY_HELP, rupees } from "@/lib/money/report";
+import { qtyText } from "@/lib/stock/report";
 import { handleMoneyIntake, handleMoneyText, isMoneyIntake, startMoneyFromCasual, startMoneyFromUnderstanding } from "@/server/money";
 import { readCasualMessage } from "@/lib/money/ai";
 import { aiEnabled, aiSettingsFromEnv, type FetchLike } from "@/lib/desk/nlu-ai";
@@ -1191,24 +1192,60 @@ async function liveBusinessContext(client: CustomerClient, role: WhatsAppRoleVal
   ].filter(Boolean).join("\n");
 }
 
-async function writeStockDraft(client: CustomerClient, intakeId: string | null, spec: ItemSpec, raw: string, status: "ASKING" | "CONFIRM") {
-  const parsed = JSON.parse(JSON.stringify({ v: "stock", stock: true, action: { op: "add_item", spec } }));
+type StockDraftView = { action: { op: string; spec?: ItemSpec; name?: string }; rateSkipped?: boolean };
+
+function stockRateOf(spec: ItemSpec): number | null {
+  return spec.purchasePrice ?? spec.salePrice ?? null;
+}
+
+async function writeStockDraft(client: CustomerClient, intakeId: string | null, spec: ItemSpec, raw: string, status: "ASKING" | "CONFIRM", rateSkipped = false) {
+  const parsed = JSON.parse(JSON.stringify({ v: "stock", stock: true, action: { op: "add_item", spec }, rateSkipped }));
+  const step = stockDraftStep(spec, rateSkipped);
+  const missingField = step === "confirm" ? "" : step === "name" ? "item_name" : step === "opening" ? "opening_stock" : "rate";
   if (intakeId) {
-    await prisma.intake.update({ where: { id: intakeId }, data: { parsed, status, missingField: spec.name ? "" : "item_name", expiresAt: new Date(Date.now() + INTAKE_MS) } });
+    await prisma.intake.update({ where: { id: intakeId }, data: { parsed, status, missingField, expiresAt: new Date(Date.now() + INTAKE_MS) } });
     return;
   }
   await prisma.intake.updateMany({ where: { clientId: client.id, status: { in: ["CONFIRM", "ASKING"] } }, data: { status: "CANCELLED" } });
-  await prisma.intake.create({ data: { workspaceId: client.workspaceId, clientId: client.id, raw: raw.slice(0, 500), parsed, status, missingField: spec.name ? "" : "item_name", expiresAt: new Date(Date.now() + INTAKE_MS) } });
+  await prisma.intake.create({ data: { workspaceId: client.workspaceId, clientId: client.id, raw: raw.slice(0, 500), parsed, status, missingField, expiresAt: new Date(Date.now() + INTAKE_MS) } });
 }
 
-async function showStockDraft(client: CustomerClient, spec: ItemSpec, lead: string) {
+async function showStockDraft(client: CustomerClient, spec: ItemSpec, lead: string, rateSkipped = false) {
   const prefix = lead ? lead.trim() + "\n\n" : "";
-  if (!spec.name) {
+  const step = stockDraftStep(spec, rateSkipped);
+  if (step === "name") {
     await botReply(client, prefix + "📦 *Naya Item Add Karein*\n\nItem ka naam batao — saath mein rate aur stock bhi likh sakte ho.\n_Example: Cement 250 rs 100 bag_", false);
     return;
   }
-  const missing = spec.salePrice === null && spec.opening === null ? "\n\nRate aur stock bhi bata sakte ho, jaise: *rate 250, stock 1200 bag*" : "";
-  await botReply(client, prefix + specText(spec) + missing + "\n\nSave karun? *haan* / *cancel*", false);
+  if (step === "opening") {
+    await botReply(
+      client,
+      prefix + "👍 Item: *" + spec.name + "*\n\nAb bataiye, abhi iska *kitna stock* hai aur *kis rate* ka? (Opening stock ki value = quantity × rate)\n" +
+        "Saath mein unit bhi likh sakte ho, aur GST % / HSN pata ho to wo bhi.\n_Example: 50 pcs, 20 rs_" +
+        "\n\nAgar abhi stock nahi hai to likhiye: _0 stock_ ya _sirf item banana hai_.",
+      false,
+    );
+    return;
+  }
+  if (step === "rate") {
+    await botReply(
+      client,
+      prefix + "👍 *" + spec.name + "*: opening stock " + qtyText(spec.opening ?? 0, spec.unit) + ".\n\nIska *per " + spec.unit + " rate* (cost) kitna hai? Isse opening stock ki value sahi niklegi.\n_Example: 20 rs_" +
+        "\n\nRate abhi pata nahi hai to likhiye: _skip_ ya _baad mein_.",
+      false,
+    );
+    return;
+  }
+  const rate = stockRateOf(spec);
+  const qty = spec.opening ?? 0;
+  const value = openingStockValue(qty, rate);
+  const lines = ["📦 *Naya item*", "Naam: *" + spec.name + "*", "Unit: " + spec.unit, "Opening stock: " + qtyText(qty, spec.unit)];
+  if (rate !== null) lines.push("Rate: " + rupees(rate) + " / " + spec.unit);
+  else if (qty > 0) lines.push("Rate: abhi nahi diya (baad mein set kar sakte ho)");
+  if (value !== null && qty > 0) lines.push("Stock Value: *" + rupees(value) + "* (" + qtyText(qty, spec.unit) + " × " + rupees(rate ?? 0) + ")");
+  if (spec.gstRate !== null && spec.gstRate !== undefined) lines.push("GST: " + spec.gstRate + "%");
+  if (spec.hsn) lines.push("HSN: " + spec.hsn);
+  await botReply(client, prefix + lines.join("\n") + "\n\nSave karun? *haan* / *cancel*", false);
 }
 
 /**
@@ -1220,20 +1257,31 @@ async function showStockDraft(client: CustomerClient, spec: ItemSpec, lead: stri
 async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageId: string | undefined, role: WhatsAppRoleValue, isVoice: boolean): Promise<boolean> {
   const intake = await openIntake(client.id);
   const cancelConfirm = intake ? readCancelConfirm(intake.parsed) : null;
-  const stock = intake && isStockIntake(intake.parsed) ? (intake.parsed as { action: { op: string; spec?: ItemSpec; name?: string } }) : null;
+  const stock = intake && isStockIntake(intake.parsed) ? (intake.parsed as StockDraftView) : null;
   const voucher = intake && !stock && !cancelConfirm ? readEntryDraft(intake.parsed) : null;
   const money = Boolean(intake && isMoneyIntake(intake.parsed));
   const control = exactControl(body);
 
   if (cancelConfirm && control === "yes") return false;
 
+  if (intake && stock && stock.action.op === "add_item" && stock.action.spec && /^(skip|btn_skip)$/i.test(body.trim()) && stockDraftStep(stock.action.spec, Boolean(stock.rateSkipped)) === "rate") {
+    await writeStockDraft(client, intake.id, stock.action.spec, body, "CONFIRM", true);
+    await showStockDraft(client, stock.action.spec, "", true);
+    return true;
+  }
   if (control === "no" && intake) {
     await prisma.intake.update({ where: { id: intake.id }, data: { status: "CANCELLED" } });
     await botReply(client, cancelConfirm ? "Theek hai, entry cancel nahi ki. Sab pehle jaisa safe hai." : "Theek hai, cancel kar diya. Kuch save nahi hua.", false);
     return true;
   }
   if (control === "yes" && intake) {
-    if (stock) await handleStockIntake(client, intake, "haan");
+    if (stock) {
+      if (stock.action.op === "add_item" && stock.action.spec && stockDraftStep(stock.action.spec, Boolean(stock.rateSkipped)) !== "confirm") {
+        await showStockDraft(client, stock.action.spec, "Pehle ye details chahiye.", Boolean(stock.rateSkipped));
+        return true;
+      }
+      await handleStockIntake(client, intake, "haan");
+    }
     else if (money) await handleMoneyIntake(client, intake, "haan");
     else if (voucher) {
       if (intake.status === "CONFIRM" && !nextQuestion(voucher)) await saveEntry(client, intake.id, voucher, waMessageId, role);
@@ -1253,7 +1301,7 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
   const draftKind: "stock" | "voucher" | "money" | "other" | null = stock ? "stock" : voucher ? "voucher" : money ? "money" : intake ? "other" : null;
   const draftJson: Record<string, unknown> | null = stock
     ? stock.action.op === "add_item" && stock.action.spec
-      ? { type: "new_stock_item", name: stock.action.spec.name || null, unit: stock.action.spec.unit, rate: stock.action.spec.salePrice, opening_stock: stock.action.spec.opening, bot_is_asking: stock.action.spec.name ? "save confirmation (haan/cancel)" : "item_name" }
+      ? { type: "new_stock_item", name: stock.action.spec.name || null, unit: stock.action.spec.unit, rate: stockRateOf(stock.action.spec), opening_stock: stock.action.spec.opening, rate_skipped: Boolean(stock.rateSkipped), bot_is_asking: ({ name: "item_name", opening: "opening stock quantity + unit and rate", rate: "per unit rate", confirm: "save confirmation (haan/cancel)" } as Record<string, string>)[stockDraftStep(stock.action.spec, Boolean(stock.rateSkipped))] }
       : { type: "stock_" + stock.action.op, item: stock.action.name ?? null, bot_is_asking: "save confirmation (haan/cancel)" }
     : voucher
       ? { type: "voucher", kind: voucher.kind, party: voucher.party, amount: voucher.amount, mode: voucher.mode, date: voucher.date, gst_rate: voucher.gstRate, bot_is_asking: voucher.asking || "save confirmation (haan/cancel)" }
@@ -1293,6 +1341,12 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
   if (turn.intent === "stock_add" && !turn.itemName && turn.rate === null && turn.openingStock === null && !(stock && stock.action.op === "add_item") ) {
     await writeStockDraft(client, null, emptyStockSpec(), body, "ASKING");
     await botReply(client, reply || "📦 *Naya Item Add Karein*\n\nItem ka naam batao — saath mein rate aur stock bhi likh sakte ho.\n_Example: Cement 250 rs 100 bag_", false);
+    return true;
+  }
+
+  if (turn.rateSkipped && stock && stock.action.op === "add_item" && stock.action.spec && stockDraftStep(stock.action.spec, false) === "rate") {
+    await writeStockDraft(client, intake!.id, stock.action.spec, body, "CONFIRM", true);
+    await showStockDraft(client, stock.action.spec, "", true);
     return true;
   }
 
@@ -1337,7 +1391,12 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
     const base: ItemSpec = editingExisting ? { ...stock!.action.spec! } : emptyStockSpec();
     const next: ItemSpec = { ...base };
     if (turn.itemName) next.name = turn.itemName;
-    if (turn.rate !== null && turn.rate > 0) next.salePrice = turn.rate;
+    if (turn.rate !== null && turn.rate > 0) {
+      next.salePrice = turn.rate;
+      next.purchasePrice = turn.rate;
+    }
+    if (turn.gstRate !== null && turn.gstRate !== undefined) next.gstRate = turn.gstRate;
+    if (turn.hsn) next.hsn = turn.hsn;
     if (turn.openingStock !== null) next.opening = turn.openingStock;
     if (turn.unit) {
       const u = unitOf(turn.unit);
@@ -1352,9 +1411,11 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
         return true;
       }
     }
-    await writeStockDraft(client, editingExisting && intake ? intake.id : null, next, body, next.name ? "CONFIRM" : "ASKING");
+    const rateSkipped = Boolean(editingExisting && stock?.rateSkipped) || turn.rateSkipped;
+    const step = stockDraftStep(next, rateSkipped);
+    await writeStockDraft(client, editingExisting && intake ? intake.id : null, next, body, step === "confirm" ? "CONFIRM" : "ASKING", rateSkipped);
     if (!next.name && reply) await botReply(client, reply, false);
-    else await showStockDraft(client, next, editingExisting && base.name && turn.itemName ? "✏️ Badal diya." : "");
+    else await showStockDraft(client, next, editingExisting && base.name && (turn.itemName || turn.rate !== null || turn.openingStock !== null) && step === "confirm" ? "✏️ Badal diya." : "", rateSkipped);
     return true;
   }
 

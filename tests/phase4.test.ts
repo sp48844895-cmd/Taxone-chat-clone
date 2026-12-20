@@ -298,3 +298,18 @@ test("live mode: exact controls only, and Claude JSON turn is parsed", async () 
   }
 });
 
+
+test("CA stock intake: name alone does not confirm; opening stock and rate are asked; value = qty x rate", async () => {
+  const { stockDraftStep, openingStockValue } = await import("../src/lib/stock/intake-step");
+  const base = { name: "", unit: "pcs", salePrice: null, purchasePrice: null, opening: null, lowStock: null, hsn: "", gstRate: null, sku: "", category: "", aliases: [] };
+  assert.equal(stockDraftStep({ ...base }, false), "name");
+  assert.equal(stockDraftStep({ ...base, name: "Bottle" }, false), "opening");
+  assert.equal(stockDraftStep({ ...base, name: "Bottle", opening: 50 }, false), "rate");
+  assert.equal(stockDraftStep({ ...base, name: "Bottle", opening: 50 }, true), "confirm");
+  assert.equal(stockDraftStep({ ...base, name: "Bottle", opening: 50, purchasePrice: 20 }, false), "confirm");
+  assert.equal(stockDraftStep({ ...base, name: "Pen", opening: 0 }, false), "confirm");
+  assert.equal(openingStockValue(50, 20), 1000);
+  assert.equal(openingStockValue(100, 350), 35000);
+  assert.equal(openingStockValue(50, null), null);
+});
+
