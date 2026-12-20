@@ -274,10 +274,10 @@ const NOUN = /^(items?|products?|product|saman|saamaan)$/i;
 const STOCK_WORD = /^(stock|stocks|inventory)$/i;
 const VERB1 = /^(add|adds|create|creates|bana|banao|banaa|banana|banani|banaye|banayein|banaiye|banaen|bnana|bnao|bnado|jodo|jode|jod|jodiye|jodna|daalo|dalo|daal|dal|daalna|dalna|daaliye|daliye|daale|dale|daalen|insert)$/i;
 const VERB2 = /^(do|de|dena|dijiye|dijie|dijiyega|dejiye|lo|lena|hai|hain|karo|kar|kardo|krdo|karna|kijiye|kare|dein|den)$/i;
-const HELPER = /^(karo|kar|kardo|krdo|karna|kijiye|kariye|kare|kar\s?do|do|de|dena|dijiye|dijie|lo|lena|please|plz|pls|zara|jara|bhai|yaar|ji|sir|ek|na|bhi|ab|abhi|to|toh|mujhe|muje|mera|meri|hamara|humara|hum|ham|naya|nayi|naye)$/i;
+const HELPER = /^(karo|kar|kardo|krdo|karna|karni|karne|kijiye|kariye|kare|kar\s?do|do|de|dena|dijiye|dijie|lo|lena|please|plz|pls|zara|jara|bhai|yaar|ji|sir|ek|ak|ekk|one|na|bhi|ab|abhi|to|toh|mujhe|muje|mera|meri|hamara|humara|hum|ham|naya|nayi|naye|a|an|the|kuch|haan|han|ha|woh|wo|ye|yeh|arre|are|sun|koi|thoda|tha|thi|the|hai|hain|he|ho|h)$/i;
 /** Hindi / Hinglish pronouns and request words that are never an item name ("stock add karna hai mere ko"). */
-const PRONOUN_FILLER = /^(mere|mereko|mujhko|mujh|muje|mujhe|humko|hume|humein|hamein|hamko|apne|apna|apni|aap|aapko|aapka|karni|karne|krni|chahiye|chahie|chaiye|chahta|chahti|chahte|bro|maal)$/i;
-const LINK = /^(me|mein|main|mai|m|ka|ki|ke|ko|par|pe|andar|andher|list|mee)$/i;
+const PRONOUN_FILLER = /^(mere|mereko|mujhko|mujh|muje|mujhe|humko|hume|humein|hamein|hamko|apne|apna|apni|aap|aapko|aapka|karni|karne|krni|chahiye|chahie|chaiye|chahta|chahti|chahte|bro|maal|dalna|daalna|rakhna|banana|bnana|jodna)$/i;
+const LINK = /^(me|mein|main|mai|m|k|ka|ki|ke|ko|par|pe|andar|andher|list|mee)$/i;
 const POLITE = /^(please|plz|pls|zara|jara|bhai|yaar|ji|sir)$/i;
 const QUERY_AFTER_NOUN = /^(report|value|list|low|kitna|kitni|kitne|dikhao|batao|check|dekho|adjust|in|out|delete|hatao|remove|undo)\b/i;
 
@@ -515,4 +515,13 @@ export function readFreeItem(text: string): ItemSpec | null {
   if (!spec || spec.name.split(" ").length > 4 || /\d/.test(spec.name) || spec.opening === null) return null;
   if (withPack && (!spec.packUnit || !spec.packSize)) return null;
   return spec;
+}
+
+/** Returns true when a candidate item name is empty or only Hinglish/English filler/pronoun words (e.g. ak, ek, mere, mujhe, k). */
+export function isFillerItemName(raw: string): boolean {
+  const cleaned = raw.trim().replace(/[.,!?;:'"()]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!cleaned || cleaned.length < 2) return true;
+  const tokens = cleaned.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!tokens.length) return true;
+  return tokens.every((w) => NOUN.test(w) || STOCK_WORD.test(w) || VERB1.test(w) || VERB2.test(w) || HELPER.test(w) || PRONOUN_FILLER.test(w) || LINK.test(w) || POLITE.test(w) || /^(a|an|the|my|me|i|we|one|ak|ek|k|ko|item|items|stock|stocks|naya|new|kuch|koi)$/i.test(w));
 }

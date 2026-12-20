@@ -126,6 +126,7 @@ model Workspace {
   processedWhatsAppMessages ProcessedWhatsAppMessage[]
   partyDefaults             PartyDefault[]
   misparseLogs              MisparseLog[]
+  whatsappMembers           WhatsAppMember[]
 }
 
 model User {
@@ -1104,4 +1105,24 @@ model MisparseLog {
 
   @@index([workspaceId, createdAt])
   @@index([clientId, createdAt])
+}
+
+enum WhatsAppRole {
+  OWNER
+  ACCOUNTANT
+  STAFF
+}
+
+model WhatsAppMember {
+  id          String       @id @default(cuid())
+  workspaceId String
+  phone       String
+  name        String       @default("")
+  role        WhatsAppRole @default(STAFF)
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+  workspace   Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, phone])
+  @@index([workspaceId])
 }

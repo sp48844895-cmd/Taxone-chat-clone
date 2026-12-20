@@ -61,6 +61,50 @@ export async function deliverText(to: string, body: string): Promise<{ waMessage
   return { waMessageId, status: "SENT" };
 }
 
+
+export type QuickReplyButton = { id: string; title: string };
+
+export async function deliverInteractiveButtons(
+  to: string,
+  body: string,
+  buttons: QuickReplyButton[],
+  footer?: string,
+): Promise<{ waMessageId: string; status: "MOCK" | "SENT" }> {
+  if ((await loadWhatsappRuntime()).mode === "mock") {
+    return { waMessageId: "wamid.mock." + randomUUID(), status: "MOCK" };
+  }
+  const cleanButtons = buttons
+    .filter((b) => b.id.trim() && b.title.trim())
+    .slice(0, 3)
+    .map((b) => ({
+      type: "reply",
+      reply: { id: b.id.trim().slice(0, 256), title: b.title.trim().slice(0, 20) },
+    }));
+  if (!cleanButtons.length) {
+    return deliverText(to, body);
+  }
+  try {
+    const interactive: GraphPayload = {
+      type: "button",
+      body: { text: body.slice(0, 1024) },
+      action: { buttons: cleanButtons },
+    };
+    if (footer?.trim()) {
+      interactive.footer = { text: footer.trim().slice(0, 60) };
+    }
+    const waMessageId = await postToCloud({
+      messaging_product: "whatsapp",
+      recipient_type: "individual",
+      to,
+      type: "interactive",
+      interactive,
+    });
+    return { waMessageId, status: "SENT" };
+  } catch {
+    return deliverText(to, body);
+  }
+}
+
 export async function deliverDocument(
   to: string,
   filename: string,

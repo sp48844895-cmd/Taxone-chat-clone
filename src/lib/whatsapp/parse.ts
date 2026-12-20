@@ -161,8 +161,9 @@ function parseContent(message: Record<string, unknown>): InboundContent | null {
       // A tap on a reply button or list row: use its title as the message text.
       const interactive = isRecord(message.interactive) ? message.interactive : null;
       const reply = interactive && isRecord(interactive.button_reply) ? interactive.button_reply : interactive && isRecord(interactive.list_reply) ? interactive.list_reply : null;
+      const id = reply && typeof reply.id === "string" ? reply.id.trim() : "";
       const title = reply && typeof reply.title === "string" ? reply.title.trim() : "";
-      return { kind: "text", body: title || "Interactive reply" };
+      return { kind: "text", body: (id.startsWith("btn_") ? id : title || id) || "Interactive reply" };
     }
     case "location":
       return { kind: "text", body: "Location shared" };

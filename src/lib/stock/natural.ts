@@ -84,6 +84,7 @@ const FILLER = new Set([
   "stock", "opening", "qty", "quantity", "available", "total", "abhi", "currently", "now", "item", "items", "naam", "name", "iska", "uska", "ye", "yeh", "wo", "woh",
   "add", "karo", "kar", "do", "kardo", "banao", "bana", "please", "plz", "sale", "selling", "sell", "bechne", "bechte", "cost", "purchase", "low", "min", "minimum", "alert",
   "my", "we", "our", "in", "at", "only", "sirf", "bas", "to", "toh", "bhi", "rakho", "rakh", "likho", "hai.", "priced", "costs", "cost", "price.",
+  "ak", "ek", "ekk", "k", "ko", "ka", "ki", "ke", "mujhe", "muje", "mere", "mereko", "mera", "meri", "karna", "karni", "karne", "dalna", "daalna", "naya", "nayi", "naye", "new", "kuch", "koi", "bhai", "yaar", "sir", "ji", "chahiye", "chahta",
 ]);
 
 const num = (value: string | undefined) => {

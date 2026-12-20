@@ -3,7 +3,7 @@ import "server-only";
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import { prisma } from "@/lib/db";
-import { deliverText, WhatsAppApiError } from "@/lib/whatsapp/send";
+import { deliverInteractiveButtons, deliverText, WhatsAppApiError, type QuickReplyButton } from "@/lib/whatsapp/send";
 import { detectLanguage, langFromStored, langToStored, localize, type Lang } from "@/lib/desk/language";
 
 export type BufferedReply = { text: string; important: boolean };
@@ -43,6 +43,48 @@ export async function botReply(client: ReplyTarget, body: string, important = tr
     return;
   }
   await sendBotText(client, text);
+}
+
+
+/** Sends a WhatsApp interactive reply-button card (with automatic plain-text fallback and thread logging). */
+export async function botReplyWithButtons(
+  client: ReplyTarget,
+  body: string,
+  buttons: QuickReplyButton[],
+  options: { important?: boolean; footer?: string } = {},
+): Promise<void> {
+  let text = body.trim();
+  if (!text) return;
+  const lang = chatLanguages.get(client.id);
+  if (lang) {
+    text = localize(text, lang);
+  }
+  const store = buffer.getStore();
+  if (store) {
+    store.push({ text, important: options.important ?? true });
+    return;
+  }
+  const message = await prisma.message.create({
+    data: {
+      workspaceId: client.workspaceId,
+      clientId: client.id,
+      direction: "OUTBOUND",
+      type: "TEXT",
+      body: text,
+      status: "QUEUED",
+    },
+  });
+  try {
+    const delivered = await deliverInteractiveButtons(client.phone, text, buttons, options.footer);
+    await prisma.message.update({
+      where: { id: message.id },
+      data: { waMessageId: delivered.waMessageId, status: delivered.status, error: null },
+    });
+  } catch (error) {
+    const reason = error instanceof WhatsAppApiError ? error.message : "The reply could not be sent.";
+    await prisma.message.update({ where: { id: message.id }, data: { status: "FAILED", error: reason } });
+  }
+  await prisma.client.update({ where: { id: client.id }, data: { lastMessageAt: new Date() } }).catch(() => undefined);
 }
 
 export async function sendBotText(client: ReplyTarget, text: string): Promise<void> {

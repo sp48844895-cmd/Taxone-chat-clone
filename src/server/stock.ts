@@ -22,6 +22,7 @@ import { isNaturalItemSentence, readNaturalItem } from "@/lib/stock/natural";
 import { isAffirmativeConfirm, isNegativeCancel } from "@/lib/desk/confirm";
 import { cleanItemName, itemsInText, matchItem, nameScore, normalizeName, unitOf, UNIT_LIST, type StockItemLite } from "@/lib/stock/match";
 import { applySpecEdit, cleanNameWords, readAddIntent, readFreeItem, readSpecEdit, readStockCommand, type ItemField, type ItemSpec, type SpecEdit } from "@/lib/stock/parse";
+import { isFillerItemName } from "@/lib/stock/parse";
 import {
   isLow,
   itemCard,
@@ -477,9 +478,9 @@ function fieldValue(row: StockRow, field: ItemField): string {
 }
 
 async function offerItem(client: Target, spec: ItemSpec, rows: StockRow[], raw: string) {
-  if (!spec.name) {
-    await startStockIntake(client, { op: "add_item", spec }, raw);
-    await botReply(client, "📦 Naya item banate hain. Item ka naam kya hai?\nJaise: *Cement* ya *naam Cement 250 rs 1200 bag*", false);
+  if (!spec.name || isFillerItemName(spec.name)) {
+    await startStockIntake(client, { op: "add_item", spec: { ...spec, name: "" } }, raw);
+    await botReply(client, "📦 *Naya Item Add Karein*\n\nItem ka naam batao — saath mein rate aur stock bhi likh sakte ho.\n_Example: Cement 250 rs 100 bag_", false);
     return;
   }
   const same = rows.find((row) => normalizeName(row.name) === normalizeName(spec.name));

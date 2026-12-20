@@ -7,8 +7,10 @@ import "@/server/ai-usage-store";
 
 import { prisma } from "@/lib/db";
 import { allocateBillsFifo, buildDoubleEntry, explainVoucherInPlainHindi, formatDoubleEntryLines, validateVoucherInvariants } from "@/lib/accounting/engine";
-import { matchExactControlCommand } from "@/lib/ai/router";
+import { isCasualConversationMessage, matchExactControlCommand, routeMessageWithTools } from "@/lib/ai/router";
 import { runFixedBusinessMetric, type FixedMetricName } from "@/server/metrics";
+import { captureServerError } from "@/server/monitoring";
+import { checkRbacPermission, listWhatsAppRoles, parseRoleCommand, resolveWhatsAppRole, upsertWhatsAppRole, type WhatsAppRoleValue } from "@/server/rbac";
 import { checkWorkspaceWriteGuard, createReversalVoucher, DRAFT_TTL_MS, learnPartyDefault, loadPartyDefault, logMisparse } from "@/server/phase3-trust";
 import { validatePartyGstin } from "@/lib/accounting/states";
 import {
@@ -41,7 +43,7 @@ import { understandMessage } from "@/lib/desk/nlu-ai";
 import { matchParty, partyUpdates, pickParty, wantsOverwrite, type PartyRecord } from "@/lib/desk/party-match";
 import { formatPhone, normalizePhone } from "@/lib/phone";
 import { isAffirmativeConfirm, isNegativeCancel } from "@/lib/desk/confirm";
-import { botReply } from "@/server/bot-reply";
+import { botReply, botReplyWithButtons } from "@/server/bot-reply";
 import { cancelOpenIntake, continueOpenIntake, postIntake, sendSelfServiceReport } from "@/server/desk-flow";
 import { answerBooksQuestion, handlePdfRequest, isPdfRequest } from "@/server/books-question";
 import { handleBatchText, isBatchIntake } from "@/server/media-flow";
@@ -52,7 +54,7 @@ import { aiEnabled, aiSettingsFromEnv, type FetchLike } from "@/lib/desk/nlu-ai"
 import { allCategories } from "@/lib/money/categories";
 import { STOCK_HELP } from "@/lib/stock/report";
 import { handleStockIntake, handleStockText, isStockIntake, startItemFromAi } from "@/server/stock";
-import { readStockCommand } from "@/lib/stock/parse";
+import { isFillerItemName, readStockCommand } from "@/lib/stock/parse";
 import {
   applyPendingEdit,
   isCashParty,
@@ -70,22 +72,29 @@ const ENTRY_INTENTS = new Set(["sale", "purchase", "payment", "receipt", "contra
 
 /** Asked back when the bot cannot tell what entry the customer wants: nothing is saved and no report is sent. */
 function unsureText(body: string): string {
-  const said = body.trim().replace(/\s+/g, " ");
+  if (isCasualConversationMessage(body)) {
+    return [
+      "👋 Namaste! Main aapka *TaxOne* WhatsApp accounting assistant hoon.",
+      "",
+      "Aap mujhse normal Hinglish, Hindi ya English mein baat kar sakte hain:",
+      "• *Entries:* _Ramesh se 5000 cash mila_ · _Suresh ko 10000 ka sale_",
+      "• *Stock:* _stock add Cement 250 rs 100 bag_",
+      "• *Reports:* _cash balance_ · _receivables_ · _aaj ka hisab_",
+      "• *Bill / Voice:* Bill ki photo ya voice note bhej dein",
+      "",
+      "Bataiye, aaj kya madad karun?",
+    ].join("\n");
+  }
   return [
-    "Maaf kijiye, samajh nahi aaya ki kaunsi entry karni hai, isliye kuch save nahi kiya.",
-    said ? "Aapne likha: \"" + (said.length > 120 ? said.slice(0, 117) + "..." : said) + "\"" : "",
+    "Main samajhne ki koshish kar raha hoon — maine abhi kuch bhi save nahi kiya hai.",
     "",
-    "Kya karna hai? Isi tarah likh kar bhejiye:",
-    "• Sale (bikri): Ramesh ko 5000 ka maal becha",
-    "• Bill + advance: 2 lakh ka bill Ramesh, 1 lakh mila",
-    "• Purchase (kharid): Suresh se 10000 ka maal kharida",
-    "• Payment mila: Ramesh se 2000 payment mila",
-    "• Payment diya: Suresh ko 3000 payment diya",
-    "• Kharcha: petrol 500 · Income: commission 2000 mila",
-    "• Stock item: item add Cement 250 rs 1200 bag",
-    "• Dekhna ho: 11 dec ki entries · 1-15 dec ka hisab · details of Ramesh",
-    "Saare tarike: help",
-  ].filter((line, index) => index !== 1 || line).join("\n");
+    "Aap seedha Hinglish mein bol sakte hain:",
+    "• *Entry:* _Ramesh se 5000 cash mila_ · _chai 50_",
+    "• *Stock:* _item add Cement 250 rs 100 bag_",
+    "• *Hisab:* _cash balance_ · _receivables_ · _Ramesh ka hisab_",
+    "",
+    "Kya aap koi entry karna chahte hain, stock dekhna hai, ya koi sawaal puchna hai?",
+  ].join("\n");
 }
 
 async function loadClient(workspaceId: string, clientId: string) {
@@ -125,10 +134,34 @@ function readCancelConfirm(value: unknown): CancelConfirmDraft | null {
   return v.cancelLastEntry === true && v.voucherId ? (v as CancelConfirmDraft) : null;
 }
 
-export async function handleCustomerText(workspaceId: string, clientId: string, body: string, waMessageId?: string): Promise<void> {
-  if (!aiUsageContext()) return withAiUsageContext({ workspaceId, clientId }, () => handleCustomerText(workspaceId, clientId, body, waMessageId));
+export async function handleCustomerText(
+  workspaceId: string,
+  clientId: string,
+  body: string,
+  waMessageId?: string,
+  options: { isVoiceTranscript?: boolean } = {},
+): Promise<void> {
+  if (!aiUsageContext()) return withAiUsageContext({ workspaceId, clientId }, () => handleCustomerText(workspaceId, clientId, body, waMessageId, options));
   const client = await loadClient(workspaceId, clientId);
   if (!client) {
+    return;
+  }
+  const userRole: WhatsAppRoleValue = await resolveWhatsAppRole(client.workspaceId, client.phone);
+  const roleCmd = parseRoleCommand(body);
+  if (roleCmd) {
+    const perm = checkRbacPermission(userRole, "manage_roles");
+    if (!perm.allowed) {
+      await botReply(client, perm.reason || "🔒 Sirf Owner roles manage kar sakte hain.", false);
+      return;
+    }
+    if (roleCmd.kind === "list_roles") {
+      const members = await listWhatsAppRoles(client.workspaceId);
+      const lines = members.map((m) => "• " + m.phone + " — *" + m.role + "*" + (m.name && m.name !== m.phone ? " (" + m.name + ")" : ""));
+      await botReply(client, "👥 *WhatsApp Team Roles*\n\n" + (lines.length ? lines.join("\n") : "Abhi koi team member set nahi hai.") + "\n\n_Role set karne ke liye:_ role 9876543210 staff|accountant|owner", false);
+      return;
+    }
+    const saved = await upsertWhatsAppRole(client.workspaceId, roleCmd.phone, roleCmd.role);
+    await botReply(client, "✅ Role update ho gaya: *" + saved.phone + "* → *" + saved.role + "*", false);
     return;
   }
   let intake = await openIntake(client.id);
@@ -137,6 +170,11 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
   if (intake && cancelConfirm) {
     const trimmed = body.trim().toLowerCase();
     if (!isNegativeCancel(body) && (/^(haan|han|ha|yes|y|ok|okay|confirm|kar do|theek|thik)[s.!]*$/i.test(trimmed) || isAffirmativeConfirm(body))) {
+      const revPerm = checkRbacPermission(userRole, "reverse_entry");
+      if (!revPerm.allowed) {
+        await botReply(client, revPerm.reason || "🔒 Reversal allowed nahi hai.", false);
+        return;
+      }
       const guard = await checkWorkspaceWriteGuard(client.workspaceId, cancelConfirm.date);
       if (!guard.allowed) {
         await botReply(client, guard.reason || "Entry reverse nahi hui, kuch nahi badla.", false);
@@ -179,6 +217,19 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
   }
   let draft = intake ? readEntryDraft(intake.parsed) : null;
   const controlCmd = matchExactControlCommand(body);
+  if (intake && draft && controlCmd?.kind === "edit") {
+    await botReply(client, "✏️ Kya badalna hai batao?\n_Example: party Ramesh · amount 5000 · mode cash · date 20-12-2026_", false);
+    return;
+  }
+  if (intake && draft && controlCmd?.kind === "cancel") {
+    await prisma.intake.update({ where: { id: intake.id }, data: { status: "CANCELLED" } });
+    await botReply(client, "Theek hai, chalti entry cancel kar di. Kuch save nahi hua.", false);
+    return;
+  }
+  if (intake && draft && controlCmd?.kind === "confirm" && intake.status === "CONFIRM" && !nextQuestion(draft)) {
+    await saveEntry(client, intake.id, draft, waMessageId, userRole);
+    return;
+  }
   if (intake && draft && controlCmd?.kind === "kyun") {
     const t = totals(draft);
     const modeLower: "cash" | "bank" | "credit" =
@@ -280,6 +331,10 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
     else if (/\b(item\s*margin|margin\s*summary|profit\s*margin\s*by\s*item)\b/i.test(low)) metricKind = "item_margin_summary";
     else if (/\b(top\s*items|best\s*selling)\b/i.test(low)) metricKind = "top_items";
     if (metricKind) {
+      if (metricKind === "cash_flow_forecast" || metricKind === "item_margin_summary") {
+        const perm = checkRbacPermission(userRole, "view_pnl_cashflow");
+        if (!perm.allowed) { await botReply(client, perm.reason || "🔒 Access restricted.", false); return; }
+      }
       const out = await runFixedBusinessMetric({ workspaceId: client.workspaceId, clientId: client.id, metric: metricKind });
       await botReply(client, out.summaryText, false);
       return;
@@ -289,16 +344,69 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
     await handlePdfRequest(client, body);
     return;
   }
-  if (!draft && (await handleStockText(client, body))) {
+  if (!draft && controlCmd?.kind === "menu") {
+    await botReply(
+      client,
+      [
+        "👋 *TaxOne Quick Menu*",
+        "",
+        "• *Receipt:* _Ramesh se 5000 cash mila_",
+        "• *Payment:* _Sharma Traders ko 12000 bank diya_",
+        "• *Sale / Purchase:* _Ramesh ko 10000 ka sale_",
+        "• *Stock:* _item add Cement 250 rs 100 bag_",
+        "• *Reports:* _cash balance_ · _receivables_ · _daybook_",
+        "• *Bill / Voice:* Bill photo ya voice note bhej dein",
+        "",
+        "Bas normal Hinglish mein likh dein — kuch bhi bina confirm ke save nahi hoga.",
+      ].join("\n"),
+      false,
+    );
     return;
   }
-  // "Details of XYZ Enterprises", "Ramesh ka hisab", "11 dec ki entries": books questions go before the
-  // income / expense reader, which would otherwise answer "hisab" with an income-expense summary.
-  if (!draft && (await answerBooksQuestion(client, body, { early: true }))) {
-    return;
+  if (!draft && controlCmd?.kind === "undo") {
+    const revPerm = checkRbacPermission(userRole, "reverse_entry");
+    if (!revPerm.allowed) {
+      await botReply(client, revPerm.reason || "🔒 Reversal sirf Owner ya Accountant kar sakte hain.", false);
+      return;
+    }
   }
-  if (!draft && (await handleMoneyText(client, body))) {
-    return;
+  if (!draft) {
+    const routerSettings = aiSettingsFromEnv();
+    if (aiEnabled(routerSettings) && routerSettings.apiKey) {
+      const [partyRowsAi, itemRowsAi, recentVouchersAi] = await Promise.all([
+        prisma.party.findMany({ where: { clientId: client.id }, select: { name: true }, orderBy: { createdAt: "desc" }, take: 30 }),
+        prisma.stockItem.findMany({ where: { clientId: client.id }, select: { name: true, unit: true, salePrice: true, openingStock: true }, orderBy: { createdAt: "desc" }, take: 30 }),
+        prisma.voucherDraft.findMany({ where: { clientId: client.id, status: { not: "CANCELLED" } }, orderBy: { createdAt: "desc" }, take: 3, select: { kind: true, partyLedger: true, amount: true, voucherDate: true } }),
+      ]);
+      const liveContext = [
+        "Business: " + (client.name || "Customer") + (client.businessState ? " (" + client.businessState + ")" : ""),
+        "User Role: " + userRole,
+        "Today: " + new Date().toISOString().slice(0, 10),
+        partyRowsAi.length ? "Known parties: " + partyRowsAi.map((p) => p.name).join(", ") : "",
+        itemRowsAi.length ? "Known stock items: " + itemRowsAi.map((i) => i.name + " (" + i.unit + ")").join(", ") : "",
+        recentVouchersAi.length ? "Last 3 entries: " + recentVouchersAi.map((v) => v.kind + " " + v.partyLedger + " Rs " + v.amount + " on " + v.voucherDate).join(" | ") : "",
+      ].filter(Boolean).join("\n");
+      const routed = await routeMessageWithTools({
+        message: body,
+        liveContext,
+        apiKey: routerSettings.apiKey,
+        isVoiceTranscript: options.isVoiceTranscript,
+        hasActiveDraft: false,
+      });
+      if (routed.ok) {
+        const handled = await dispatchAiRouterTool(client, routed.tool, body, userRole, new Date());
+        if (handled) return;
+      } else {
+        captureServerError(new Error(routed.error), { workspaceId: client.workspaceId, wamid: waMessageId, stage: "ai_router_fallback", model: routed.model, tier: routed.tier });
+      }
+    }
+    if (isCasualConversationMessage(body)) {
+      await botReply(client, unsureText(body), false);
+      return;
+    }
+    if (await handleStockText(client, body)) return;
+    if (await answerBooksQuestion(client, body, { early: true })) return;
+    if (await handleMoneyText(client, body)) return;
   }
   const now = new Date();
   const [partyRows, itemRows] = await Promise.all([
@@ -343,6 +451,8 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
     return;
   }
   if (intent === "cancel_last_entry") {
+    const revPerm = checkRbacPermission(userRole, "reverse_entry");
+    if (!revPerm.allowed) { await botReply(client, revPerm.reason || "🔒 Reversal sirf Owner ya Accountant kar sakte hain.", false); return; }
     const last = await prisma.voucherDraft.findFirst({
       where: { clientId: client.id, status: { not: "CANCELLED" } },
       orderBy: { createdAt: "desc" },
@@ -420,7 +530,7 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
     // Natural yes ("okay add kar do", "ok save kar do", "thik hai", "done") saves a complete entry.
     if (isAffirmativeConfirm(body)) {
       if (intake.status === "CONFIRM" && !nextQuestion(draft)) {
-        await saveEntry(client, intake.id, draft, waMessageId);
+        await saveEntry(client, intake.id, draft, waMessageId, userRole);
         return;
       }
       await ask(client, intake.id, draft);
@@ -428,7 +538,7 @@ export async function handleCustomerText(workspaceId: string, clientId: string, 
     }
     if (intent === "confirm") {
       if (intake.status === "CONFIRM" && !nextQuestion(draft)) {
-        await saveEntry(client, intake.id, draft, waMessageId);
+        await saveEntry(client, intake.id, draft, waMessageId, userRole);
         return;
       }
       await ask(client, intake.id, draft);
@@ -592,7 +702,17 @@ async function ask(client: CustomerClient, intakeId: string, draft: EntryDraft, 
         duplicateWarning,
         doubleEntry: doubleEntryPreview,
       }) + extraWarnings + "\n💡 Dr/Cr samajhne ke liye 'kyun' likhein.";
-  await botReply(client, (preface ? preface + "\n\n" : "") + text, false);
+  const fullText = (preface ? preface + "\n\n" : "") + text;
+  if (!question) {
+    await botReplyWithButtons(
+      client,
+      fullText,
+      [{ id: "btn_confirm", title: "Haan, Save karein" }, { id: "btn_kyun", title: "Kyun?" }, { id: "btn_cancel", title: "Cancel" }],
+      { important: false, footer: "Button dabayein ya haan / kyun / cancel likhein" },
+    );
+    return;
+  }
+  await botReply(client, fullText, false);
 }
 
 /** Starts an entry that was read from a photo, PDF or sheet: asks what is missing, else shows the summary. */
@@ -636,7 +756,13 @@ async function ensureParty(client: CustomerClient, draft: EntryDraft): Promise<s
   return draft.party;
 }
 
-async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryDraft, waMessageId?: string) {
+async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryDraft, waMessageId?: string, userRole: WhatsAppRoleValue = "OWNER") {
+  const confirmTotals = totals(draft);
+  const confirmPerm = checkRbacPermission(userRole, "confirm_entry", { amountInr: confirmTotals.total });
+  if (!confirmPerm.allowed) {
+    await botReply(client, confirmPerm.reason || "🔒 High-value entry confirm karne ke liye Owner ya Accountant approval chahiye.", false);
+    return;
+  }
   const guard = await checkWorkspaceWriteGuard(client.workspaceId, draft.date);
   if (!guard.allowed) {
     await botReply(client, guard.reason || "Entry save nahi hui, kuch nahi badla.", false);
@@ -1034,4 +1160,144 @@ async function saveLedger(
 }
 function example(kind: LedgerEntry["kind"]): string {
   return kind === "PAYMENT" ? "payment 5000 to Sharma Steel cash" : "receipt 3000 from Ramesh Traders upi";
+}
+
+async function dispatchAiRouterTool(
+  client: CustomerClient,
+  tool: { name: string; input: Record<string, unknown> },
+  rawBody: string,
+  userRole: WhatsAppRoleValue,
+  now: Date,
+): Promise<boolean> {
+  const input = tool.input;
+  const today = now.toISOString().slice(0, 10);
+  switch (tool.name) {
+    case "chat_reply": {
+      const reply = String(input.reply ?? "").trim();
+      if (!reply) return false;
+      await botReply(client, reply, false);
+      return true;
+    }
+    case "ask_user": {
+      const missing = String(input.missing_field ?? "other");
+      const question = String(input.question ?? "").trim();
+      const rawOptions = Array.isArray(input.options) ? input.options.map((o) => String(o).trim()).filter(Boolean).slice(0, 3) : [];
+      if (missing === "item_name") {
+        await prisma.intake.updateMany({ where: { clientId: client.id, status: { in: ["CONFIRM", "ASKING"] } }, data: { status: "CANCELLED" } });
+        await prisma.intake.create({
+          data: {
+            workspaceId: client.workspaceId,
+            clientId: client.id,
+            raw: rawBody.slice(0, 500),
+            parsed: { stock: true, action: { op: "add_item", spec: { name: "", unit: "pcs", salePrice: null, purchasePrice: null, opening: null, lowStock: null, hsn: "", gstRate: null, sku: "", category: "", aliases: [] } } },
+            status: "ASKING",
+            expiresAt: new Date(Date.now() + INTAKE_MS),
+          },
+        });
+        await botReply(client, question || "📦 *Naya Item Add Karein*\n\nItem ka naam batao — saath mein rate aur stock bhi likh sakte ho.\n_Example: Cement 250 rs 100 bag_", false);
+        return true;
+      }
+      if (!question) return false;
+      if (rawOptions.length) {
+        await botReplyWithButtons(client, question, rawOptions.map((label, idx) => ({ id: "opt_" + idx, title: label.slice(0, 20) })), { important: false });
+      } else {
+        await botReply(client, question, false);
+      }
+      return true;
+    }
+    case "find_party": {
+      const q = String(input.query ?? "").trim();
+      const rows = await prisma.party.findMany({ where: { clientId: client.id, ...(q ? { name: { contains: q, mode: "insensitive" } } : {}) }, take: 10, orderBy: { name: "asc" } });
+      if (!rows.length) { await botReply(client, q ? "🔍 *" + q + "* naam ki koi party nahi mili." : "Abhi koi party saved nahi hai.", false); return true; }
+      const lines = rows.map((p) => "• *" + p.name + "*" + (p.phone ? " · " + p.phone : "") + (p.gstin ? " · GSTIN " + p.gstin : ""));
+      await botReply(client, "👥 *Parties*\n" + lines.join("\n"), false);
+      return true;
+    }
+    case "find_item": {
+      const q = String(input.query ?? "").trim();
+      const rows = await prisma.stockItem.findMany({ where: { clientId: client.id, ...(q ? { name: { contains: q, mode: "insensitive" } } : {}) }, take: 10, orderBy: { name: "asc" } });
+      if (!rows.length) { await botReply(client, q ? "📦 *" + q + "* stock mein nahi mila. Add karne ke liye likhein: _item add " + q + " 250 rs 100 pcs_" : "📦 Abhi koi stock item add nahi hai.", false); return true; }
+      const lines = rows.map((i) => "• *" + i.name + "* — " + Number(i.openingStock ?? 0) + " " + i.unit + (i.salePrice ? " · ₹" + Number(i.salePrice) : ""));
+      await botReply(client, "📦 *Stock Items*\n" + lines.join("\n"), false);
+      return true;
+    }
+    case "get_party_balance": {
+      const party = String(input.party_query ?? "").trim();
+      if (party && (await answerBooksQuestion(client, party + " ka hisab"))) return true;
+      const summary = await generateAccountingReport({ clientId: client.id, kind: "party_ledger", text: party || rawBody, now, party });
+      await botReply(client, summary, false);
+      return true;
+    }
+    case "get_outstanding": {
+      const perm = checkRbacPermission(userRole, "view_reports_gst");
+      if (!perm.allowed) { await botReply(client, perm.reason || "🔒 Outstanding reports sirf Owner ya Accountant dekh sakte hain.", false); return true; }
+      const side = String(input.side ?? "both");
+      const kind: AccountingReportKind = side === "payables" ? "payables" : "receivables";
+      const summary = await generateAccountingReport({ clientId: client.id, kind, text: rawBody, now });
+      await botReply(client, summary, false);
+      return true;
+    }
+    case "get_recent_entries": {
+      const limit = Math.min(10, Math.max(1, Number(input.limit ?? 5) || 5));
+      const rows = await prisma.voucherDraft.findMany({ where: { clientId: client.id, status: { not: "CANCELLED" } }, orderBy: { createdAt: "desc" }, take: limit, select: { voucherNumber: true, kind: true, partyLedger: true, amount: true, voucherDate: true } });
+      if (!rows.length) { await botReply(client, "Abhi tak koi entry save nahi hui hai.", false); return true; }
+      const lines = rows.map((r) => "• *" + r.voucherNumber + "* (" + r.kind + ") — " + r.partyLedger + " · ₹" + Number(r.amount).toLocaleString("en-IN") + " · " + r.voucherDate);
+      await botReply(client, "🧾 *Recent Entries*\n" + lines.join("\n"), false);
+      return true;
+    }
+    case "run_business_metric": {
+      const metric = String(input.metric ?? "") as FixedMetricName;
+      if (metric === "cash_flow_forecast" || metric === "item_margin_summary") {
+        const perm = checkRbacPermission(userRole, "view_pnl_cashflow");
+        if (!perm.allowed) { await botReply(client, perm.reason || "🔒 Full P&L/Cash-Flow sirf Owner ya Accountant dekh sakte hain.", false); return true; }
+      }
+      const out = await runFixedBusinessMetric({ workspaceId: client.workspaceId, clientId: client.id, metric, periodDays: typeof input.period_days === "number" ? input.period_days : 30, partyQuery: typeof input.party_query === "string" ? input.party_query : null });
+      await botReply(client, out.summaryText, false);
+      return true;
+    }
+    case "draft_stock_add": {
+      const itemName = String(input.item_name ?? "").trim();
+      if (!itemName || isFillerItemName(itemName)) {
+        return dispatchAiRouterTool(client, { name: "ask_user", input: { missing_field: "item_name", question: "" } }, rawBody, userRole, now);
+      }
+      await startItemFromAi(client, { name: itemName, unit: typeof input.unit === "string" ? input.unit : null, salePrice: typeof input.rate === "number" ? input.rate : null, opening: typeof input.qty === "number" ? input.qty : null }, rawBody);
+      return true;
+    }
+    case "draft_expense":
+    case "draft_income": {
+      const amount = Number(input.amount ?? 0);
+      const title = String(input.title ?? "").trim();
+      if (!amount || amount <= 0) { await botReply(client, "Kitne rupaye ka " + (tool.name === "draft_expense" ? "kharcha" : "income") + " hai?", false); return true; }
+      await startMoneyFromUnderstanding(client, rawBody, { intent: tool.name === "draft_expense" ? "expense" : "income", amount, party: title || null, date: typeof input.date === "string" && input.date ? input.date : today }, now);
+      return true;
+    }
+    case "draft_receipt":
+    case "draft_payment":
+    case "draft_sales":
+    case "draft_purchase": {
+      const kindMap: Record<string, EntryDraft["kind"]> = { draft_receipt: "receipt", draft_payment: "payment", draft_sales: "sale", draft_purchase: "purchase" };
+      const next = emptyEntryDraft(rawBody.slice(0, 500));
+      next.kind = kindMap[tool.name] ?? "";
+      next.party = String(input.party_query ?? "").trim();
+      const amt = Number(input.amount ?? 0);
+      next.amount = Number.isFinite(amt) && amt > 0 ? amt : null;
+      next.date = typeof input.date === "string" && input.date ? input.date : today;
+      if (input.mode === "cash") next.mode = "Cash";
+      else if (input.mode === "bank") next.mode = "Bank";
+      else if (input.mode === "credit") next.mode = "Credit";
+      if (typeof input.bank_name === "string" && input.bank_name) next.bankName = input.bank_name;
+      if (typeof input.reference === "string" && input.reference) next.reference = input.reference;
+      if (typeof input.gst_rate === "number") next.gstRate = input.gst_rate;
+      if (typeof input.inclusive === "boolean") next.gstIncluded = input.inclusive;
+      if (Array.isArray(input.items)) {
+        next.items = input.items.filter((it): it is Record<string, unknown> => Boolean(it && typeof it === "object")).map((it) => ({ name: String(it.name ?? "").trim(), qty: typeof it.qty === "number" ? it.qty : null, unit: typeof it.unit === "string" ? it.unit : "", rate: typeof it.rate === "number" ? it.rate : null, amount: null, gstRate: null })).filter((it) => it.name);
+      }
+      await prisma.intake.updateMany({ where: { clientId: client.id, status: { in: ["CONFIRM", "ASKING"] } }, data: { status: "CANCELLED" } });
+      const created = await prisma.intake.create({ data: { workspaceId: client.workspaceId, clientId: client.id, raw: rawBody.slice(0, 500), parsed: next, status: "ASKING", expiresAt: new Date(Date.now() + INTAKE_MS) } });
+      await ask(client, created.id, next);
+      return true;
+    }
+    default:
+      return false;
+  }
 }

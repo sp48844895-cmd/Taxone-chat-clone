@@ -23,7 +23,11 @@ import { clientScope, type Viewer } from "@/server/access";
 import { ChatError, isUniqueViolation } from "@/server/errors";
 import { findForeignIdentifiers } from "@/lib/books/helpers";
 import { handleClientText } from "@/server/desk-flow";
-import { handleCustomerText } from "@/server/customer-flow";
+import { handleCustomerText, startDraftEntry } from "@/server/customer-flow";
+import { downloadMedia } from "@/lib/whatsapp/media";
+import { emptyEntryDraft } from "@/lib/desk/nlu";
+import { checkDuplicateBill, extractBillFromImage, transcribeVoiceNote } from "@/server/media-intake";
+import { captureServerError } from "@/server/monitoring";
 import { botReply, rememberLanguage } from "@/server/bot-reply";
 import { handleCustomerMedia, looksLikeStatement } from "@/server/media-flow";
 import { putMockMedia } from "@/lib/whatsapp/media";
@@ -595,8 +599,11 @@ export async function storeInbound(workspaceId: string, inbound: InboundMessage)
   const rename =
     profileName && isPlaceholderName(client.name, client.phone) ? profileName : undefined;
   const media = "media" in inbound.content ? inbound.content.media : null;
-  const ownerWorkspace = await prisma.workspace.findUnique({ where: { id: workspaceId }, select: { customerPhone: true } });
-  const customerAccount = ownerWorkspace?.customerPhone === phone;
+  const [ownerWorkspace, waMember] = await Promise.all([
+    prisma.workspace.findUnique({ where: { id: workspaceId }, select: { customerPhone: true } }),
+    prisma.whatsAppMember.findUnique({ where: { workspaceId_phone: { workspaceId, phone } }, select: { role: true } }),
+  ]);
+  const customerAccount = ownerWorkspace?.customerPhone === phone || Boolean(waMember);
   const statementLike = looksLikeStatement(media?.filename ?? null);
   // On a customer's own account a photo, PDF or sheet is a bill to read, not a register or bank statement.
   const readAsEntry = customerAccount && !statementLike && (inbound.content.kind === "image" || inbound.content.kind === "document");
@@ -633,24 +640,77 @@ export async function storeInbound(workspaceId: string, inbound: InboundMessage)
   }
   await touchClient(client.id, inbound.timestamp, 1, rename);
   await rememberLanguage(client, inbound.content.body, { file: inbound.content.kind !== "text" && [media?.filename ?? "", "Image", "Document", ""].includes(inbound.content.body) });
+  if (customerAccount && media && inbound.content.kind === "audio") {
+    try {
+      const downloaded = await downloadMedia(media.id);
+      if (!downloaded) {
+        await botReply(client, "🎙️ Voice note download nahi ho paya. Kripya dobara bhejein ya text mein likh dein.", false);
+      } else {
+        const stt = await transcribeVoiceNote(downloaded.bytes, downloaded.mime || media.mime || "audio/ogg");
+        if (!stt.ok) {
+          await botReply(client, stt.message, false);
+        } else {
+          await handleCustomerText(workspaceId, client.id, stt.text, inbound.waMessageId, { isVoiceTranscript: true });
+        }
+      }
+    } catch (error) {
+      captureServerError(error, { workspaceId, wamid: inbound.waMessageId, stage: "voice_inbound" });
+      await botReply(client, "🎙️ Voice note padhne mein dikkat aayi. Kripya text mein likh kar bhej dein.", false).catch(() => undefined);
+    }
+  }
   if (readAsEntry && media && (inbound.content.kind === "image" || inbound.content.kind === "document")) {
     try {
-      await handleCustomerMedia(workspaceId, client.id, {
-        kind: inbound.content.kind === "image" ? "image" : "document",
-        id: media.id,
-        mime: media.mime,
-        filename: media.filename,
-        caption: [media.filename, "Image", "Document"].includes(inbound.content.body) ? "" : inbound.content.body,
-      });
+      const caption = [media.filename, "Image", "Document"].includes(inbound.content.body) ? "" : inbound.content.body;
+      let handledByVision = false;
+      if (inbound.content.kind === "image") {
+        const downloaded = await downloadMedia(media.id);
+        if (downloaded) {
+          const ocr = await extractBillFromImage(downloaded.bytes, downloaded.mime || media.mime || "image/jpeg", { caption });
+          if (ocr.ok && (ocr.data.totalAmount || ocr.data.vendorName || ocr.data.items.length)) {
+            const dup = await checkDuplicateBill(client.id, ocr.data);
+            const draft = emptyEntryDraft(caption || "Bill photo (" + (ocr.data.vendorName || "Vendor") + ")");
+            draft.kind = ocr.data.type === "sales" ? "sale" : "purchase";
+            draft.party = ocr.data.vendorName || "";
+            draft.gstin = ocr.data.gstin || "";
+            draft.invoiceNo = ocr.data.billNumber || "";
+            draft.date = ocr.data.billDate || new Date().toISOString().slice(0, 10);
+            draft.amount = ocr.data.totalAmount ?? ocr.data.subtotal ?? null;
+            if (ocr.data.subtotal && ocr.data.gstAmount && ocr.data.subtotal > 0) {
+              draft.gstRate = Math.round((ocr.data.gstAmount / ocr.data.subtotal) * 100);
+              draft.gstIncluded = true;
+            }
+            draft.items = ocr.data.items.map((it) => ({
+              name: it.name,
+              qty: it.qty ?? null,
+              unit: it.unit ?? "",
+              rate: it.rate ?? null,
+              amount: it.amount ?? null,
+              gstRate: null,
+            }));
+            const preface = "🧾 *Bill Photo Padh Liya!*" + (dup.isDuplicate && dup.warningText ? "\n" + dup.warningText : "");
+            await startDraftEntry(workspaceId, client.id, draft, preface);
+            handledByVision = true;
+          }
+        }
+      }
+      if (!handledByVision) {
+        await handleCustomerMedia(workspaceId, client.id, {
+          kind: inbound.content.kind === "image" ? "image" : "document",
+          id: media.id,
+          mime: media.mime,
+          filename: media.filename,
+          caption,
+        });
+      }
     } catch (error) {
+      captureServerError(error, { workspaceId, wamid: inbound.waMessageId, stage: "bill_media_inbound" });
       console.error("Customer file was stored but reading it failed:", error instanceof Error ? error.message : "unknown");
       await botReply(client, "File padhne me dikkat aayi. Thodi der baad dobara bhej dijiye, ya entry seedha likh dijiye.", false).catch(() => undefined);
     }
   }
   if (inbound.content.kind === "text") {
     try {
-      const workspace = await prisma.workspace.findUnique({ where: { id: workspaceId }, select: { customerPhone: true } });
-      if (workspace?.customerPhone === phone) {
+      if (customerAccount) {
         await handleCustomerText(workspaceId, client.id, inbound.content.body, inbound.waMessageId);
       } else {
         await handleClientText(workspaceId, client.id, inbound.content.body);
