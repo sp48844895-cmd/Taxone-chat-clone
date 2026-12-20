@@ -337,3 +337,46 @@ test("multi-turn voucher follow-up keeps party and amount, and maps a bare GST a
   assert.equal(mergeVoucherTurn({ ...draft, asking: "party" }, none, "hmm").changed, false);
 });
 
+
+test("item sale: 10 Chair at saved Rs 300 is Rs 3,000 taxable, never Rs 10; missing rate asks for the rate", async () => {
+  const { priceItemBill, hasMoneyWord } = await import("../src/lib/desk/item-bill");
+  const { totals } = await import("../src/lib/desk/nlu");
+  const rows = [
+    { name: "Chair", aliases: [], unit: "pcs", salePrice: 300, purchasePrice: 300 },
+    { name: "Bench", aliases: ["benches"], unit: "pcs", salePrice: 0, purchasePrice: 0 },
+  ];
+  const base = { kind: "sale", itemName: "chair", qty: 10, unit: null, unitRate: null, amount: null, rows };
+  const priced = priceItemBill(base);
+  assert.equal(priced.kind, "priced");
+  if (priced.kind === "priced") {
+    assert.equal(priced.amount, 3000);
+    assert.notEqual(priced.amount, 10);
+    assert.equal(priced.line.rate, 300);
+    assert.equal(priced.line.qty, 10);
+    const t = totals({ amount: priced.amount, gstRate: 12, gstIncluded: false });
+    assert.equal(t.taxable, 3000);
+    assert.equal(t.gst, 360);
+    assert.equal(t.total, 3360);
+  }
+  // Model put the count 10 into amount: still a quantity.
+  const misplaced = priceItemBill({ ...base, qty: null, amount: 10 });
+  assert.equal(misplaced.kind === "priced" ? misplaced.amount : null, 3000);
+  const both = priceItemBill({ ...base, amount: 10 });
+  assert.equal(both.kind === "priced" ? both.amount : null, 3000);
+  // Rupee total stated by the user is kept as the amount.
+  assert.equal(priceItemBill({ ...base, qty: null, amount: 1200, amountIsRupees: hasMoneyWord("1200 rs ka table") }).kind, "none");
+  // Explicit unit rate overrides the saved price: 5 x 350 = 1,750.
+  const override = priceItemBill({ ...base, qty: 5, unitRate: 350 });
+  assert.equal(override.kind === "priced" ? override.amount : null, 1750);
+  // GST answer turn: line already on the draft, nothing new about the item.
+  const later = priceItemBill({ ...base, itemName: null, qty: null, existingLine: { name: "Chair", qty: 10, unit: "pcs", rate: 300 } });
+  assert.equal(later.kind === "priced" ? later.amount : null, 3000);
+  // Purchase uses purchase price.
+  const purchase = priceItemBill({ ...base, kind: "purchase", qty: 4 });
+  assert.equal(purchase.kind === "priced" ? purchase.amount : null, 1200);
+  // Item with no saved rate and no rate given: ask, do not bill the count.
+  const missing = priceItemBill({ ...base, itemName: "Bench", qty: 3 });
+  assert.equal(missing.kind, "need_rate");
+  // Not a bill kind.
+  assert.equal(priceItemBill({ ...base, kind: "payment" }).kind, "none");
+});

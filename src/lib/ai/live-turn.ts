@@ -37,6 +37,10 @@ export type LiveTurn = {
   itemName: string | null;
   unit: string | null;
   rate: number | null;
+  /** Sale / purchase: quantity of the item sold or bought (NOT rupees). */
+  qty: number | null;
+  /** Sale / purchase: price per unit in rupees, only if the user stated it. */
+  unitRate: number | null;
   openingStock: number | null;
   voucherKind: "receipt" | "payment" | "sale" | "purchase" | "contra" | "credit_note" | "debit_note" | null;
   party: string | null;
@@ -61,6 +65,8 @@ const turnSchema = z.object({
   unit: text(20),
   rate: num,
   opening_stock: num,
+  qty: num,
+  unit_rate: num,
   voucher_kind: z.enum(["receipt", "payment", "sale", "purchase", "contra", "credit_note", "debit_note"]).nullish().transform((v) => v ?? null),
   party: text(),
   amount: num,
@@ -85,6 +91,8 @@ const TOOL = {
       unit: { type: ["string", "null"] },
       rate: { type: ["number", "null"] },
       opening_stock: { type: ["number", "null"] },
+      qty: { type: ["number", "null"], description: "Sale/purchase only: how many units of the item were sold or bought. Never rupees." },
+      unit_rate: { type: ["number", "null"], description: "Sale/purchase only: price per unit in rupees, only if the user stated it." },
       voucher_kind: { type: ["string", "null"], enum: ["receipt", "payment", "sale", "purchase", "contra", "credit_note", "debit_note", null] },
       party: { type: ["string", "null"] },
       amount: { type: ["number", "null"] },
@@ -127,6 +135,14 @@ const SYSTEM = [
   "- 'cement 100 bag 350 rs' -> item_name 'Cement', opening_stock 100, unit 'bag', rate 350.",
   "- A number with a unit while the bot asked for opening stock ('50 pcs') -> opening_stock 50, unit pcs. A number with rs while the bot asked for the rate ('20 rs') -> rate 20.",
   "- GST % ('18% gst') -> gst_rate 18; HSN code -> hsn.",
+  "",
+  "SALE / PURCHASE OF STOCK ITEMS:",
+  "- Keep item quantity separate from rupee amount. NEVER put an item count into amount.",
+  "- 'table house ko mai 10 chair bech diya hu' -> intent sale, party 'Table House', item_name 'Chair', qty 10, amount null, unit_rate null.",
+  "- 'table house ko 5 chair 350 rs me becha' -> sale, item_name 'Chair', qty 5, unit_rate 350, amount null.",
+  "- '10 chair 3000 me beche' -> qty 10, amount 3000 (a rupee total), unit_rate null.",
+  "- 'ramesh se 20 cement kharida 250 rs per kg' -> purchase, item_name 'Cement', qty 20, unit 'kg', unit_rate 250.",
+  "- amount is only a rupee total the user stated (e.g. '1200 ka', '5000 rs ka maal').",
   "",
   "VOUCHER RULES:",
   "- 'Ramesh se 5000 cash mila' -> receipt, party Ramesh, amount 5000, mode cash. 'Suresh ko 2000 diya' -> payment. 'Sharma ko 10000 ka maal becha' -> sale.",
@@ -202,6 +218,8 @@ export async function understandLiveTurn(input: LiveTurnInput, options: { fetchI
         unit: d.unit,
         rate: d.rate,
         openingStock: d.opening_stock,
+        qty: d.qty,
+        unitRate: d.unit_rate,
         voucherKind: d.voucher_kind,
         party: d.party,
         amount: d.amount,

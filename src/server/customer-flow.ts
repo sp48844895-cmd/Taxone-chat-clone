@@ -10,6 +10,7 @@ import { allocateBillsFifo, buildDoubleEntry, explainVoucherInPlainHindi, format
 import { isCasualConversationMessage, matchExactControlCommand, routeMessageWithTools } from "@/lib/ai/router";
 import { exactControl, liveAiConfigured, understandLiveTurn } from "@/lib/ai/live-turn";
 import { openingStockValue, stockDraftStep } from "@/lib/stock/intake-step";
+import { priceItemBill, hasMoneyWord } from "@/lib/desk/item-bill";
 import { mergeVoucherTurn } from "@/lib/desk/voucher-merge";
 import type { ItemSpec } from "@/lib/stock/parse";
 import { unitOf } from "@/lib/stock/match";
@@ -1442,6 +1443,7 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
   const merged = mergeVoucherTurn(voucher && !switching ? voucher : null, turn, body);
   const voucherKind = merged.kind;
   if (voucherKind || (voucher && !switching)) {
+    if (turn.qty !== null || turn.unitRate !== null || (turn.itemName && voucher)) merged.changed = true;
     if (voucher && !switching && intake && !merged.changed) {
       // Nothing new understood: keep the draft exactly as it is and repeat the pending question.
       const pending = nextQuestion(voucher);
@@ -1455,11 +1457,36 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
     if (merged.mode) extraction.payment_mode = merged.mode;
     if (merged.date) extraction.date = merged.date;
     if (merged.gstRate !== null) extraction.gst_rate = merged.gstRate;
-    const items = await prisma.stockItem.findMany({ where: { clientId: client.id }, select: { name: true }, take: 40 });
+    const items = await prisma.stockItem.findMany({ where: { clientId: client.id }, select: { name: true, aliases: true, unit: true, salePrice: true, purchasePrice: true }, take: 200 });
+    const existingLine = base.items?.length === 1 ? base.items[0]! : null;
+    const bill = priceItemBill({
+      kind: voucherKind || base.kind || "",
+      itemName: turn.itemName,
+      qty: turn.qty,
+      unit: turn.unit,
+      unitRate: turn.unitRate,
+      amount: merged.amount,
+      amountIsRupees: hasMoneyWord(body),
+      existingLine,
+      rows: items.map((i) => ({ name: i.name, aliases: i.aliases, unit: i.unit, salePrice: Number(i.salePrice), purchasePrice: Number(i.purchasePrice) })),
+    });
+    if (bill.kind !== "none") {
+      delete extraction.amount;
+      merged.amount = null;
+    }
     const next = applyExtraction(base, extraction, new Date(), items.map((i) => i.name));
     if (!next.kind && base.kind) next.kind = base.kind;
     if (!next.party && base.party) next.party = base.party;
-    if (!next.amount && base.amount) next.amount = base.amount;
+    if (bill.kind === "priced") {
+      next.items = [bill.line];
+      next.amount = bill.amount;
+    } else if (bill.kind === "need_rate") {
+      next.items = [bill.line];
+      next.amount = null;
+    } else {
+      if (existingLine && !next.items?.length) next.items = base.items;
+      if (!next.amount && base.amount) next.amount = base.amount;
+    }
     if (next.gstRate === null && base.gstRate !== null) next.gstRate = base.gstRate;
     if (!next.date) next.date = base.date || new Date().toISOString().slice(0, 10);
     let id: string;
