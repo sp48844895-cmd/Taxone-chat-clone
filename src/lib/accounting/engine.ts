@@ -186,7 +186,7 @@ export type BuildDoubleEntryInput =
   | { kind: "PAYMENT"; partyOrExpense: string; isExpense?: boolean; amount: number; mode: "cash" | "bank"; bankName?: string }
   | { kind: "CONTRA"; fromAccount: string; toAccount: string; amount: number }
   | { kind: "SALES"; party: string; amount: number; gstRate: number; inclusive?: boolean; mode: "cash" | "bank" | "credit"; bankName?: string; businessState?: string; partyState?: string }
-  | { kind: "PURCHASE"; party: string; amount: number; gstRate: number; inclusive?: boolean; mode: "cash" | "bank" | "credit"; bankName?: string; businessState?: string; partyState?: string }
+  | { kind: "PURCHASE"; party: string; amount: number; gstRate: number; inclusive?: boolean; mode: "cash" | "bank" | "credit"; bankName?: string; businessState?: string; partyState?: string; assetLedger?: string }
   | { kind: "CREDIT_NOTE"; party: string; amount: number; gstRate: number; inclusive?: boolean; businessState?: string; partyState?: string }
   | { kind: "DEBIT_NOTE"; party: string; amount: number; gstRate: number; inclusive?: boolean; businessState?: string; partyState?: string }
   | { kind: "JOURNAL"; lines: DoubleEntryLine[] };
@@ -245,7 +245,8 @@ export function buildDoubleEntry(input: BuildDoubleEntryInput): DoubleEntryResul
           ? (input.bankName?.trim() || "Bank Account")
           : input.party.trim();
     const crGroup = input.mode === "cash" ? "Cash-in-Hand" : input.mode === "bank" ? "Bank Accounts" : "Sundry Creditors";
-    entries.push(line("Purchase Accounts", "DR", gst.taxablePaise, "Purchase Accounts"));
+    const drLedger = input.assetLedger?.trim() || "Purchase Accounts";
+    entries.push(line(drLedger, "DR", gst.taxablePaise, input.assetLedger?.trim() ? "Fixed Assets" : "Purchase Accounts"));
     if (gst.cgstPaise > 0) entries.push(line("Input CGST", "DR", gst.cgstPaise, "Duties & Taxes"));
     if (gst.sgstPaise > 0) entries.push(line("Input SGST", "DR", gst.sgstPaise, "Duties & Taxes"));
     if (gst.igstPaise > 0) entries.push(line("Input IGST", "DR", gst.igstPaise, "Duties & Taxes"));

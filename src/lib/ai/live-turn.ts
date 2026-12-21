@@ -4,6 +4,7 @@ import { aiFetch } from "@/lib/ai-usage/record";
 import { selectModelTier } from "@/lib/ai/model-router";
 import { aiSettingsFromEnv, type FetchLike } from "@/lib/desk/nlu-ai";
 import { cleanFollowUpName } from "@/lib/ai/followup-nlu";
+import { TRANSACTION_FLOW_PROMPT } from "@/lib/accounting/transaction-flow";
 
 /**
  * Live-mode conversation understanding. In live mode every natural-language WhatsApp message
@@ -52,6 +53,8 @@ export type LiveTurn = {
   rateSkipped: boolean;
   gstRate: number | null;
   hsn: string | null;
+  /** Purchase only: resale (stock) or fixed_asset (business / office use). */
+  purchasePurpose: "resale" | "fixed_asset" | null;
   reply: string | null;
 };
 
@@ -76,6 +79,7 @@ const turnSchema = z.object({
   rate_skipped: z.boolean().nullish().transform((v) => v === true),
   gst_rate: z.coerce.number().min(0).max(40).nullish().transform((v) => (v === undefined || v === null ? null : v)),
   hsn: text(12),
+  purchase_purpose: z.enum(["resale", "fixed_asset"]).nullish().transform((v) => v ?? null),
   reply: text(700),
 });
 
@@ -102,6 +106,7 @@ const TOOL = {
       rate_skipped: { type: ["boolean", "null"], description: "true when the user says they don't know the rate, skip, or later (baad mein)." },
       gst_rate: { type: ["number", "null"], description: "GST % for the item if stated." },
       hsn: { type: ["string", "null"], description: "HSN code if stated." },
+      purchase_purpose: { type: ["string", "null"], enum: ["resale", "fixed_asset", null], description: "Purchase only: resale = goods bought to sell (stock); fixed_asset = bought for office/business use (computer, laptop, office chair, furniture, AC...). null if not stated or unclear." },
       reply: { type: ["string", "null"], description: "Warm natural Hinglish reply for chat/clarify/report-less answers, or a short lead-in." },
     },
     required: ["action"],
@@ -161,6 +166,8 @@ const SYSTEM = [
   "- When bot_is_asking is gstRate and the user replies with a bare number ('5', '18', '0', '12%'), that is gst_rate, NOT amount. Set action update_draft.",
   "- When bot_is_asking is amount and the user replies '1200 ka hai table' -> amount 1200. When it is party and the user replies 'table house se kharida hu' -> party 'Table House'.",
   "TONE: talk like a friendly, sharp Indian CA: warm and short. The app asks for missing details itself and bundles several missing details into ONE question, so do not ask many small questions.",
+  "",
+  TRANSACTION_FLOW_PROMPT,
   "REPLY: write reply in warm, simple Hinglish (or the user's language), short, WhatsApp friendly. For update_draft you may leave reply null; the app shows the draft card.",
 ].join("\n");
 
@@ -187,7 +194,7 @@ export async function understandLiveTurn(input: LiveTurnInput, options: { fetchI
   const models = [routed.model, "claude-haiku-4-5", "claude-sonnet-4-6"].filter((m, i, all) => m && all.indexOf(m) === i);
   const history = input.history.slice(-8).map((h) => (h.from === "customer" ? "User: " : "Bot: ") + clean(h.text).replace(/\n/g, " | ").slice(0, 300)).join("\n");
   const content = [
-    input.businessContext ? "Business context:\n" + input.businessContext.slice(0, 3000) : "",
+    input.businessContext ? "Business context:\n" + input.businessContext.slice(0, 4500) : "",
     "Open draft: " + (input.draft ? input.draftKind + " " + JSON.stringify(input.draft).slice(0, 1200) : "none"),
     history ? "Recent conversation:\n" + history : "",
     "<user_message>\n" + clean(input.message) + "\n</user_message>",
@@ -237,6 +244,7 @@ export async function understandLiveTurn(input: LiveTurnInput, options: { fetchI
         rateSkipped: d.rate_skipped,
         gstRate: d.gst_rate,
         hsn: d.hsn,
+        purchasePurpose: d.purchase_purpose,
         reply: d.reply,
       };
       const latencyMs = Date.now() - started;

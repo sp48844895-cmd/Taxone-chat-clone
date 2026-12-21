@@ -6,6 +6,7 @@ import { prisma } from "@/lib/db";
 import { indiaDate } from "@/lib/desk/nlu";
 import { readPeriod } from "@/lib/desk/period";
 import { allocateBillsFifo, round2 } from "@/lib/accounting/engine";
+import { isFixedAssetLedger } from "@/lib/accounting/transaction-flow";
 
 export type AccountingReportKind =
   | "daybook"
@@ -480,10 +481,12 @@ export async function generateAccountingReport(input: {
     let salesReturn = 0;
     let purchases = 0;
     let purchaseReturn = 0;
+    let fixedAssets = 0;
     for (const v of vouchers) {
       const base = Number(v.taxable || v.amount || 0);
       if (v.kind === "SALES") sales += base;
       else if (v.kind === "CREDIT_NOTE") salesReturn += base;
+      else if (v.kind === "PURCHASE" && isFixedAssetLedger(v.accountLedger)) fixedAssets += base;
       else if (v.kind === "PURCHASE") purchases += base;
       else if (v.kind === "DEBIT_NOTE") purchaseReturn += base;
     }
@@ -504,6 +507,7 @@ export async function generateAccountingReport(input: {
       "Profit & Loss Summary (" + period.label + ")",
       "Net Sales (taxable): " + inr(netSales),
       "Net Purchases (taxable): " + inr(netPurchases),
+      ...(fixedAssets > 0 ? ["Fixed Assets bought (business use, not stock, not in profit): " + inr(fixedAssets)] : []),
       "Gross Profit: " + inr(grossProfit),
       "Other Income: " + inr(otherIncome),
       "Expenses: " + inr(expenses),
@@ -545,6 +549,13 @@ export async function generateAccountingReport(input: {
       else if (net < -0.005) payables += -net;
     }
 
+    let fixedAssetValue = 0;
+    for (const v of vouchers) {
+      if (v.kind === "PURCHASE" && isFixedAssetLedger(v.accountLedger)) fixedAssetValue += Number(v.taxable || v.amount || 0);
+      if (v.kind === "DEBIT_NOTE" && isFixedAssetLedger(v.accountLedger)) fixedAssetValue -= Number(v.taxable || v.amount || 0);
+    }
+    fixedAssetValue = round2(Math.max(0, fixedAssetValue));
+
     let stockValue = 0;
     for (const item of items) {
       let qty = Number(item.openingStock);
@@ -559,7 +570,7 @@ export async function generateAccountingReport(input: {
     }
 
     const netGstPayable = Math.max(0, round2(outputGst - inputGst));
-    const totalAssets = round2(cash + bank + receivables + stockValue);
+    const totalAssets = round2(cash + bank + receivables + stockValue + fixedAssetValue);
     const totalLiabilities = round2(payables + netGstPayable);
     const capital = round2(totalAssets - totalLiabilities);
 
@@ -569,6 +580,7 @@ export async function generateAccountingReport(input: {
       "• Cash: " + inr(cash) + " | Bank: " + inr(bank),
       "• Receivables (Debtors): " + inr(receivables),
       "• Closing Stock: " + inr(stockValue),
+      ...(fixedAssetValue > 0 ? ["• Fixed Assets (business use): " + inr(fixedAssetValue)] : []),
       "Total Assets: " + inr(totalAssets),
       "",
       "Liabilities & Capital:",

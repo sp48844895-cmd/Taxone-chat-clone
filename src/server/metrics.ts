@@ -229,14 +229,30 @@ export async function runFixedBusinessMetric(input: {
         status: { not: "CANCELLED" },
         voucherDate: { gte: fromDate, lte: toDate },
       },
-      select: { kind: true, amount: true },
+      select: { kind: true, amount: true, accountLedger: true, ledgerEntries: true },
     });
     let inflowPaise = 0;
     let outflowPaise = 0;
+    // Golden rules: only money that actually came in or went out counts. A credit sale / credit purchase
+    // creates a receivable / payable, not cash; cash moves on receipts, payments and cash/bank bills.
+    const cashBank = /cash|bank|hdfc|sbi|icici|axis|kotak|upi/i;
     for (const r of rows) {
+      if (Array.isArray(r.ledgerEntries) && r.ledgerEntries.length > 0) {
+        for (const raw of r.ledgerEntries as Array<{ ledger?: string; side?: string; amount?: number }>) {
+          if (!cashBank.test(String(raw.ledger ?? ""))) continue;
+          const val = toPaise(Number(raw.amount ?? 0));
+          if (raw.side === "DR") inflowPaise += val;
+          else outflowPaise += val;
+        }
+        continue;
+      }
       const amt = toPaise(r.amount);
-      if (r.kind === "RECEIPT" || r.kind === "SALES") inflowPaise += amt;
-      else outflowPaise += amt;
+      if (r.kind === "RECEIPT") inflowPaise += amt;
+      else if (r.kind === "PAYMENT") outflowPaise += amt;
+      else if ((r.kind === "SALES" || r.kind === "PURCHASE") && /^(cash|bank)$/i.test((r.accountLedger || "").trim())) {
+        if (r.kind === "SALES") inflowPaise += amt;
+        else outflowPaise += amt;
+      }
     }
     const dailyNetPaise = Math.round((inflowPaise - outflowPaise) / days);
     const forecast15Paise = dailyNetPaise * 15;

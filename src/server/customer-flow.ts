@@ -10,8 +10,9 @@ import { allocateBillsFifo, buildDoubleEntry, explainVoucherInPlainHindi, format
 import { isCasualConversationMessage, matchExactControlCommand, routeMessageWithTools } from "@/lib/ai/router";
 import { exactControl, liveAiConfigured, understandLiveTurn } from "@/lib/ai/live-turn";
 import { openingStockValue, stockDraftStep } from "@/lib/stock/intake-step";
-import { priceItemBill, hasMoneyWord } from "@/lib/desk/item-bill";
+import { priceItemBill, hasMoneyWord, findStockRow } from "@/lib/desk/item-bill";
 import { readModeAnswer } from "@/lib/desk/voucher-merge";
+import { resolvePurchasePurpose, readPurposeAnswer, purposeFromWords, flowImpactLines, fixedAssetLedger } from "@/lib/accounting/transaction-flow";
 import { mergeVoucherTurn } from "@/lib/desk/voucher-merge";
 import type { ItemSpec } from "@/lib/stock/parse";
 import { unitOf } from "@/lib/stock/match";
@@ -243,30 +244,7 @@ export async function handleCustomerText(
     return;
   }
   if (intake && draft && controlCmd?.kind === "kyun") {
-    const t = totals(draft);
-    const modeLower: "cash" | "bank" | "credit" =
-      draft.mode === "Bank" ? "bank" : draft.mode === "Cash" ? "cash" : "credit";
-    try {
-      const kindMap: Record<string, "RECEIPT" | "PAYMENT" | "CONTRA" | "SALES" | "PURCHASE" | "CREDIT_NOTE" | "DEBIT_NOTE"> = {
-        receipt: "RECEIPT", payment: "PAYMENT", contra: "CONTRA", sale: "SALES", purchase: "PURCHASE", credit_note: "CREDIT_NOTE", debit_note: "DEBIT_NOTE",
-      };
-      const mapped = kindMap[draft.kind];
-      if (mapped && t.total > 0) {
-        const de = mapped === "CONTRA"
-          ? buildDoubleEntry({ kind: "CONTRA", fromAccount: draft.fromAccount || "Cash", toAccount: draft.toAccount || "Bank Account", amount: t.total })
-          : mapped === "RECEIPT"
-            ? buildDoubleEntry({ kind: "RECEIPT", party: draft.party || "Party", amount: t.total, mode: modeLower === "bank" ? "bank" : "cash", bankName: draft.bankName || undefined })
-            : mapped === "PAYMENT"
-              ? buildDoubleEntry({ kind: "PAYMENT", partyOrExpense: draft.party || "Party", isExpense: false, amount: t.total, mode: modeLower === "bank" ? "bank" : "cash", bankName: draft.bankName || undefined })
-              : mapped === "CREDIT_NOTE" || mapped === "DEBIT_NOTE"
-                ? buildDoubleEntry({ kind: mapped, party: draft.party || "Party", amount: t.taxable || t.total, gstRate: draft.gstRate ?? 0, inclusive: false, businessState: client.gstin || client.businessState || "", partyState: draft.gstin || draft.partyState || "" })
-                : buildDoubleEntry({ kind: mapped, party: draft.party || "Party", amount: t.taxable || t.total, gstRate: draft.gstRate ?? 0, inclusive: false, mode: modeLower, bankName: draft.bankName || undefined, businessState: client.gstin || client.businessState || "", partyState: draft.gstin || draft.partyState || "" });
-        const why = explainVoucherInPlainHindi({ result: de, party: draft.party, mode: modeLower, bankName: draft.bankName || undefined });
-        await botReply(client, "💡 Kyun (Simple hisaab):\n" + why + "\n\nSave karne ke liye 'haan' likhein, ya 'nahi'.", false);
-        return;
-      }
-    } catch {}
-    await botReply(client, "Ye entry save hone par party ka ledger aur Cash/Bank balance update hoga. Save karne ke liye 'haan' likhein, ya 'nahi'.", false);
+    await explainDraft(client, draft);
     return;
   }
   if (intake && draft && isSkipCommand(body)) {
@@ -604,6 +582,11 @@ function hasEntryFields(extraction: Extraction): boolean {
 
 /** Asks the next missing thing, finds the customer's existing party, or shows the summary and waits for haan. */
 async function ask(client: CustomerClient, intakeId: string, draft: EntryDraft, preface = "") {
+  if (draft.kind === "purchase" && draft.purchasePurpose === undefined) {
+    // Drafts started outside the live turn (photo / PDF bills, clarify) still follow the resale vs fixed asset rule.
+    const rows = await prisma.stockItem.findMany({ where: { clientId: client.id }, select: { name: true, aliases: true }, take: 200 });
+    draft = { ...draft, purchasePurpose: resolvePurchasePurpose({ kind: "purchase", itemName: draft.items?.[0]?.name ?? null, text: draft.raw || "", knownItems: rows.flatMap((i) => [i.name, ...i.aliases]) }) ?? "resale" };
+  }
   let enrichedDraft = draft;
   if (draft.party && draft.mode === "Bank" && !draft.bankName) {
     const learned = await loadPartyDefault(client.id, draft.party);
@@ -964,6 +947,7 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
     waMessageId,
     reference: draft.reference,
     settle: paidNow > 0 ? { amount: paidNow, mode: draft.mode === "Bank" ? "Bank" : "Cash" } : undefined,
+    fixedAssetLedger: draft.kind === "purchase" && draft.purchasePurpose === "fixed_asset" ? fixedAssetLedger(draft.items?.[0]?.name, draft.raw) : undefined,
   });
   const savedAfter = await prisma.intake.findUnique({ where: { id: intakeId }, select: { status: true } });
   if (savedAfter?.status === "POSTED") {
@@ -1160,6 +1144,7 @@ async function saveLedger(
       (fifo ? "\nAdjust: " + fifo.summaryText : "") +
       (netBalance > 0 ? "\nBaaki bacha: Rs " + remaining.toLocaleString("en-IN") : "") +
       (known ? "" : "\nNayi party list me jod di: " + party) +
+      (entry.kind === "RECEIPT" ? "\n💰 " + mode + " +₹" + numAmount.toLocaleString("en-IN") + " — " + party + " se lena kam hua." : "\n💰 " + mode + " −₹" + numAmount.toLocaleString("en-IN") + " — " + party + " ko dena kam hua.") +
       cashWarn,
   );
 }
@@ -1255,6 +1240,35 @@ async function showStockDraft(client: CustomerClient, spec: ItemSpec, lead: stri
  * (haan / cancel / buttons) are handled without AI, and nothing is saved without an explicit haan.
  * Returns false only for a pending reversal confirmation answered with yes, which the existing flow handles.
  */
+/** "Kyun?" on a pending confirmation card: plain-language Dr/Cr plus the Goods vs Money impact. */
+async function explainDraft(client: CustomerClient, draft: EntryDraft) {
+  const t = totals(draft);
+  const modeLower: "cash" | "bank" | "credit" = draft.mode === "Bank" ? "bank" : draft.mode === "Cash" ? "cash" : "credit";
+  try {
+    const kindMap: Record<string, "RECEIPT" | "PAYMENT" | "CONTRA" | "SALES" | "PURCHASE" | "CREDIT_NOTE" | "DEBIT_NOTE"> = {
+      receipt: "RECEIPT", payment: "PAYMENT", contra: "CONTRA", sale: "SALES", purchase: "PURCHASE", credit_note: "CREDIT_NOTE", debit_note: "DEBIT_NOTE",
+    };
+    const mapped = kindMap[draft.kind];
+    if (mapped && t.total > 0) {
+      const own = client.gstin || client.businessState || "";
+      const de = mapped === "CONTRA"
+        ? buildDoubleEntry({ kind: "CONTRA", fromAccount: draft.fromAccount || "Cash", toAccount: draft.toAccount || "Bank Account", amount: t.total })
+        : mapped === "RECEIPT"
+          ? buildDoubleEntry({ kind: "RECEIPT", party: draft.party || "Party", amount: t.total, mode: modeLower === "bank" ? "bank" : "cash", bankName: draft.bankName || undefined })
+          : mapped === "PAYMENT"
+            ? buildDoubleEntry({ kind: "PAYMENT", partyOrExpense: draft.party || "Party", isExpense: false, amount: t.total, mode: modeLower === "bank" ? "bank" : "cash", bankName: draft.bankName || undefined })
+            : mapped === "CREDIT_NOTE" || mapped === "DEBIT_NOTE"
+              ? buildDoubleEntry({ kind: mapped, party: draft.party || "Party", amount: t.taxable || t.total, gstRate: draft.gstRate ?? 0, inclusive: false, businessState: own, partyState: draft.gstin || draft.partyState || "" })
+              : buildDoubleEntry({ kind: mapped, party: draft.party || "Party", amount: t.taxable || t.total, gstRate: draft.gstRate ?? 0, inclusive: false, mode: modeLower, bankName: draft.bankName || undefined, businessState: own, partyState: draft.gstin || draft.partyState || "", ...(draft.kind === "purchase" && draft.purchasePurpose === "fixed_asset" ? { assetLedger: fixedAssetLedger(draft.items?.[0]?.name, draft.raw) } : {}) });
+      const why = explainVoucherInPlainHindi({ result: de, party: draft.party, mode: modeLower, bankName: draft.bankName || undefined });
+      const flow = flowImpactLines(draft, t.total);
+      await botReply(client, "💡 Kyun (Simple hisaab):\n" + why + (flow.length ? "\n" + flow.join("\n") : "") + "\n\nSave karne ke liye 'haan' likhein, ya 'nahi'.", false);
+      return;
+    }
+  } catch {}
+  await botReply(client, "Ye entry save hone par party ka ledger aur Cash/Bank balance update hoga. Save karne ke liye 'haan' likhein, ya 'nahi'.", false);
+}
+
 async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageId: string | undefined, role: WhatsAppRoleValue, isVoice: boolean): Promise<boolean> {
   const intake = await openIntake(client.id);
   const cancelConfirm = intake ? readCancelConfirm(intake.parsed) : null;
@@ -1299,13 +1313,18 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
     return true;
   }
 
+  if (voucher && intake && /^(kyun|kyu|why|kaise|explain|samjhao|btn_kyun|btn_why)\s*[?!.]*$/i.test(body.trim())) {
+    await explainDraft(client, voucher);
+    return true;
+  }
+
   const draftKind: "stock" | "voucher" | "money" | "other" | null = stock ? "stock" : voucher ? "voucher" : money ? "money" : intake ? "other" : null;
   const draftJson: Record<string, unknown> | null = stock
     ? stock.action.op === "add_item" && stock.action.spec
       ? { type: "new_stock_item", name: stock.action.spec.name || null, unit: stock.action.spec.unit, rate: stockRateOf(stock.action.spec), opening_stock: stock.action.spec.opening, rate_skipped: Boolean(stock.rateSkipped), bot_is_asking: ({ name: "item_name", opening: "opening stock quantity + unit and rate", rate: "per unit rate", confirm: "save confirmation (haan/cancel)" } as Record<string, string>)[stockDraftStep(stock.action.spec, Boolean(stock.rateSkipped))] }
       : { type: "stock_" + stock.action.op, item: stock.action.name ?? null, bot_is_asking: "save confirmation (haan/cancel)" }
     : voucher
-      ? { type: "voucher", kind: voucher.kind, party: voucher.party, amount: voucher.amount, mode: voucher.mode, date: voucher.date, gst_rate: voucher.gstRate, bot_is_asking: voucher.asking || "save confirmation (haan/cancel)" }
+      ? { type: "voucher", kind: voucher.kind, party: voucher.party, amount: voucher.amount, mode: voucher.mode, date: voucher.date, gst_rate: voucher.gstRate, item: voucher.items?.[0] ? { name: voucher.items[0].name, qty: voucher.items[0].qty, unit: voucher.items[0].unit } : null, purchase_purpose: voucher.purchasePurpose || null, bot_is_asking: voucher.asking || "save confirmation (haan/cancel)" }
       : intake
         ? { type: draftKind }
         : null;
@@ -1359,14 +1378,18 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
     if (turn.party) fresh.party = turn.party;
     if (turn.amount !== null && turn.amount > 0) fresh.amount = turn.amount;
     if (turn.mode) fresh.mode = turn.mode === "cash" ? "Cash" : turn.mode === "bank" ? "Bank" : "Credit";
+    if (turn.gstRate !== null) fresh.gstRate = turn.gstRate;
+    if ((startKind === "purchase" || startKind === "sale") && turn.itemName) {
+      fresh.items = [{ name: turn.itemName, qty: turn.qty, unit: turn.unit ?? "", rate: turn.unitRate, gstRate: null, amount: null }];
+    }
+    if (startKind === "purchase") {
+      const rows = await prisma.stockItem.findMany({ where: { clientId: client.id }, select: { name: true, aliases: true }, take: 200 });
+      fresh.purchasePurpose = resolvePurchasePurpose({ kind: "purchase", itemName: turn.itemName, fromModel: turn.purchasePurpose, text: body, knownItems: rows.flatMap((i) => [i.name, ...i.aliases]) }) ?? "resale";
+    }
     fresh.date = new Date().toISOString().slice(0, 10);
     await prisma.intake.updateMany({ where: { clientId: client.id, status: { in: ["CONFIRM", "ASKING"] } }, data: { status: "CANCELLED" } });
     const created = await prisma.intake.create({ data: { workspaceId: client.workspaceId, clientId: client.id, raw: body.slice(0, 500), parsed: JSON.parse(JSON.stringify(fresh)), status: "ASKING", expiresAt: new Date(Date.now() + INTAKE_MS) } });
-    if (reply) {
-      const q = nextQuestion(fresh);
-      await prisma.intake.update({ where: { id: created.id }, data: { parsed: JSON.parse(JSON.stringify({ ...fresh, asking: q?.field ?? "" })), missingField: q?.field ?? "" } });
-      await botReply(client, reply, false);
-    } else await ask(client, created.id, fresh);
+    await ask(client, created.id, fresh);
     return true;
   }
 
@@ -1404,6 +1427,25 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
   }
 
   const switching = turn.action === "switch_intent";
+
+  if (voucher && voucher.kind === "purchase" && voucher.asking === "purchasePurpose" && !switching) {
+    const answered = readPurposeAnswer(body) ?? purposeFromWords(body, voucher.items?.[0]?.name) ?? turn.purchasePurpose;
+    if (answered) {
+      const updated: EntryDraft = { ...voucher, purchasePurpose: answered };
+      if (!turn.mode && !updated.mode) {
+        const said = readModeAnswer(body);
+        if (said.mode) updated.mode = said.mode === "cash" ? "Cash" : said.mode === "bank" ? "Bank" : "Credit";
+        if (said.gstRate !== null && updated.gstRate === null) updated.gstRate = said.gstRate;
+      }
+      if (turn.mode && !updated.mode) updated.mode = turn.mode === "cash" ? "Cash" : turn.mode === "bank" ? "Bank" : "Credit";
+      if (turn.gstRate !== null && updated.gstRate === null) updated.gstRate = turn.gstRate;
+      if (turn.amount !== null && turn.amount > 0 && !updated.amount) updated.amount = turn.amount;
+      if (turn.party && !updated.party) updated.party = turn.party;
+      await ask(client, intake!.id, updated);
+      return true;
+    }
+  }
+
   const stockDraftOpen = Boolean(stock && stock.action.op === "add_item" && stock.action.spec);
   const wantsStock = turn.intent === "stock_add" || (stockDraftOpen && !switching && !turn.voucherKind && !turn.party);
   if (wantsStock) {
@@ -1439,7 +1481,7 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
     return true;
   }
 
-  if (voucher && !switching && !turn.mode && (voucher.asking === "mode" || voucher.asking === "gstRate" || voucher.asking === "partyMode")) {
+  if (voucher && !switching && !turn.mode && (voucher.asking === "mode" || voucher.asking === "gstRate" || voucher.asking === "partyMode" || voucher.asking === "purchasePurpose")) {
     const said = readModeAnswer(body);
     if (said.mode) turn.mode = said.mode;
     if (said.gstRate !== null && turn.gstRate === null && voucher.gstRate === null && voucher.asking === "gstRate") turn.gstRate = said.gstRate;
@@ -1448,6 +1490,7 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
   const voucherKind = merged.kind;
   if (voucherKind || (voucher && !switching)) {
     if (turn.qty !== null || turn.unitRate !== null || (turn.itemName && voucher)) merged.changed = true;
+    if (turn.purchasePurpose || (voucher && !switching && voucher.asking === "purchasePurpose" && (readPurposeAnswer(body) || purposeFromWords(body, voucher.items?.[0]?.name)))) merged.changed = true;
     if (voucher && !switching && intake && !merged.changed) {
       // Nothing new understood: keep the draft exactly as it is and repeat the pending question.
       const pending = nextQuestion(voucher);
@@ -1490,6 +1533,26 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
     } else {
       if (existingLine && !next.items?.length) next.items = base.items;
       if (!next.amount && base.amount) next.amount = base.amount;
+      // A stated rupee total ("1 computer 45000 ka") still names an item: keep it on the bill so the purpose and stock can be decided.
+      if ((next.kind === "purchase" || next.kind === "sale") && turn.itemName && !next.items?.length) {
+        const row = findStockRow(turn.itemName, items.map((i) => ({ name: i.name, aliases: i.aliases, unit: i.unit, salePrice: Number(i.salePrice), purchasePrice: Number(i.purchasePrice) })));
+        next.items = [{ name: row?.name ?? turn.itemName, qty: turn.qty, unit: turn.unit || row?.unit || "", rate: turn.unitRate, gstRate: null, amount: next.amount }];
+      }
+    }
+    if (next.kind === "purchase") {
+      const purpose = resolvePurchasePurpose({
+        kind: "purchase",
+        itemName: next.items?.[0]?.name ?? turn.itemName ?? null,
+        current: voucher && !switching ? base.purchasePurpose ?? null : null,
+        fromModel: turn.purchasePurpose,
+        text: body,
+        knownItems: items.flatMap((i) => [i.name, ...i.aliases]),
+        answering: Boolean(voucher && !switching && voucher.asking === "purchasePurpose"),
+      });
+      next.purchasePurpose = purpose ?? "resale";
+      if (voucher && !switching && base.purchasePurpose === "" && next.purchasePurpose) merged.changed = true;
+    } else {
+      delete next.purchasePurpose;
     }
     if (next.gstRate === null && base.gstRate !== null) next.gstRate = base.gstRate;
     if (!next.date) next.date = base.date || new Date().toISOString().slice(0, 10);

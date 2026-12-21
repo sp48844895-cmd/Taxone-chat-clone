@@ -234,7 +234,7 @@ export async function postIntake(
   intakeId: string,
   draft: IntakeDraft,
   exact?: { taxable: string; tax: string },
-  options: { quiet?: boolean; items?: DocItem[]; raw?: string; stockNotes?: string[]; settle?: { amount: number; mode: string }; partyState?: string; waMessageId?: string; reference?: string } = {},
+  options: { quiet?: boolean; items?: DocItem[]; raw?: string; stockNotes?: string[]; settle?: { amount: number; mode: string }; partyState?: string; waMessageId?: string; reference?: string; fixedAssetLedger?: string } = {},
 ): Promise<"saved" | "duplicate"> {
   const kind = draft.kind || "SALES";
   const rate = Number(draft.gstRate || "0");
@@ -258,8 +258,10 @@ export async function postIntake(
     return "duplicate";
   }
   const modeKey = /cash/i.test(draft.payment || "") ? "cash" : /bank|upi/i.test(draft.payment || "") ? "bank" : "credit";
+  const assetLedger = kind === "PURCHASE" ? options.fixedAssetLedger || "" : "";
   const doubleEntry = buildDoubleEntry({
     kind: kind === "PURCHASE" ? "PURCHASE" : "SALES",
+    ...(assetLedger ? { assetLedger } : {}),
     party: draft.party || "Cash",
     amount: Number(taxable || total || 0),
     gstRate: rate,
@@ -269,7 +271,7 @@ export async function postIntake(
     partyState,
   });
   const voucher = existing
-    ? await prisma.voucherDraft.update({ where: { id: existing.id }, data: { status: "PUSHED", error: null, source: "PASTE", ledgerEntries: doubleEntry.entries } })
+    ? await prisma.voucherDraft.update({ where: { id: existing.id }, data: { status: "PUSHED", error: null, source: "PASTE", ledgerEntries: doubleEntry.entries, ...(assetLedger ? { accountLedger: assetLedger } : {}) } })
     : await prisma.voucherDraft.create({
         data: {
           workspaceId: client.workspaceId,
@@ -278,7 +280,7 @@ export async function postIntake(
           voucherDate: draft.date,
           voucherNumber: draft.invoiceNo,
           partyLedger: draft.party,
-          accountLedger: kind === "PURCHASE" ? "Purchase Accounts" : "Sales Accounts",
+          accountLedger: kind === "PURCHASE" ? assetLedger || "Purchase Accounts" : "Sales Accounts",
           amount: draft.amount,
           taxable,
           cgst,
@@ -323,7 +325,8 @@ export async function postIntake(
   await prisma.syncLog.create({
     data: { workspaceId: client.workspaceId, clientId: client.id, voucherId: voucher.id, status: "SAVED", message: "Voucher saved." },
   });
-  const stock = existing ? { note: "", unmatched: [] } : await applyVoucherStock(client, voucher, { items: options.items, raw: options.raw });
+  // Fixed asset (business use) purchases never touch Stock / Inventory and never offer to add items to stock.
+  const stock = existing || assetLedger ? { note: "", unmatched: [] } : await applyVoucherStock(client, voucher, { items: options.items, raw: options.raw });
   const settled = options.settle && options.settle.amount > 0 ? await settleBill(client, voucher, options.settle, options.raw ?? "") : null;
   if (options.quiet) {
     if (stock.note) options.stockNotes?.push(stock.note.trim());
@@ -338,7 +341,14 @@ export async function postIntake(
     : "";
   const lowAlerts = kind === "SALES" && stock.note ? await checkLowStockAlerts(client.id) : [];
   const alertNote = lowAlerts.length ? "\n" + lowAlerts.join("\n") : "";
-  await reply(client, "✅ " + label + " save ho gaya: " + draft.party + ", ₹" + Number(draft.amount || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 }) + ", " + voucher.voucherNumber + "." + settledNote + " PDF chahiye to 'pdf bhejo' likhiye." + stock.note + alertNote + ask);
+  const flowNote = assetLedger
+    ? "\n🏢 Fixed Asset (Business Use, not resale stock) — " + assetLedger + " mein darj, stock mein nahi." + (/credit/i.test(draft.payment || "") ? " Udhaar: supplier ko dena badha, cash abhi nahi gaya." : "")
+    : kind === "SALES" && /credit/i.test(draft.payment || "")
+      ? "\n💰 Udhaar sale: customer se lena badha, cash tab aayega jab receipt likhi jayegi."
+      : kind === "PURCHASE" && /credit/i.test(draft.payment || "")
+        ? "\n💰 Udhaar purchase: supplier ko dena badha, cash tab jayega jab payment likha jayega."
+        : "";
+  await reply(client, "✅ " + label + " save ho gaya: " + draft.party + ", ₹" + Number(draft.amount || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 }) + ", " + voucher.voucherNumber + "." + settledNote + " PDF chahiye to 'pdf bhejo' likhiye." + flowNote + stock.note + alertNote + ask);
   return "saved";
 }
 

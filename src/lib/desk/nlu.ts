@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { flowImpactLines, PURPOSE_QUESTION } from "@/lib/accounting/transaction-flow";
+
 import { parseIndianDate } from "@/lib/excel/extract";
 import { normalizePhone } from "@/lib/phone";
 
@@ -78,7 +80,7 @@ export type Extraction = z.infer<typeof extractionSchema>;
 
 /** "in" = money came from the party (sale or receipt), "out" = money went to the party (purchase or payment). */
 export type EntryKind = "sale" | "purchase" | "payment" | "receipt" | "contra" | "credit_note" | "debit_note" | "journal" | "in" | "out" | "";
-export type AskField = "kind" | "party" | "amount" | "gstRate" | "gstIncluded" | "partyChoice" | "received" | "partyMode" | "mode" | "";
+export type AskField = "kind" | "party" | "amount" | "gstRate" | "gstIncluded" | "partyChoice" | "received" | "partyMode" | "mode" | "purchasePurpose" | "";
 
 export type EntryDraft = {
   v: 2;
@@ -117,6 +119,8 @@ export type EntryDraft = {
   narration?: string;
   partyState?: string;
   journalLines?: { ledger: string; side: "DR" | "CR"; amount: number }[];
+  /** Purchase only: goods bought to resell (stock) or for business use (fixed asset). "" = not decided yet, the bot asks. */
+  purchasePurpose?: "resale" | "fixed_asset" | "";
 };
 
 export type NluContext = {
@@ -734,7 +738,16 @@ export function nextQuestion(draft: EntryDraft): { field: AskField; text: string
   }
   const needsGst = (draft.kind === "sale" || draft.kind === "purchase" || draft.kind === "credit_note" || draft.kind === "debit_note") && draft.gstRate === null;
   const needsMode = (billEntry || draft.kind === "receipt" || draft.kind === "payment") && !draft.mode;
+  const needsPurpose = draft.kind === "purchase" && draft.purchasePurpose === "";
   const modeAsk = billEntry ? "payment Cash, Bank (UPI) ya Credit (udhaar) par hua?" : "paisa Cash mein " + (draft.kind === "receipt" ? "aaya" : "diya") + " ya Bank / UPI mein?";
+  if (needsPurpose && (needsGst || needsMode)) {
+    const parts = [needsGst ? "GST kitna % hai (0, 5, 12, 18 ya 28)" : "", needsMode ? modeAsk.replace(/\?$/, "") : "", PURPOSE_QUESTION.replace(/\?$/, "").replace(/^Ye/, "ye")].filter(Boolean);
+    const example = [needsGst ? "12" : "", needsMode ? "credit" : "", "bechne ke liye"].filter(Boolean).join(" ");
+    return { field: "purchasePurpose", text: parts.join(", aur ") + "?\nSab ek saath likh sakte ho, jaise: _" + example + "_" };
+  }
+  if (needsPurpose) {
+    return { field: "purchasePurpose", text: PURPOSE_QUESTION + "\n(jaise: _bechne ke liye_ ya _office ke liye_)" };
+  }
   if (needsGst && needsMode) {
     const what = item?.qty ? draft.party + (draft.kind === "purchase" ? " se " : " ko ") + item.qty + " " + (item.unit ? item.unit + " " : "") + item.name + " (" + inr(draft.amount) + ")" : (draft.party ? draft.party + " — " : "") + inr(draft.amount);
     return { field: "gstRate", text: what + "\nGST kitna % hai (0, 5, 12, 18 ya 28) aur " + modeAsk + "\nDono ek saath likh sakte ho, jaise: _12 credit_" };
@@ -869,6 +882,7 @@ export function confirmationText(
     lines.push("Amount: " + inr(t.total) + (bill ? " (GST 0%)" : ""));
   }
   lines.push("Mode: " + (draft.mode || defaultMode(draft.kind)));
+  lines.push(...flowImpactLines(draft, t.total));
   const paidNow = receivedNow(draft);
   if (bill && paidNow > 0) {
     const sale = draft.kind === "sale";
