@@ -8,9 +8,10 @@ import "@/server/ai-usage-store";
 import { prisma } from "@/lib/db";
 import { allocateBillsFifo, buildDoubleEntry, explainVoucherInPlainHindi, formatDoubleEntryLines, validateVoucherInvariants } from "@/lib/accounting/engine";
 import { isCasualConversationMessage, matchExactControlCommand, routeMessageWithTools } from "@/lib/ai/router";
-import { exactControl, liveAiConfigured, understandLiveTurn } from "@/lib/ai/live-turn";
+import { exactControl, liveAiConfigured, parseButtonAction, understandLiveTurn } from "@/lib/ai/live-turn";
+import { resolveItemHsnAndGst } from "@/lib/accounting/hsn";
 import { openingStockValue, stockDraftStep } from "@/lib/stock/intake-step";
-import { priceItemBill, hasMoneyWord, findStockRow } from "@/lib/desk/item-bill";
+import { extractExplicitPrice, priceItemBill, hasMoneyWord, findStockRow } from "@/lib/desk/item-bill";
 import { readModeAnswer } from "@/lib/desk/voucher-merge";
 import { resolvePurchasePurpose, readPurposeAnswer, purposeFromWords, flowImpactLines, fixedAssetLedger } from "@/lib/accounting/transaction-flow";
 import { mergeVoucherTurn } from "@/lib/desk/voucher-merge";
@@ -53,7 +54,7 @@ import { formatPhone, normalizePhone } from "@/lib/phone";
 import { isAffirmativeConfirm, isNegativeCancel } from "@/lib/desk/confirm";
 import { botReply, botReplyWithButtons } from "@/server/bot-reply";
 import { cancelOpenIntake, continueOpenIntake, postIntake, sendSelfServiceReport } from "@/server/desk-flow";
-import { answerBooksQuestion, handlePdfRequest, isPdfRequest } from "@/server/books-question";
+import { answerBooksQuestion, handlePdfRequest, isPdfRequest, sendVoucherInvoice } from "@/server/books-question";
 import { handleBatchText, isBatchIntake } from "@/server/media-flow";
 import { MONEY_HELP, rupees } from "@/lib/money/report";
 import { qtyText } from "@/lib/stock/report";
@@ -642,7 +643,26 @@ async function ask(client: CustomerClient, intakeId: string, draft: EntryDraft, 
     if ((next.kind === "receipt" || next.kind === "payment") && next.party && t.total > 0) {
       const { pendingBills } = await getPartyPendingBills(client.id, next.party, next.kind === "receipt" ? "SALES" : "PURCHASE");
       if (pendingBills.length) {
-        billAdjustment = allocateBillsFifo(t.total, pendingBills, next.reference).summaryText;
+        const alloc = allocateBillsFifo(t.total, pendingBills, next.reference);
+        billAdjustment = alloc.summaryText;
+        if (!next.items?.length && alloc.allocations[0]?.voucherNumber) {
+          const matchedBill = await prisma.voucherDraft.findFirst({
+            where: { clientId: client.id, voucherNumber: alloc.allocations[0].voucherNumber },
+            include: { lines: true },
+          });
+          if (matchedBill?.lines?.length) {
+            next.items = matchedBill.lines.map((l) => ({
+              name: l.description,
+              modelName: l.modelName || undefined,
+              hsn: l.hsn || undefined,
+              qty: l.quantity ? Number(l.quantity) : null,
+              unit: "",
+              rate: l.rate ? Number(l.rate) : null,
+              gstRate: l.gstRate ? Number(l.gstRate) : null,
+              amount: l.amount ? Number(l.amount) : null,
+            }));
+          }
+        }
       }
     }
     if (next.kind === "contra" && t.total > 0) {
@@ -695,7 +715,7 @@ async function ask(client: CustomerClient, intakeId: string, draft: EntryDraft, 
     await botReplyWithButtons(
       client,
       fullText,
-      [{ id: "btn_confirm", title: "Haan, Save karein" }, { id: "btn_kyun", title: "Kyun?" }, { id: "btn_cancel", title: "Cancel" }],
+      [{ id: "confirm_draft:" + intakeId, title: "Haan, Save karein" }, { id: "why_draft:" + intakeId, title: "Kyun?" }, { id: "cancel_draft:" + intakeId, title: "Cancel" }],
       { important: false, footer: "Button dabayein ya haan / kyun / cancel likhein" },
     );
     return;
@@ -709,7 +729,7 @@ export async function startDraftEntry(workspaceId: string, clientId: string, dra
   if (!client) {
     return;
   }
-  await prisma.intake.updateMany({ where: { clientId: client.id, status: { in: ["CONFIRM", "ASKING"] } }, data: { status: "CANCELLED" } });
+  await prisma.intake.updateMany({ where: { clientId: client.id, status: "ASKING" }, data: { status: "CANCELLED" } });
   const created = await prisma.intake.create({
     data: { workspaceId: client.workspaceId, clientId: client.id, raw: draft.raw.slice(0, 500), parsed: draft, status: "ASKING", expiresAt: new Date(Date.now() + INTAKE_MS) },
   });
@@ -921,7 +941,7 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
       client,
       { kind: draft.kind === "payment" ? "PAYMENT" : "RECEIPT", party, amount: t.total.toFixed(2), mode: mode === "Credit" ? "" : mode, date: draft.date },
       draft.raw || "WhatsApp entry",
-      { bankName: draft.bankName, reference: draft.reference, waMessageId },
+      { bankName: draft.bankName, reference: draft.reference, waMessageId, items: draft.items },
     );
     return;
   }
@@ -1062,7 +1082,7 @@ async function saveLedger(
   client: CustomerClient,
   entry: LedgerEntry,
   raw: string,
-  extra: { bankName?: string; reference?: string; waMessageId?: string } = {},
+  extra: { bankName?: string; reference?: string; waMessageId?: string; items?: EntryDraft["items"] } = {},
 ) {
   const label = entry.kind === "PAYMENT" ? "Payment" : "Receipt";
   if (!entry.amount) {
@@ -1092,6 +1112,36 @@ async function saveLedger(
   const fifo = pendingBills.length ? allocateBillsFifo(numAmount, pendingBills, extra.reference) : null;
   const count = await prisma.voucherDraft.count({ where: { clientId: client.id, kind: entry.kind } });
   const number = (entry.kind === "PAYMENT" ? "PMT-" : "RCT-") + String(count + 1).padStart(4, "0");
+  let resolvedItems = extra.items?.length ? extra.items : undefined;
+  if (!resolvedItems && fifo?.allocations[0]?.voucherNumber) {
+    const linkedBill = await prisma.voucherDraft.findFirst({
+      where: { clientId: client.id, voucherNumber: fifo.allocations[0].voucherNumber },
+      include: { lines: true },
+    });
+    if (linkedBill?.lines?.length) {
+      resolvedItems = linkedBill.lines.map((l) => ({
+        name: l.description,
+        modelName: l.modelName || undefined,
+        hsn: l.hsn || undefined,
+        qty: l.quantity ? Number(l.quantity) : null,
+        unit: "",
+        rate: l.rate ? Number(l.rate) : null,
+        gstRate: l.gstRate ? Number(l.gstRate) : null,
+        amount: l.amount ? Number(l.amount) : null,
+      }));
+    }
+  }
+  const ledgerLines = resolvedItems?.length
+    ? resolvedItems.map((it) => ({
+        description: it.name.slice(0, 120),
+        modelName: (it.modelName || "").slice(0, 120),
+        hsn: (it.hsn || "").slice(0, 16),
+        quantity: it.qty ? String(it.qty) : "",
+        rate: it.rate ? String(it.rate) : "",
+        amount: String(it.amount ?? entry.amount),
+        gstRate: it.gstRate !== null && it.gstRate !== undefined ? String(it.gstRate) : "",
+      }))
+    : [{ description: label + " " + (entry.kind === "PAYMENT" ? "to " : "from ") + party, amount: entry.amount }];
   const voucher = await prisma.voucherDraft.create({
     data: {
       workspaceId: client.workspaceId,
@@ -1109,7 +1159,7 @@ async function saveLedger(
       source: "WHATSAPP",
       status: "PUSHED",
       narration: raw.slice(0, 240),
-      lines: { create: [{ description: label + " " + (entry.kind === "PAYMENT" ? "to " : "from ") + party, amount: entry.amount }] },
+      lines: { create: ledgerLines },
     },
   });
   await recordAuditLog({
@@ -1138,14 +1188,20 @@ async function saveLedger(
     verifiedOutput: { intent: entry.kind.toLowerCase(), party, amount: entry.amount, payment_mode: extra.bankName || mode, date: entry.date },
   });
   const direction = entry.kind === "PAYMENT" ? party + " ko" : party + " se";
-  await botReply(
+  const itemNote = resolvedItems?.length
+    ? "\nItems: " + resolvedItems.slice(0, 5).map((it) => it.name + (it.modelName ? " (" + it.modelName + ")" : "") + (it.qty ? " " + it.qty + (it.unit ? " " + it.unit : "") : "")).join(", ")
+    : "";
+  await botReplyWithButtons(
     client,
     "✅ " + label + " save ho gaya: ₹" + entry.amount + " " + direction + " (" + (extra.bankName || mode) + "), " + entry.date + ". No. " + number +
+      itemNote +
       (fifo ? "\nAdjust: " + fifo.summaryText : "") +
       (netBalance > 0 ? "\nBaaki bacha: Rs " + remaining.toLocaleString("en-IN") : "") +
       (known ? "" : "\nNayi party list me jod di: " + party) +
       (entry.kind === "RECEIPT" ? "\n💰 " + mode + " +₹" + numAmount.toLocaleString("en-IN") + " — " + party + " se lena kam hua." : "\n💰 " + mode + " −₹" + numAmount.toLocaleString("en-IN") + " — " + party + " ko dena kam hua.") +
       cashWarn,
+    [{ id: "send_pdf:" + voucher.id, title: "📄 PDF Bhejo" }],
+    { important: true },
   );
 }
 function example(kind: LedgerEntry["kind"]): string {
@@ -1179,19 +1235,20 @@ function stockRateOf(spec: ItemSpec): number | null {
   return spec.purchasePrice ?? spec.salePrice ?? null;
 }
 
-async function writeStockDraft(client: CustomerClient, intakeId: string | null, spec: ItemSpec, raw: string, status: "ASKING" | "CONFIRM", rateSkipped = false) {
+async function writeStockDraft(client: CustomerClient, intakeId: string | null, spec: ItemSpec, raw: string, status: "ASKING" | "CONFIRM", rateSkipped = false): Promise<string> {
   const parsed = JSON.parse(JSON.stringify({ v: "stock", stock: true, action: { op: "add_item", spec }, rateSkipped }));
   const step = stockDraftStep(spec, rateSkipped);
   const missingField = step === "confirm" ? "" : step === "name" ? "item_name" : step === "opening" ? "opening_stock" : step === "unit" ? "unit" : "rate";
   if (intakeId) {
     await prisma.intake.update({ where: { id: intakeId }, data: { parsed, status, missingField, expiresAt: new Date(Date.now() + INTAKE_MS) } });
-    return;
+    return intakeId;
   }
-  await prisma.intake.updateMany({ where: { clientId: client.id, status: { in: ["CONFIRM", "ASKING"] } }, data: { status: "CANCELLED" } });
-  await prisma.intake.create({ data: { workspaceId: client.workspaceId, clientId: client.id, raw: raw.slice(0, 500), parsed, status, missingField, expiresAt: new Date(Date.now() + INTAKE_MS) } });
+  await prisma.intake.updateMany({ where: { clientId: client.id, status: "ASKING" }, data: { status: "CANCELLED" } });
+  const created = await prisma.intake.create({ data: { workspaceId: client.workspaceId, clientId: client.id, raw: raw.slice(0, 500), parsed, status, missingField, expiresAt: new Date(Date.now() + INTAKE_MS) } });
+  return created.id;
 }
 
-async function showStockDraft(client: CustomerClient, spec: ItemSpec, lead: string, rateSkipped = false) {
+async function showStockDraft(client: CustomerClient, spec: ItemSpec, lead: string, rateSkipped = false, intakeId?: string) {
   const prefix = lead ? lead.trim() + "\n\n" : "";
   const step = stockDraftStep(spec, rateSkipped);
   if (step === "name") {
@@ -1225,13 +1282,25 @@ async function showStockDraft(client: CustomerClient, spec: ItemSpec, lead: stri
   const rate = stockRateOf(spec);
   const qty = spec.opening ?? 0;
   const value = openingStockValue(qty, rate);
-  const lines = ["📦 *Naya item*", "Naam: *" + spec.name + "*", "Unit: " + spec.unit, "Opening stock: " + qtyText(qty, spec.unit)];
+  const lines = ["📦 *Naya item*", "Naam: *" + spec.name + "*"];
+  if (spec.modelName) lines.push("Model: " + spec.modelName);
+  lines.push("Unit: " + spec.unit, "Opening stock: " + qtyText(qty, spec.unit));
   if (rate !== null) lines.push("Rate: " + rupees(rate) + " / " + spec.unit);
   else if (qty > 0) lines.push("Rate: abhi nahi diya (baad mein set kar sakte ho)");
   if (value !== null && qty > 0) lines.push("Stock Value: *" + rupees(value) + "* (" + qtyText(qty, spec.unit) + " × " + rupees(rate ?? 0) + ")");
-  if (spec.gstRate !== null && spec.gstRate !== undefined) lines.push("GST: " + spec.gstRate + "%");
-  if (spec.hsn) lines.push("HSN: " + spec.hsn);
-  await botReply(client, prefix + lines.join("\n") + "\n\nSave karun? *haan* / *cancel*", false);
+  if (spec.hsn) lines.push("HSN: " + spec.hsn + " (auto-assigned; badalna ho to likh dein)");
+  if (spec.gstRate !== null && spec.gstRate !== undefined) lines.push("Fixed GST: " + spec.gstRate + "%");
+  const cardText = prefix + lines.join("\n") + "\n\nSave karun? *haan* / *cancel*";
+  if (intakeId) {
+    await botReplyWithButtons(
+      client,
+      cardText,
+      [{ id: "confirm_draft:" + intakeId, title: "Haan, Save karein" }, { id: "cancel_draft:" + intakeId, title: "Cancel" }],
+      { important: false, footer: "Button dabayein ya haan / cancel likhein" },
+    );
+    return;
+  }
+  await botReply(client, cardText, false);
 }
 
 /**
@@ -1270,6 +1339,56 @@ async function explainDraft(client: CustomerClient, draft: EntryDraft) {
 }
 
 async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageId: string | undefined, role: WhatsAppRoleValue, isVoice: boolean): Promise<boolean> {
+  // 1. Per-message interactive button actions (bound to specific draftId or voucherId)
+  const btn = parseButtonAction(body);
+  if (btn) {
+    if (btn.kind === "send_pdf") {
+      await sendVoucherInvoice(client, btn.id);
+      return true;
+    }
+    const targetIntake = await prisma.intake.findFirst({
+      where: { id: btn.id, clientId: client.id, status: { in: ["CONFIRM", "ASKING"] } },
+    });
+    if (!targetIntake) {
+      await botReply(client, "Ye entry pehle hi save ya cancel ho chuki hai.", false);
+      return true;
+    }
+    if (btn.kind === "cancel_draft") {
+      await prisma.intake.update({ where: { id: targetIntake.id }, data: { status: "CANCELLED" } });
+      await botReply(client, "Theek hai, is entry ko cancel kar diya. Kuch save nahi hua.", false);
+      return true;
+    }
+    const targetStock = isStockIntake(targetIntake.parsed) ? (targetIntake.parsed as StockDraftView) : null;
+    const targetMoney = isMoneyIntake(targetIntake.parsed);
+    const targetVoucher = !targetStock && !targetMoney ? readEntryDraft(targetIntake.parsed) : null;
+    if (btn.kind === "why_draft") {
+      if (targetVoucher) await explainDraft(client, targetVoucher);
+      else await botReply(client, "Is draft ki Dr/Cr detail available nahi hai.", false);
+      return true;
+    }
+    if (btn.kind === "confirm_draft") {
+      if (targetStock) {
+        if (targetStock.action.op === "add_item" && targetStock.action.spec && stockDraftStep(targetStock.action.spec, Boolean(targetStock.rateSkipped)) !== "confirm") {
+          await showStockDraft(client, targetStock.action.spec, "Pehle ye details chahiye.", Boolean(targetStock.rateSkipped), targetIntake.id);
+          return true;
+        }
+        await handleStockIntake(client, targetIntake, "haan");
+      } else if (targetMoney) {
+        await handleMoneyIntake(client, targetIntake, "haan");
+      } else if (targetVoucher) {
+        if (targetIntake.status === "CONFIRM" && !nextQuestion(targetVoucher)) await saveEntry(client, targetIntake.id, targetVoucher, waMessageId, role);
+        else await ask(client, targetIntake.id, targetVoucher);
+      } else {
+        await botReply(client, "Save karne ke liye draft poora nahi hai.", false);
+      }
+      return true;
+    }
+  }
+  // 2. Direct PDF requests ("pdf bhejo", "SAL-0009 ka pdf") bypass Claude so a real PDF is sent immediately
+  if (isPdfRequest(body)) {
+    await handlePdfRequest(client, body);
+    return true;
+  }
   const intake = await openIntake(client.id);
   const cancelConfirm = intake ? readCancelConfirm(intake.parsed) : null;
   const stock = intake && isStockIntake(intake.parsed) ? (intake.parsed as StockDraftView) : null;
@@ -1387,7 +1506,7 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
       fresh.purchasePurpose = resolvePurchasePurpose({ kind: "purchase", itemName: turn.itemName, fromModel: turn.purchasePurpose, text: body, knownItems: rows.flatMap((i) => [i.name, ...i.aliases]) }) ?? "resale";
     }
     fresh.date = new Date().toISOString().slice(0, 10);
-    await prisma.intake.updateMany({ where: { clientId: client.id, status: { in: ["CONFIRM", "ASKING"] } }, data: { status: "CANCELLED" } });
+    await prisma.intake.updateMany({ where: { clientId: client.id, status: "ASKING" }, data: { status: "CANCELLED" } });
     const created = await prisma.intake.create({ data: { workspaceId: client.workspaceId, clientId: client.id, raw: body.slice(0, 500), parsed: JSON.parse(JSON.stringify(fresh)), status: "ASKING", expiresAt: new Date(Date.now() + INTAKE_MS) } });
     await ask(client, created.id, fresh);
     return true;
@@ -1400,15 +1519,105 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
 
   if (turn.action === "report" || turn.intent === "report" || turn.intent === "stock_query") {
     const kind = (turn.reportKind || (turn.intent === "stock_query" ? "stock" : "")).toLowerCase();
-    if (turn.intent === "stock_query" || kind === "stock") {
-      const rows = await prisma.stockItem.findMany({ where: { clientId: client.id }, select: { name: true, unit: true, openingStock: true, salePrice: true }, orderBy: { name: "asc" }, take: 500 });
-      if (turn.itemName) {
-        const q = turn.itemName.toLowerCase();
-        const hit = rows.find((r) => r.name.toLowerCase() === q) ?? rows.find((r) => r.name.toLowerCase().includes(q));
-        await botReply(client, hit ? "📦 *" + hit.name + "*: opening stock " + Number(hit.openingStock ?? 0) + " " + hit.unit + (hit.salePrice ? " · ₹" + Number(hit.salePrice) : "") : reply || "📦 *" + turn.itemName + "* stock mein nahi mila.", false);
+    if (kind === "party_items" || ((turn.intent === "stock_query" || kind === "stock") && turn.party)) {
+      const partyQuery = (turn.party || "").trim();
+      const voucherFilter = turn.voucherKind === "purchase" ? "PURCHASE" : turn.voucherKind === "sale" ? "SALES" : undefined;
+      const vouchers = await prisma.voucherDraft.findMany({
+        where: {
+          clientId: client.id,
+          status: { not: "CANCELLED" },
+          partyLedger: { contains: partyQuery, mode: "insensitive" },
+          kind: voucherFilter ? voucherFilter : { in: ["PURCHASE", "SALES"] },
+        },
+        include: { lines: true },
+        orderBy: { voucherDate: "desc" },
+        take: 200,
+      });
+      if (!vouchers.length) {
+        await botReply(client, "📦 *" + partyQuery + "* ke saath abhi koi " + (voucherFilter === "PURCHASE" ? "purchase" : voucherFilter === "SALES" ? "sale" : "purchase/sale") + " item entry nahi mili.", false);
         return true;
       }
-      await botReply(client, rows.length ? "📦 *Stock Items*\n" + rows.slice(0, 40).map((i) => "• *" + i.name + "* — " + Number(i.openingStock ?? 0) + " " + i.unit).join("\n") : "📦 Abhi koi stock item add nahi hai.", false);
+      const agg = new Map<string, { name: string; modelName: string; qty: number; value: number; bills: number }>();
+      let grandTotal = 0;
+      for (const v of vouchers) {
+        grandTotal += Number(v.amount || 0);
+        for (const l of v.lines) {
+          const key = (l.description + "|" + (l.modelName || "")).toLowerCase();
+          const cur = agg.get(key) ?? { name: l.description, modelName: l.modelName || "", qty: 0, value: 0, bills: 0 };
+          cur.qty += Number(l.quantity || 0);
+          cur.value += Number(l.amount || 0);
+          cur.bills += 1;
+          agg.set(key, cur);
+        }
+      }
+      const partyLabel = vouchers[0]!.partyLedger;
+      const dirLabel = voucherFilter === "PURCHASE" ? "se Purchase" : voucherFilter === "SALES" ? "ko Sale" : "Purchase/Sale";
+      const itemLines = [...agg.values()].slice(0, 30).map((it) => {
+        const mdl = it.modelName ? " (" + it.modelName + ")" : "";
+        const qStr = it.qty > 0 ? it.qty.toLocaleString("en-IN", { maximumFractionDigits: 3 }) + " qty · " : "";
+        return "• *" + it.name + "*" + mdl + " — " + qStr + rupees(it.value) + " (" + it.bills + (it.bills === 1 ? " bill)" : " bills)");
+      });
+      await botReply(
+        client,
+        "📦 *" + partyLabel + "* " + dirLabel + " Details\n" +
+          "Total Bills: *" + vouchers.length + "* · Total Value: *" + rupees(grandTotal) + "*\n\n" +
+          itemLines.join("\n"),
+        false,
+      );
+      return true;
+    }
+    if (turn.intent === "stock_query" || kind === "stock") {
+      const items = await prisma.stockItem.findMany({
+        where: { clientId: client.id },
+        select: { id: true, name: true, modelName: true, unit: true, hsn: true, gstRate: true, openingStock: true, salePrice: true, purchasePrice: true },
+        orderBy: { name: "asc" },
+        take: 500,
+      });
+      const moveSums = items.length
+        ? await prisma.stockMovement.groupBy({ by: ["itemId"], where: { itemId: { in: items.map((i) => i.id) } }, _sum: { qty: true } })
+        : [];
+      const movedMap = new Map(moveSums.map((m) => [m.itemId, Number(m._sum.qty ?? 0)]));
+      const enriched = items.map((i) => {
+        const currentQty = Math.round((Number(i.openingStock ?? 0) + (movedMap.get(i.id) ?? 0)) * 1000) / 1000;
+        const rate = Number(i.purchasePrice || i.salePrice || 0);
+        return { ...i, currentQty, rate, value: Math.round(Math.max(currentQty, 0) * rate * 100) / 100 };
+      });
+      if (turn.itemName) {
+        const q = turn.itemName.toLowerCase();
+        const hit = enriched.find((r) => r.name.toLowerCase() === q) ?? enriched.find((r) => r.name.toLowerCase().includes(q) || (r.modelName && r.modelName.toLowerCase().includes(q)));
+        if (hit) {
+          const detail = [
+            "📦 *" + hit.name + "*" + (hit.modelName ? " (Model: " + hit.modelName + ")" : ""),
+            "Current Stock: *" + qtyText(hit.currentQty, hit.unit) + "*",
+            hit.rate > 0 ? "Rate: " + rupees(hit.rate) + " / " + hit.unit + " · Value: *" + rupees(hit.value) + "*" : "",
+            hit.hsn ? "HSN: " + hit.hsn + " · Fixed GST: " + Number(hit.gstRate) + "%" : (Number(hit.gstRate) > 0 ? "Fixed GST: " + Number(hit.gstRate) + "%" : ""),
+          ].filter(Boolean).join("\n");
+          await botReply(client, detail, false);
+        } else {
+          await botReply(client, reply || "📦 *" + turn.itemName + "* stock mein nahi mila.", false);
+        }
+        return true;
+      }
+      if (!enriched.length) {
+        await botReply(client, "📦 Abhi koi stock item add nahi hai.", false);
+        return true;
+      }
+      const totalQty = Math.round(enriched.reduce((acc, r) => acc + Math.max(r.currentQty, 0), 0) * 1000) / 1000;
+      const totalVal = Math.round(enriched.reduce((acc, r) => acc + r.value, 0) * 100) / 100;
+      const listLines = enriched.slice(0, 40).map((i) => {
+        const mdl = i.modelName ? " (" + i.modelName + ")" : "";
+        const ratePart = i.rate > 0 ? " · " + rupees(i.rate) : "";
+        const hsnPart = i.hsn ? " · HSN " + i.hsn + " (" + Number(i.gstRate) + "%)" : "";
+        return "• *" + i.name + "*" + mdl + " — *" + qtyText(i.currentQty, i.unit) + "*" + ratePart + hsnPart;
+      });
+      await botReply(
+        client,
+        "📦 *Stock Details*\n" +
+          "Total Items: *" + enriched.length + "* · Total Qty: *" + totalQty.toLocaleString("en-IN", { maximumFractionDigits: 3 }) + "*" +
+          (totalVal > 0 ? " · Total Value: *" + rupees(totalVal) + "*" : "") +
+          "\n\n" + listLines.join("\n"),
+        false,
+      );
       return true;
     }
     const allowed = new Set(["cash_balance", "bank_balance", "receivables", "payables", "outstanding", "daybook", "sales", "purchases", "daily_summary", "party_ledger"]);
@@ -1426,7 +1635,9 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
     return true;
   }
 
-  const switching = turn.action === "switch_intent";
+  // If the user is correcting the voucher kind of an open draft (e.g. "Its sales" on a bill image), edit in place instead of wiping the draft!
+  const isKindCorrection = Boolean(voucher && turn.voucherKind && turn.voucherKind !== voucher.kind && !turn.party && turn.amount === null && !turn.itemName);
+  const switching = turn.action === "switch_intent" && !isKindCorrection;
 
   if (voucher && voucher.kind === "purchase" && voucher.asking === "purchasePurpose" && !switching) {
     const answered = readPurposeAnswer(body) ?? purposeFromWords(body, voucher.items?.[0]?.name) ?? turn.purchasePurpose;
@@ -1453,13 +1664,26 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
     const base: ItemSpec = editingExisting ? { ...stock!.action.spec! } : emptyStockSpec();
     const next: ItemSpec = { ...base };
     if (turn.itemName) next.name = turn.itemName;
+    if (turn.modelName) next.modelName = turn.modelName;
     if (turn.rate !== null && turn.rate > 0) {
       next.salePrice = turn.rate;
       next.purchasePrice = turn.rate;
     }
-    if (turn.gstRate !== null && turn.gstRate !== undefined) next.gstRate = turn.gstRate;
-    if (turn.hsn) next.hsn = turn.hsn;
-    if (turn.openingStock !== null) next.opening = turn.openingStock;
+    // Guard against phantom auto-qty: only accept openingStock if user actually wrote a number or explicit zero word.
+    const bodyHasQty = /\d/.test(body) || /\b(zero|nil|khali|nahi|shunya|ek|do|teen|char|paanch|das|bees|pachas|sau|hazaar|hazar)\b/i.test(body);
+    if (turn.openingStock !== null && bodyHasQty) next.opening = turn.openingStock;
+    if (next.name) {
+      const resolvedTax = resolveItemHsnAndGst({
+        name: next.name,
+        modelName: next.modelName,
+        hsn: turn.hsn,
+        gstRate: turn.gstRate,
+        existingHsn: next.hsn,
+        existingGstRate: next.gstRate,
+      });
+      if (resolvedTax.hsn) next.hsn = resolvedTax.hsn;
+      if (resolvedTax.gstRate !== null) next.gstRate = resolvedTax.gstRate;
+    }
     if (turn.unit) {
       const u = unitOf(turn.unit);
       const nameIsUnit = Boolean(u) && unitOf(next.name) === u && !next.name.includes(" ");
@@ -1475,9 +1699,9 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
     }
     const rateSkipped = Boolean(editingExisting && stock?.rateSkipped) || turn.rateSkipped;
     const step = stockDraftStep(next, rateSkipped);
-    await writeStockDraft(client, editingExisting && intake ? intake.id : null, next, body, step === "confirm" ? "CONFIRM" : "ASKING", rateSkipped);
+    const stockIntakeId = await writeStockDraft(client, editingExisting && intake ? intake.id : null, next, body, step === "confirm" ? "CONFIRM" : "ASKING", rateSkipped);
     if (!next.name && reply) await botReply(client, reply, false);
-    else await showStockDraft(client, next, editingExisting && step === "confirm" && stockDraftStep(base, Boolean(stock?.rateSkipped)) === "confirm" ? "✏️ Badal diya." : "", rateSkipped);
+    else await showStockDraft(client, next, editingExisting && step === "confirm" && stockDraftStep(base, Boolean(stock?.rateSkipped)) === "confirm" ? "✏️ Badal diya." : "", rateSkipped, stockIntakeId);
     return true;
   }
 
@@ -1504,18 +1728,30 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
     if (merged.mode) extraction.payment_mode = merged.mode;
     if (merged.date) extraction.date = merged.date;
     if (merged.gstRate !== null) extraction.gst_rate = merged.gstRate;
-    const items = await prisma.stockItem.findMany({ where: { clientId: client.id }, select: { name: true, aliases: true, unit: true, salePrice: true, purchasePrice: true }, take: 200 });
+    // Price/size guard: if text has an explicit rupee price like "3 pound cake ka price 1000rs." and model returned 3, fix amount.
+    const explicitRupees = extractExplicitPrice(body);
+    if (explicitRupees !== null && merged.amount !== null && merged.amount < explicitRupees && turn.unitRate === null) {
+      const sizeLead = /^\s*(\d+(?:\.\d+)?)\s*(?:pound|lb|kg|g|gm|ml|ltr|ton|inch|ft)\b/i.exec(body);
+      if (sizeLead && Number(sizeLead[1]) === merged.amount) {
+        merged.amount = explicitRupees;
+        extraction.amount = explicitRupees;
+      }
+    }
+    const items = await prisma.stockItem.findMany({ where: { clientId: client.id }, select: { name: true, modelName: true, aliases: true, unit: true, hsn: true, gstRate: true, salePrice: true, purchasePrice: true }, take: 200 });
+    const priceRows = items.map((i) => ({ name: i.name, modelName: i.modelName || undefined, aliases: i.aliases, unit: i.unit, hsn: i.hsn || undefined, gstRate: Number(i.gstRate), salePrice: Number(i.salePrice), purchasePrice: Number(i.purchasePrice) }));
     const existingLine = base.items?.length === 1 ? base.items[0]! : null;
     const bill = priceItemBill({
       kind: voucherKind || base.kind || "",
       itemName: turn.itemName,
+      modelName: turn.modelName,
       qty: turn.qty,
       unit: turn.unit,
       unitRate: turn.unitRate,
       amount: merged.amount,
       amountIsRupees: hasMoneyWord(body),
+      rawText: body,
       existingLine,
-      rows: items.map((i) => ({ name: i.name, aliases: i.aliases, unit: i.unit, salePrice: Number(i.salePrice), purchasePrice: Number(i.purchasePrice) })),
+      rows: priceRows,
     });
     if (bill.kind !== "none") {
       delete extraction.amount;
@@ -1533,10 +1769,10 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
     } else {
       if (existingLine && !next.items?.length) next.items = base.items;
       if (!next.amount && base.amount) next.amount = base.amount;
-      // A stated rupee total ("1 computer 45000 ka") still names an item: keep it on the bill so the purpose and stock can be decided.
-      if ((next.kind === "purchase" || next.kind === "sale") && turn.itemName && !next.items?.length) {
-        const row = findStockRow(turn.itemName, items.map((i) => ({ name: i.name, aliases: i.aliases, unit: i.unit, salePrice: Number(i.salePrice), purchasePrice: Number(i.purchasePrice) })));
-        next.items = [{ name: row?.name ?? turn.itemName, qty: turn.qty, unit: turn.unit || row?.unit || "", rate: turn.unitRate, gstRate: null, amount: next.amount }];
+      // Keep named item (with modelName) on Sale, Purchase, Payment, AND Receipt!
+      if ((next.kind === "purchase" || next.kind === "sale" || next.kind === "payment" || next.kind === "receipt") && turn.itemName && !next.items?.length) {
+        const row = findStockRow(turn.itemName, priceRows);
+        next.items = [{ name: row?.name ?? turn.itemName, modelName: turn.modelName || row?.modelName || undefined, hsn: row?.hsn || undefined, qty: turn.qty, unit: turn.unit || row?.unit || "", rate: turn.unitRate, gstRate: row?.gstRate ?? null, amount: next.amount }];
       }
     }
     if (next.kind === "purchase") {
@@ -1554,12 +1790,23 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
     } else {
       delete next.purchasePurpose;
     }
+    if (isKindCorrection && base.soldBy && base.billTo) {
+      if (next.kind === "sale" && base.billTo.name) { next.party = base.billTo.name; next.gstin = base.billTo.gstin || next.gstin; }
+      else if (next.kind === "purchase" && base.soldBy.name) { next.party = base.soldBy.name; next.gstin = base.soldBy.gstin || next.gstin; }
+    }
     if (next.gstRate === null && base.gstRate !== null) next.gstRate = base.gstRate;
+    // Auto-apply item fixed GST rate (from saved StockItem HSN/GST) on Sale/Purchase so user does not re-enter GST every time!
+    if ((next.kind === "sale" || next.kind === "purchase") && next.gstRate === null && merged.gstRate === null && next.items?.length) {
+      const matched = findStockRow(next.items[0]!.name, priceRows);
+      if (matched && (matched.hsn || (matched.gstRate !== undefined && matched.gstRate > 0))) {
+        next.gstRate = matched.gstRate ?? 0;
+      }
+    }
     if (!next.date) next.date = base.date || new Date().toISOString().slice(0, 10);
     let id: string;
     if (voucher && !switching && intake) id = intake.id;
     else {
-      await prisma.intake.updateMany({ where: { clientId: client.id, status: { in: ["CONFIRM", "ASKING"] } }, data: { status: "CANCELLED" } });
+      await prisma.intake.updateMany({ where: { clientId: client.id, status: "ASKING" }, data: { status: "CANCELLED" } });
       const created = await prisma.intake.create({ data: { workspaceId: client.workspaceId, clientId: client.id, raw: body.slice(0, 500), parsed: JSON.parse(JSON.stringify(next)), status: "ASKING", expiresAt: new Date(Date.now() + INTAKE_MS) } });
       id = created.id;
     }

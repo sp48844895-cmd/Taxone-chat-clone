@@ -7,12 +7,15 @@ import { emptyEntryDraft, indiaDate, type EntryDraft } from "@/lib/desk/nlu";
 /** Entries read from a customer's photo, PDF or spreadsheet, before they are confirmed. */
 
 export type DocKind = "sale" | "purchase" | "expense" | "payment" | "receipt";
-export type DocItem = { name: string; qty: number | null; unit: string; rate: number | null; gstRate: number | null; amount: number | null };
+export type DocPartyInfo = { name: string; gstin: string; address: string };
+export type DocItem = { name: string; modelName?: string; hsn?: string; qty: number | null; unit: string; rate: number | null; gstRate: number | null; amount: number | null };
 export type DocEntry = {
   kind: DocKind | "";
   date: string;
   party: string;
   gstin: string;
+  soldBy?: DocPartyInfo | null;
+  billTo?: DocPartyInfo | null;
   invoiceNo: string;
   items: DocItem[];
   taxable: number | null;
@@ -133,12 +136,16 @@ const DOC_TOOL = {
             party: { type: ["string", "null"], description: "The other side: the buyer on a sale, the seller / shop on a purchase or expense, the payer or payee on a receipt or payment." },
             gstin: { type: ["string", "null"], description: "GSTIN of the party (not of the customer's own firm)." },
             invoice_no: { type: ["string", "null"] },
+            sold_by: { type: ["object", "null"], description: "Seller / Supplier / Vendor / Sold By / From printed on the bill.", properties: { name: { type: ["string", "null"] }, gstin: { type: ["string", "null"] }, address: { type: ["string", "null"] } } },
+            bill_to: { type: ["object", "null"], description: "Buyer / Customer / Bill To / Billed To / Ship To printed on the bill.", properties: { name: { type: ["string", "null"] }, gstin: { type: ["string", "null"] }, address: { type: ["string", "null"] } } },
             items: {
               type: "array",
               items: {
                 type: "object",
                 properties: {
                   name: { type: "string" },
+                  model_name: { type: ["string", "null"], description: "Product model name / variant if printed." },
+                  hsn: { type: ["string", "null"], description: "HSN/SAC code if printed." },
                   qty: { type: ["number", "null"] },
                   unit: { type: ["string", "null"] },
                   rate: { type: ["number", "null"] },
@@ -167,7 +174,8 @@ export function docSystemPrompt(info: { ownName: string; ownGstin: string; today
     "You read photos and PDFs of Indian business documents (tax invoices, bills, receipts, payment slips, vouchers) for a small business that keeps its books by chatting with a WhatsApp bot.",
     "The business that sent the file is: " + (info.ownName || "unknown") + (info.ownGstin ? " (GSTIN " + info.ownGstin + ")" : "") + ". Today is " + info.today + " (India).",
     "Call record_documents exactly once.",
-    "- If the business is the seller / the one issuing the invoice, it is a sale and party is the buyer. If the business is the buyer, it is a purchase and party is the seller. Match using the name or GSTIN.",
+    "- ALWAYS extract BOTH sold_by (Seller / Supplier / Vendor / Sold By / From) AND bill_to (Buyer / Customer / Bill To / Billed To / Ship To) with their name, gstin, and address whenever visible on the invoice.",
+    "- If the business is sold_by (the seller issuing the invoice), kind is sale and party is bill_to.name. If the business is bill_to (the buyer), kind is purchase and party is sold_by.name. Match using the name or GSTIN.",
     "- If you cannot tell which side the business is, treat a bill from a shop or supplier as a purchase and a bill issued by the business letterhead as a sale.",
     "- Fuel, rent, electricity, travel, repairs and similar bills paid by the business are expense (party = the shop or vendor).",
     "- A payment slip, UPI / bank transfer screenshot or cash receipt showing money paid out is payment, money received is receipt.",
@@ -208,15 +216,29 @@ export function readDocTool(payload: unknown): DocReading | null {
       if (!item || typeof item !== "object") return [];
       const i = item as Record<string, unknown>;
       const name = cleanText(i.name, 80);
-      return name ? [{ name, qty: numberOf(i.qty), unit: cleanText(i.unit, 10), rate: numberOf(i.rate), gstRate: numberOf(i.gst_rate), amount: numberOf(i.amount) }] : [];
+      const modelName = cleanText(i.model_name, 80) || undefined;
+      const hsn = cleanText(i.hsn, 12).replace(/\D/g, "") || undefined;
+      return name ? [{ name, ...(modelName ? { modelName } : {}), ...(hsn ? { hsn } : {}), qty: numberOf(i.qty), unit: cleanText(i.unit, 10), rate: numberOf(i.rate), gstRate: numberOf(i.gst_rate), amount: numberOf(i.amount) }] : [];
     });
     const mode = row.payment_mode === "cash" || row.payment_mode === "bank" || row.payment_mode === "credit" ? row.payment_mode : "";
+    const parsePartyObj = (obj: unknown): DocPartyInfo | null => {
+      if (!obj || typeof obj !== "object") return null;
+      const o = obj as Record<string, unknown>;
+      const name = cleanText(o.name, 80);
+      const gstin = cleanText(o.gstin, 15).toUpperCase().replace(/[^0-9A-Z]/g, "");
+      const address = cleanText(o.address, 160);
+      return name || gstin ? { name, gstin, address } : null;
+    };
+    const soldBy = parsePartyObj(row.sold_by);
+    const billTo = parsePartyObj(row.bill_to);
     entries.push(
       completeEntry({
         kind,
         date: dateOf(row.date),
-        party: cleanText(row.party, 80),
-        gstin: cleanText(row.gstin, 15).toUpperCase().replace(/[^0-9A-Z]/g, ""),
+        party: cleanText(row.party, 80) || (kind === "sale" ? (billTo?.name || soldBy?.name || "") : (soldBy?.name || billTo?.name || "")),
+        gstin: cleanText(row.gstin, 15).toUpperCase().replace(/[^0-9A-Z]/g, "") || (kind === "sale" ? (billTo?.gstin || "") : (soldBy?.gstin || "")),
+        soldBy,
+        billTo,
         invoiceNo: cleanText(row.invoice_no, 24).toUpperCase(),
         items,
         taxable: numberOf(row.taxable),
@@ -434,6 +456,39 @@ export function parseSheet(bytes: Uint8Array, filename: string, hint: string): S
 
 // ---------- into the existing entry flow ----------
 
+const normCompany = (v: string) => v.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+
+function matchesOwnBusiness(party: DocPartyInfo | null | undefined, ownName: string, ownGstin: string): boolean {
+  if (!party) return false;
+  const og = ownGstin.toUpperCase().replace(/[^0-9A-Z]/g, "");
+  const pg = (party.gstin || "").toUpperCase().replace(/[^0-9A-Z]/g, "");
+  if (og.length === 15 && pg.length === 15 && og === pg) return true;
+  const on = normCompany(ownName);
+  const pn = normCompany(party.name);
+  if (on.length >= 3 && pn.length >= 3 && (on === pn || on.includes(pn) || pn.includes(on))) return true;
+  return false;
+}
+
+export function classifyBillParties(entry: DocEntry, ownName: string, ownGstin: string): DocEntry {
+  const soldBy = entry.soldBy ?? null;
+  const billTo = entry.billTo ?? null;
+  if (!soldBy && !billTo) return entry;
+  const isSeller = matchesOwnBusiness(soldBy, ownName, ownGstin);
+  const isBuyer = matchesOwnBusiness(billTo, ownName, ownGstin);
+  if (isSeller && !isBuyer && billTo?.name) {
+    return { ...entry, kind: "sale", party: billTo.name, gstin: billTo.gstin || entry.gstin };
+  }
+  if (isBuyer && !isSeller && soldBy?.name) {
+    return { ...entry, kind: entry.kind === "expense" ? "expense" : "purchase", party: soldBy.name, gstin: soldBy.gstin || entry.gstin };
+  }
+  if (!entry.party) {
+    const fallback = entry.kind === "sale" ? (billTo?.name || soldBy?.name || "") : (soldBy?.name || billTo?.name || "");
+    const fallbackGstin = entry.kind === "sale" ? (billTo?.gstin || "") : (soldBy?.gstin || "");
+    return { ...entry, party: fallback, gstin: entry.gstin || fallbackGstin };
+  }
+  return entry;
+}
+
 export function entryToDraft(entry: DocEntry, raw: string, now: Date): EntryDraft {
   const draft = emptyEntryDraft(raw);
   const kind = entry.kind === "expense" ? "purchase" : entry.kind;
@@ -459,6 +514,8 @@ export function entryToDraft(entry: DocEntry, raw: string, now: Date): EntryDraf
     draft.gstIncluded = false;
     draft.gstRate = entry.gstRate;
   }
+  if (entry.soldBy) draft.soldBy = entry.soldBy;
+  if (entry.billTo) draft.billTo = entry.billTo;
   return draft;
 }
 
@@ -482,6 +539,8 @@ export function itemsText(entry: DocEntry): string {
 
 export function singleFacts(entry: DocEntry, source: string): string {
   const parts = [source + " padh li." + (entry.invoiceNo ? " Invoice " + entry.invoiceNo + "." : "")];
+  if (entry.soldBy?.name) parts.push("Sold By: " + entry.soldBy.name + (entry.soldBy.gstin ? " (" + entry.soldBy.gstin + ")" : ""));
+  if (entry.billTo?.name) parts.push("Bill To: " + entry.billTo.name + (entry.billTo.gstin ? " (" + entry.billTo.gstin + ")" : ""));
   const items = itemsText(entry);
   if (items) parts.push(items);
   return parts.join("\n");

@@ -30,12 +30,27 @@ export function exactControl(body: string): "yes" | "no" | null {
   return null;
 }
 
+export type ButtonAction =
+  | { kind: "confirm_draft"; id: string }
+  | { kind: "why_draft"; id: string }
+  | { kind: "cancel_draft"; id: string }
+  | { kind: "send_pdf"; id: string };
+
+/** Parses per-message interactive button payloads like confirm_draft:<id> or send_pdf:<voucherId>. */
+export function parseButtonAction(body: string): ButtonAction | null {
+  const raw = body.trim();
+  const m = /^(confirm_draft|why_draft|cancel_draft|send_pdf):([A-Za-z0-9_-]{4,64})$/.exec(raw);
+  if (!m?.[1] || !m?.[2]) return null;
+  return { kind: m[1] as ButtonAction["kind"], id: m[2] };
+}
+
 export type LiveAction = "update_draft" | "confirm" | "cancel" | "clarify" | "switch_intent" | "chat" | "report";
 
 export type LiveTurn = {
   action: LiveAction;
   intent: "stock_add" | "stock_query" | "receipt" | "payment" | "sale" | "purchase" | "contra" | "credit_note" | "debit_note" | "expense" | "income" | "report" | "chat" | "other" | null;
   itemName: string | null;
+  modelName: string | null;
   unit: string | null;
   rate: number | null;
   /** Sale / purchase: quantity of the item sold or bought (NOT rupees). */
@@ -65,6 +80,7 @@ const turnSchema = z.object({
   action: z.enum(["update_draft", "confirm", "cancel", "clarify", "switch_intent", "chat", "report"]),
   intent: z.enum(["stock_add", "stock_query", "receipt", "payment", "sale", "purchase", "contra", "credit_note", "debit_note", "expense", "income", "report", "chat", "other"]).nullish().transform((v) => v ?? null),
   item_name: text(),
+  model_name: text(80),
   unit: text(20),
   rate: num,
   opening_stock: num,
@@ -92,6 +108,7 @@ const TOOL = {
       action: { type: "string", enum: ["update_draft", "confirm", "cancel", "clarify", "switch_intent", "chat", "report"] },
       intent: { type: ["string", "null"], enum: ["stock_add", "stock_query", "receipt", "payment", "sale", "purchase", "contra", "credit_note", "debit_note", "expense", "income", "report", "chat", "other", null] },
       item_name: { type: ["string", "null"] },
+      model_name: { type: ["string", "null"], description: "Product model name or variant if stated (e.g. 15 Pro, S24 Ultra, 1.5T Split, GL-T292)." },
       unit: { type: ["string", "null"] },
       rate: { type: ["number", "null"] },
       opening_stock: { type: ["number", "null"] },
@@ -102,7 +119,7 @@ const TOOL = {
       amount: { type: ["number", "null"] },
       mode: { type: ["string", "null"], enum: ["cash", "bank", "credit", null] },
       date: { type: ["string", "null"], description: "YYYY-MM-DD" },
-      report_kind: { type: ["string", "null"], enum: ["cash_balance", "bank_balance", "receivables", "payables", "outstanding", "daybook", "sales", "purchases", "stock", "daily_summary", "party_ledger", null] },
+      report_kind: { type: ["string", "null"], enum: ["cash_balance", "bank_balance", "receivables", "payables", "outstanding", "daybook", "sales", "purchases", "stock", "daily_summary", "party_ledger", "party_items", null] },
       rate_skipped: { type: ["boolean", "null"], description: "true when the user says they don't know the rate, skip, or later (baad mein)." },
       gst_rate: { type: ["number", "null"], description: "GST % for the item if stated." },
       hsn: { type: ["string", "null"], description: "HSN code if stated." },
@@ -143,6 +160,23 @@ const SYSTEM = [
   "- 'cement 100 bag 350 rs' -> item_name 'Cement', opening_stock 100, unit 'bag', rate 350.",
   "- A number with a unit while the bot asked for opening stock ('50 pcs') -> opening_stock 50, unit pcs. A number with rs while the bot asked for the rate ('20 rs') -> rate 20.",
   "- GST % ('18% gst') -> gst_rate 18; HSN code -> hsn.",
+  "- NEVER auto-fill or invent opening_stock (never set opening_stock to 1 or 0) if the user did not explicitly give a quantity. If the user says \"add iPhone 15 Pro rate 80000\" with no qty, opening_stock MUST be null.",
+  "- MODEL NAME: if the user mentions a product model/variant (e.g. \"iPhone 15 Pro\", \"Samsung S24\", \"Voltas 1.5T Split AC\", \"LG GL-T292\"), capture it in model_name.",
+  "- AUTO HSN & FIXED GST on stock_add: even when the user does NOT type an HSN code, automatically fill the most accurate 4-digit Indian HSN code in hsn (e.g. 1905 for cake/bakery, 8471 for laptop/computer, 8517 for mobile phone, 9401 for chair, 9403 for table/furniture, 2523 for cement, 6912 for ceramic mug, 3923 for plastic boxes/bottles, 4821 for labels) and its standard Indian GST % in gst_rate. If the user states their own HSN or GST %, use theirs.",
+  "",
+  "PRICE vs SIZE / WEIGHT / MODEL NUMBERS:",
+  "- Numbers attached to size, weight, capacity, or model descriptors (\"3 pound cake\", \"2 kg pack\", \"1.5 ton AC\", \"250g box\", \"500ml bottle\", \"iPhone 15\") are PART OF THE ITEM NAME / MODEL, NEVER the rupee price and NEVER the bill quantity!",
+  "- \"3 pound cake ka price 1000rs.\" -> item_name \"3 Pound Cake\", qty 1, unit_rate 1000, amount 1000 (NEVER amount 3, NEVER qty 3!).",
+  "- Explicit currency/price markers (\"1000rs.\", \"1000rs\", \"₹1000\", \"price 1000\", \"1000/-\", \"1000 ka\") ALWAYS determine the price/amount.",
+  "",
+  "STOCK DETAILS & PARTY-ITEM QUERIES:",
+  "- \"Total stock me kitna item hai\", \"stock me kon kon sa item h aur kitne quantity me\", \"stock list\" -> action report, intent stock_query, report_kind stock.",
+  "- \"Mug ka stock kitna h\", \"chair kitni bachi hai\" -> action report, intent stock_query, item_name \"Mug\" / \"Chair\" (EVEN IF a stock_add draft is currently open — a question about stock is ALWAYS stock_query, never stock_add!).",
+  "- \"super construction se kitna item purchase kiya h\", \"table house ko kitna item becha\" -> action report, intent stock_query, report_kind party_items, party \"Super Construction\" / \"Table House\", voucher_kind \"purchase\" / \"sale\".",
+  "",
+  "ITEMS ON PAYMENT / RECEIPT & DRAFT EDITS:",
+  "- If a payment or receipt names an item (\"table house ko 10 chair ka 3000 payment kiya\"), fill item_name, qty, unit, model_name along with party, amount, mode.",
+  "- When the user corrects a field on an open draft (\"item chair nahi table hai\", \"qty 5 nahi 10 hai\", \"model Pro Max hai\", \"Its sales\", \"ye sale hai\"), use action update_draft (NOT switch_intent) and return ONLY the corrected field(s).",
   "",
   "SALE / PURCHASE OF STOCK ITEMS:",
   "- Keep item quantity separate from rupee amount. NEVER put an item count into amount.",
@@ -230,6 +264,7 @@ export async function understandLiveTurn(input: LiveTurnInput, options: { fetchI
         action: d.action,
         intent: d.intent,
         itemName: cleanFollowUpName(d.item_name),
+        modelName: d.model_name,
         unit: d.unit,
         rate: d.rate,
         openingStock: d.opening_stock,

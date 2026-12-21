@@ -7,6 +7,7 @@ import { packLine, plainQty, qtyWithPack, ratePerBase, rateWithPack, type PackIn
 export type StockRow = {
   id: string;
   name: string;
+  modelName?: string;
   unit: string;
   packUnit: string;
   packSize: number;

@@ -6,6 +6,7 @@ import { isMeasure, toItemQty } from "./units";
 
 export type ItemSpec = {
   name: string;
+  modelName?: string;
   unit: string;
   salePrice: number | null;
   purchasePrice: number | null;
@@ -23,7 +24,7 @@ export type ItemSpec = {
   ratePer?: string;
 };
 
-export type ItemField = "salePrice" | "purchasePrice" | "lowStock" | "hsn" | "gstRate" | "unit" | "aliases" | "sku" | "category" | "name" | "pack";
+export type ItemField = "modelName" | "salePrice" | "purchasePrice" | "lowStock" | "hsn" | "gstRate" | "unit" | "aliases" | "sku" | "category" | "name" | "pack";
 
 export type StockCommand =
   | { kind: "add_item"; spec: ItemSpec }

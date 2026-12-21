@@ -795,6 +795,7 @@ model VoucherLine {
   id          String       @id @default(cuid())
   voucherId   String
   description String
+  modelName   String       @default("")
   hsn         String       @default("")
   quantity    String       @default("")
   rate        String       @default("")
@@ -940,6 +941,7 @@ model StockItem {
   workspaceId   String
   clientId      String
   name          String
+  modelName     String          @default("")
   aliases       String[]        @default([])
   unit          String          @default("pcs")
   hsn           String          @default("")

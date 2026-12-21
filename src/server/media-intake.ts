@@ -13,8 +13,12 @@ export const BillOcrItemSchema = z.object({
   amount: z.number().nullable().optional(),
 });
 
+const BillPartySchema = z.object({ name: z.string().default(""), gstin: z.string().default(""), address: z.string().default("") }).nullable().optional();
+
 export const BillOcrSchema = z.object({
   vendorName: z.string().default(""),
+  soldBy: BillPartySchema,
+  billTo: BillPartySchema,
   billNumber: z.string().default(""),
   billDate: z.string().default(""),
   items: z.array(BillOcrItemSchema).default([]),
@@ -34,7 +38,7 @@ export type BillOcrResult =
 const BILL_OCR_SYSTEM = [
   "You are an invoice/bill OCR extractor for Indian businesses.",
   "Extract strictly valid JSON matching this schema with NO markdown fences and NO extra commentary:",
-  '{"vendorName":"","billNumber":"","billDate":"YYYY-MM-DD or empty","items":[{"name":"","qty":null,"unit":null,"rate":null,"amount":null}],"subtotal":null,"gstAmount":null,"totalAmount":null,"gstin":"","type":"purchase|expense|sales"}',
+  '{"vendorName":"","soldBy":{"name":"","gstin":"","address":""},"billTo":{"name":"","gstin":"","address":""},"billNumber":"","billDate":"YYYY-MM-DD or empty","items":[{"name":"","modelName":"","qty":null,"unit":null,"rate":null,"amount":null}],"subtotal":null,"gstAmount":null,"totalAmount":null,"gstin":"","type":"purchase|expense|sales"}',
   "Copy vendorName, billNumber, and GSTIN exactly as printed. Never invent numbers that are not visible on the bill.",
 ].join("\n");
 

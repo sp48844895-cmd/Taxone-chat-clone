@@ -20,7 +20,7 @@ export type InvoiceInput = {
     dueDate?: string;
     shipTo?: string;
   };
-  lines: { description: string; hsn: string; quantity: string; rate: string; amount: string; gstRate: string }[];
+  lines: { description: string; modelName?: string; hsn: string; quantity: string; rate: string; amount: string; gstRate: string }[];
   seller: InvoiceParty;
   buyer: InvoiceParty | null;
   bank?: { bankName: string; bankAccount: string; bankIfsc: string; upiId: string } | null;
@@ -137,7 +137,7 @@ export function buildInvoice(input: InvoiceInput): InvoiceModel {
     const itemIgst = round2(igst * share);
     return {
       index: index + 1,
-      description: line.description && line.description !== voucher.partyLedger ? line.description : TITLES[voucher.kind] === "Tax Invoice" ? "Goods / services as per order" : line.description || voucher.partyLedger,
+      description: ((line.description && line.description !== voucher.partyLedger ? line.description : TITLES[voucher.kind] === "Tax Invoice" ? "Goods / services as per order" : line.description || voucher.partyLedger) + (line.modelName ? " (Model: " + line.modelName + ")" : "")),
       hsn: line.hsn,
       quantity: line.quantity,
       rate: line.rate,

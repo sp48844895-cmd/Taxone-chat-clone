@@ -15,7 +15,7 @@ import { bankText, outstandingText, summaryText } from "@/lib/desk/report-text";
 import { checkGstin } from "@/lib/identity";
 import { postingKey } from "@/lib/books/helpers";
 import { deliverDocument } from "@/lib/whatsapp/send";
-import { botReply, isCollectingReplies, localizeForChat } from "@/server/bot-reply";
+import { botReply, isCollectingReplies, localizeForChat , botReplyWithButtons } from "@/server/bot-reply";
 import { applyVoucherStock, offerNewItems, voucherLines } from "@/server/stock";
 
 const INTAKE_MS = 2 * 60 * 60 * 1000;
@@ -348,7 +348,11 @@ export async function postIntake(
       : kind === "PURCHASE" && /credit/i.test(draft.payment || "")
         ? "\n💰 Udhaar purchase: supplier ko dena badha, cash tab jayega jab payment likha jayega."
         : "";
-  await reply(client, "✅ " + label + " save ho gaya: " + draft.party + ", ₹" + Number(draft.amount || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 }) + ", " + voucher.voucherNumber + "." + settledNote + " PDF chahiye to 'pdf bhejo' likhiye." + flowNote + stock.note + alertNote + ask);
+  const itemSummary = options.items?.length
+    ? "\nItems: " + options.items.slice(0, 5).map((it) => it.name + (it.modelName ? " (" + it.modelName + ")" : "") + (it.qty ? " " + it.qty + (it.unit ? " " + it.unit : "") : "") + (it.rate ? " × " + rupees(it.rate) : "")).join(", ")
+    : "";
+  const savedMsg = "✅ " + label + " save ho gaya: " + draft.party + ", ₹" + Number(draft.amount || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 }) + ", " + voucher.voucherNumber + "." + itemSummary + settledNote + " PDF chahiye to button dabayein ya 'pdf bhejo' likhiye." + flowNote + stock.note + alertNote + ask;
+  await botReplyWithButtons(client, savedMsg, [{ id: "send_pdf:" + voucher.id, title: "📄 PDF Bhejo" }], { important: true });
   return "saved";
 }
 

@@ -121,6 +121,8 @@ export type EntryDraft = {
   journalLines?: { ledger: string; side: "DR" | "CR"; amount: number }[];
   /** Purchase only: goods bought to resell (stock) or for business use (fixed asset). "" = not decided yet, the bot asks. */
   purchasePurpose?: "resale" | "fixed_asset" | "";
+  soldBy?: { name: string; gstin?: string; address?: string } | null;
+  billTo?: { name: string; gstin?: string; address?: string } | null;
 };
 
 export type NluContext = {
@@ -859,11 +861,14 @@ export function confirmationText(
   } else {
     lines.push("Party: " + draft.party + (draft.partyStatus === "existing" ? " (existing party)" : draft.partyStatus === "new" && !partyIsItem(draft.party, draft.items) ? " (new party, list me jod dunga)" : ""));
   }
-  if (bill && draft.items?.length) {
+  if (draft.soldBy?.name) lines.push("Sold By: " + draft.soldBy.name + (draft.soldBy.gstin ? " (" + draft.soldBy.gstin + ")" : ""));
+  if (draft.billTo?.name) lines.push("Bill To: " + draft.billTo.name + (draft.billTo.gstin ? " (" + draft.billTo.gstin + ")" : ""));
+  if (draft.items?.length) {
     for (const line of draft.items) {
       const qty = line.qty ? line.qty.toLocaleString("en-IN", { maximumFractionDigits: 3 }) + (line.unit ? " " + line.unit : "") : "";
       const rate = line.rate ? inr(line.rate) + (line.unit ? "/" + line.unit : "") : "";
-      lines.push("Item: " + line.name + (qty ? " — " + qty : "") + (qty && rate ? " × " + rate : rate ? " @ " + rate : ""));
+      const model = line.modelName ? " (Model: " + line.modelName + ")" : "";
+      lines.push("Item: " + line.name + model + (qty ? " — " + qty : "") + (qty && rate ? " × " + rate : rate ? " @ " + rate : ""));
     }
   }
   lines.push("Date: " + displayDate(draft.date));

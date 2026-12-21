@@ -81,6 +81,7 @@ function toRow(item: ItemRecord, moved: number): StockRow {
   return {
     id: item.id,
     name: item.name,
+    modelName: item.modelName || "",
     unit: item.unit,
     packUnit: item.packUnit,
     packSize: Number(item.packSize),
@@ -126,6 +127,8 @@ export function voucherLines(items: DocItem[] | undefined, fallback: { descripti
   if (!usable.length) return [fallback];
   return usable.slice(0, 200).map((item) => ({
     description: item.name.slice(0, 120),
+    modelName: (item.modelName || "").slice(0, 120),
+    hsn: (item.hsn || "").slice(0, 16),
     quantity: item.qty ? String(item.qty) : "",
     rate: item.rate ? String(item.rate) : "",
     amount: String(round2(item.amount ?? (item.qty ?? 0) * (item.rate ?? 0))),
@@ -464,7 +467,7 @@ export function moveLabel(type: StockMoveType | string): string {
 }
 
 const FIELD_LABEL: Record<ItemField, string> = {
-  pack: "Pack", salePrice: "Sale rate", purchasePrice: "Purchase rate", lowStock: "Low stock level", hsn: "HSN", gstRate: "GST", unit: "Unit", aliases: "Aliases", sku: "SKU", category: "Category", name: "Naam" };
+  pack: "Pack", salePrice: "Sale rate", purchasePrice: "Purchase rate", lowStock: "Low stock level", hsn: "HSN", gstRate: "GST", unit: "Unit", aliases: "Aliases", sku: "SKU", category: "Category", name: "Naam", modelName: "Model" };
 const fieldLabel = (field: ItemField) => FIELD_LABEL[field];
 
 function fieldText(field: ItemField, value: string | number | string[]): string {
@@ -922,6 +925,7 @@ async function applyAction(client: Target, action: StockAction): Promise<string>
 function specData(spec: ItemSpec) {
   return {
     name: cleanItemName(spec.name),
+    modelName: (spec.modelName || "").trim().slice(0, 120),
     unit: spec.unit || "pcs",
     packUnit: spec.packUnit && spec.packSize ? spec.packUnit : "",
     packSize: spec.packUnit && spec.packSize ? spec.packSize : 0,

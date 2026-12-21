@@ -159,6 +159,7 @@ export async function sendVoucherInvoice(client: Client, voucherId: string): Pro
   try {
     const invoice = await invoiceFor(voucherId);
     if (!invoice) {
+      await botReply(client, "Is bill ka PDF nahi mila. Koi aur invoice number try karein.", false);
       return;
     }
     const pdf = taxInvoicePdf(invoice);
@@ -189,7 +190,7 @@ export async function sendVoucherInvoice(client: Client, voucherId: string): Pro
 export async function handlePdfRequest(client: Client, body: string): Promise<void> {
   const number = requestedNumber(body);
   const bills = await prisma.voucherDraft.findMany({
-    where: { clientId: client.id, kind: { in: ["SALES", "PURCHASE"] } },
+    where: { clientId: client.id, kind: { in: ["SALES", "PURCHASE", "PAYMENT", "RECEIPT"] }, status: { not: "CANCELLED" } },
     orderBy: { createdAt: "desc" },
     take: 200,
     select: { id: true, voucherNumber: true },
@@ -205,7 +206,7 @@ export async function handlePdfRequest(client: Client, body: string): Promise<vo
     }
   }
   if (!target) {
-    await botReply(client, "Abhi koi sale ya purchase entry nahi hai, isliye PDF nahi bhej sakta.", false);
+    await botReply(client, "Abhi koi saved bill ya voucher nahi hai, isliye PDF nahi bhej sakta.", false);
     return;
   }
   await sendVoucherInvoice(client, target.id);
