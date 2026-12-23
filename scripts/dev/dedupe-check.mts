@@ -16,9 +16,17 @@ const { handleCustomerText } = await import("../../src/server/customer-flow");
 
 const today = indiaDate(new Date());
 
-async function scenario(name: string, draftPatch: Record<string, unknown>, concurrent = false) {
+async function scenario(
+  name: string,
+  draftPatch: Record<string, unknown>,
+  concurrent = false,
+  opts: { periodLockedBefore?: string; expectVouchers?: number } = {},
+) {
+  const expectVouchers = opts.expectVouchers ?? 1;
   const stamp = Date.now() + "-" + Math.random().toString(36).slice(2, 8);
-  const ws = await prisma.workspace.create({ data: { name: "Dedupe " + stamp, slug: "dedupe-" + stamp } as never });
+  const ws = await prisma.workspace.create({
+    data: { name: "Dedupe " + stamp, slug: "dedupe-" + stamp, periodLockedBefore: opts.periodLockedBefore ?? "" } as never,
+  });
   const client = await prisma.client.create({
     data: { workspaceId: ws.id, name: "Test Co", phone: "9199" + Math.floor(Math.random() * 10000000) } as never,
   });
@@ -53,11 +61,15 @@ async function scenario(name: string, draftPatch: Record<string, unknown>, concu
 
   const vouchers = await prisma.voucherDraft.count({ where: { clientId: client.id } });
   const intakeAfter = await prisma.intake.findUnique({ where: { id: intake.id }, select: { status: true } });
+  // Every committed voucher must carry an audit row: that is what the transaction guarantees.
+  const audits = await prisma.accountingAuditLog.count({ where: { clientId: client.id } });
 
-  const ok = vouchers === 1;
+  const ok = vouchers === expectVouchers && audits === expectVouchers;
   console.log(
     (ok ? "PASS  " : "FAIL  ") + name +
-    "  vouchers=" + vouchers + " (expected 1)  intake=" + intakeAfter?.status,
+    "  vouchers=" + vouchers + "/" + expectVouchers +
+    "  audits=" + audits + "/" + expectVouchers +
+    "  intake=" + intakeAfter?.status,
   );
   console.log("      reply 1: " + (first.replies.at(-1)?.text ?? "(none)").split("\n")[0].slice(0, 90));
   console.log("      reply 2: " + (second.replies.at(-1)?.text ?? "(none)").split("\n")[0].slice(0, 90));
@@ -69,6 +81,21 @@ const results = [
   await scenario("contra   sequential", { kind: "contra", amount: 2000, fromAccount: "Cash", toAccount: "Bank Account", mode: "Cash" }),
   await scenario("receipt  CONCURRENT", { kind: "receipt", party: "Rahul", amount: 5000, mode: "Cash" }, true),
   await scenario("contra   CONCURRENT", { kind: "contra", amount: 2000, fromAccount: "Cash", toAccount: "Bank Account", mode: "Cash" }, true),
+  // Caught by the pre-existing write guard.
+  await scenario(
+    "receipt  PERIOD LOCKED",
+    { kind: "receipt", party: "Rahul", amount: 5000, mode: "Cash" },
+    false,
+    { periodLockedBefore: "2099-01-01", expectVouchers: 0 },
+  ),
+  // Only the save-time invariant check catches this: the write guard ignores the date format,
+  // so before this change a voucher was committed with an impossible date.
+  await scenario(
+    "receipt  INVALID DATE",
+    { kind: "receipt", party: "Rahul", amount: 5000, mode: "Cash", date: "2026-13-45" },
+    false,
+    { expectVouchers: 0 },
+  ),
 ];
 
 await prisma.$disconnect();

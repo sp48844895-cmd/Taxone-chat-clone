@@ -8,7 +8,7 @@ import "@/server/ai-usage-store";
 import { prisma } from "@/lib/db";
 import { postingKey } from "@/lib/books/helpers";
 import { isUniqueViolation } from "@/server/errors";
-import { allocateBillsFifo, buildDoubleEntry, explainVoucherInPlainHindi, formatDoubleEntryLines, validateVoucherInvariants } from "@/lib/accounting/engine";
+import { allocateBillsFifo, buildDoubleEntry, explainVoucherInPlainHindi, formatDoubleEntryLines, validateVoucherInvariants, type DoubleEntryResult } from "@/lib/accounting/engine";
 import { isCasualConversationMessage, matchExactControlCommand, routeMessageWithTools } from "@/lib/ai/router";
 import { exactControl, liveAiConfigured, parseButtonAction, understandLiveTurn } from "@/lib/ai/live-turn";
 import { resolveItemHsnAndGst } from "@/lib/accounting/hsn";
@@ -33,6 +33,7 @@ import {
   getPartyPendingBills,
   recordAuditLog,
   type AccountingReportKind,
+  type AuditLogInput,
 } from "@/server/accounting-reports";
 import { HELP_TEXT, type LedgerEntry, type PartyDetails } from "@/lib/desk/customer-commands";
 import { emptyDraft, type IntakeDraft } from "@/lib/desk/fields";
@@ -199,25 +200,37 @@ export async function handleCustomerText(
         await botReply(client, guard.reason || "Entry reverse nahi hui, kuch nahi badla.", false);
         return;
       }
-      const rev = await createReversalVoucher({
-        workspaceId: client.workspaceId,
-        clientId: client.id,
-        originalVoucherId: cancelConfirm.voucherId,
-        waMessageId: waMessageId ?? null,
-        reason: "User undo: " + cancelConfirm.voucherNumber,
-      });
-      await prisma.stockMovement.deleteMany({ where: { voucherId: cancelConfirm.voucherId } });
-      await prisma.intake.update({ where: { id: intake.id }, data: { status: "POSTED" } });
-      await recordAuditLog({
-        workspaceId: client.workspaceId,
-        clientId: client.id,
-        actor: client.name || client.phone,
-        action: "REVERSAL_VOUCHER",
-        voucherId: rev?.reversalId ?? cancelConfirm.voucherId,
-        voucherNumber: rev?.reversalNumber ?? cancelConfirm.voucherNumber,
-        waMessageId: waMessageId ?? null,
-        rawMessage: body,
-        payload: { ...cancelConfirm, reversalId: rev?.reversalId, reversalNumber: rev?.reversalNumber },
+      // Reversing the ledger, restoring the stock and closing the draft must stand or fall
+      // together: a crash between them would leave the entry reversed but the stock consumed.
+      const reversalIntakeId = intake.id;
+      const rev = await prisma.$transaction(async (tx) => {
+        const created = await createReversalVoucher(
+          {
+            workspaceId: client.workspaceId,
+            clientId: client.id,
+            originalVoucherId: cancelConfirm.voucherId,
+            waMessageId: waMessageId ?? null,
+            reason: "User undo: " + cancelConfirm.voucherNumber,
+          },
+          tx,
+        );
+        await tx.stockMovement.deleteMany({ where: { voucherId: cancelConfirm.voucherId } });
+        await tx.intake.update({ where: { id: reversalIntakeId }, data: { status: "POSTED" } });
+        await recordAuditLog(
+          {
+            workspaceId: client.workspaceId,
+            clientId: client.id,
+            actor: client.name || client.phone,
+            action: "REVERSAL_VOUCHER",
+            voucherId: created?.reversalId ?? cancelConfirm.voucherId,
+            voucherNumber: created?.reversalNumber ?? cancelConfirm.voucherNumber,
+            waMessageId: waMessageId ?? null,
+            rawMessage: body,
+            payload: { ...cancelConfirm, reversalId: created?.reversalId, reversalNumber: created?.reversalNumber },
+          },
+          tx,
+        );
+        return created;
       });
       await botReply(client, "Entry reverse ho gayi (" + (rev?.reversalNumber || cancelConfirm.voucherNumber) + "): " + cancelConfirm.kind + " " + cancelConfirm.voucherNumber + " (" + cancelConfirm.party + ", Rs " + cancelConfirm.amount + "). Purani entry audit ke liye safe hai aur reversal entry save ho gayi.");
       return;
@@ -855,17 +868,41 @@ function draftDedupeKey(kind: string, intakeId: string): string {
 }
 
 /**
- * Creates the voucher, or returns null when this draft already produced one. The unique
- * [workspaceId, dedupeKey] index is what makes a repeated "haan" or a redelivered webhook
- * safe: the second write loses the race in the database rather than in application code.
+ * Writes the voucher, closes the draft and records the audit row in one transaction, so a
+ * committed entry can never be left without its audit trail or with its draft still open.
+ * Returns null when this draft already produced a voucher: the unique [workspaceId,
+ * dedupeKey] index makes a repeated "haan" or a redelivered webhook lose that race in the
+ * database rather than in application code.
  */
-async function createVoucherOnce(args: Parameters<typeof prisma.voucherDraft.create>[0]): Promise<{ id: string } | null> {
+async function postVoucherAtomically(
+  voucherArgs: Parameters<typeof prisma.voucherDraft.create>[0],
+  intakeId: string | undefined,
+  audit: Omit<AuditLogInput, "voucherId">,
+): Promise<{ id: string } | null> {
   try {
-    return await prisma.voucherDraft.create(args);
+    return await prisma.$transaction(async (tx) => {
+      const voucher = await tx.voucherDraft.create(voucherArgs);
+      if (intakeId) {
+        await tx.intake.update({ where: { id: intakeId }, data: { status: "POSTED" } });
+      }
+      await recordAuditLog({ ...audit, voucherId: voucher.id }, tx);
+      return { id: voucher.id };
+    });
   } catch (error) {
     if (isUniqueViolation(error)) return null;
     throw error;
   }
+}
+
+/**
+ * Runs the deterministic invariant checks against the entry that is actually about to be
+ * written, rather than against a stand-in built for the confirmation summary. Errors block
+ * the save; warnings have already been shown with that summary.
+ */
+async function blockingInvariantError(client: CustomerClient, result: DoubleEntryResult, party: string, voucherDate: string): Promise<string | null> {
+  const ws = await prisma.workspace.findUnique({ where: { id: client.workspaceId }, select: { periodLockedBefore: true } });
+  const report = validateVoucherInvariants({ result, party, voucherDate, lockedThroughDate: ws?.periodLockedBefore ?? "" });
+  return report.errors.length ? report.errors.map((e) => e.message).join("\n") : null;
 }
 
 const ALREADY_SAVED_TEXT = "Ye entry pehle hi save ho chuki hai, dobara nahi hui.";
@@ -892,9 +929,14 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
     const fromAcc = draft.fromAccount || "Cash";
     const toAcc = draft.toAccount || "Bank Account";
     const de = buildDoubleEntry({ kind: "CONTRA", fromAccount: fromAcc, toAccount: toAcc, amount: t.total });
+    const invalid = await blockingInvariantError(client, de, toAcc, draft.date);
+    if (invalid) {
+      await botReply(client, invalid, false);
+      return;
+    }
     const count = await prisma.voucherDraft.count({ where: { clientId: client.id, kind: "CONTRA" } });
     const number = "CNT-" + String(count + 1).padStart(4, "0");
-    const voucher = await createVoucherOnce({
+    const voucher = await postVoucherAtomically({
       data: {
         workspaceId: client.workspaceId,
         clientId: client.id,
@@ -913,9 +955,18 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
         narration: draft.narration || draft.raw.slice(0, 240),
         lines: { create: [{ description: "Contra: " + fromAcc + " -> " + toAcc, amount: t.total.toFixed(2) }] },
       },
+    }, intakeId, {
+      workspaceId: client.workspaceId,
+      clientId: client.id,
+      actor: client.name || client.phone,
+      action: "CREATE_CONTRA",
+      voucherNumber: number,
+      waMessageId: waMessageId ?? null,
+      rawMessage: draft.raw,
+      payload: { fromAcc, toAcc, amount: t.total, entries: de.entries },
     });
-    await prisma.intake.update({ where: { id: intakeId }, data: { status: "POSTED" } });
     if (!voucher) {
+      await prisma.intake.update({ where: { id: intakeId }, data: { status: "POSTED" } });
       await botReply(client, ALREADY_SAVED_TEXT, false);
       return;
     }
@@ -936,7 +987,6 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
         payment_mode: draft.mode || null,
       },
     });
-    await recordAuditLog({ workspaceId: client.workspaceId, clientId: client.id, actor: client.name || client.phone, action: "CREATE_CONTRA", voucherId: voucher.id, voucherNumber: number, waMessageId: waMessageId ?? null, rawMessage: draft.raw, payload: { fromAcc, toAcc, amount: t.total, entries: de.entries } });
     await botReply(client, "✅ Contra save ho gaya: " + fromAcc + " -> " + toAcc + ", Rs " + t.total.toLocaleString("en-IN") + " (" + number + ").\nDr/Cr: " + formatDoubleEntryLines(de.entries));
     return;
   }
@@ -952,9 +1002,14 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
       businessState: client.gstin || client.businessState || "",
       partyState: draft.gstin || draft.partyState || "",
     });
+    const invalid = await blockingInvariantError(client, de, party, draft.date);
+    if (invalid) {
+      await botReply(client, invalid, false);
+      return;
+    }
     const count = await prisma.voucherDraft.count({ where: { clientId: client.id, kind } });
     const number = (kind === "CREDIT_NOTE" ? "CN-" : "DN-") + String(count + 1).padStart(4, "0");
-    const voucher = await createVoucherOnce({
+    const voucher = await postVoucherAtomically({
       data: {
         workspaceId: client.workspaceId,
         clientId: client.id,
@@ -978,9 +1033,18 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
         narration: draft.narration || draft.raw.slice(0, 240),
         lines: { create: [{ description: (kind === "CREDIT_NOTE" ? "Sales Return" : "Purchase Return") + " — " + party, amount: (de.gst?.taxable ?? t.taxable).toFixed(2), gstRate: String(draft.gstRate ?? 0) }] },
       },
+    }, intakeId, {
+      workspaceId: client.workspaceId,
+      clientId: client.id,
+      actor: client.name || client.phone,
+      action: "CREATE_" + kind,
+      voucherNumber: number,
+      waMessageId: waMessageId ?? null,
+      rawMessage: draft.raw,
+      payload: { party, amount: de.gst?.total ?? t.total, reference: draft.reference, entries: de.entries },
     });
-    await prisma.intake.update({ where: { id: intakeId }, data: { status: "POSTED" } });
     if (!voucher) {
+      await prisma.intake.update({ where: { id: intakeId }, data: { status: "POSTED" } });
       await botReply(client, ALREADY_SAVED_TEXT, false);
       return;
     }
@@ -1001,7 +1065,6 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
         payment_mode: draft.mode || null,
       },
     });
-    await recordAuditLog({ workspaceId: client.workspaceId, clientId: client.id, actor: client.name || client.phone, action: "CREATE_" + kind, voucherId: voucher.id, voucherNumber: number, waMessageId: waMessageId ?? null, rawMessage: draft.raw, payload: { party, amount: de.gst?.total ?? t.total, reference: draft.reference, entries: de.entries } });
     await botReply(client, "✅ " + (kind === "CREDIT_NOTE" ? "Credit Note" : "Debit Note") + " " + number + " ban gaya: " + party + ", Rs " + (de.gst?.total ?? t.total).toLocaleString("en-IN") + (draft.reference ? " (Ref: " + draft.reference + ")" : "") + ".\nDr/Cr: " + formatDoubleEntryLines(de.entries));
     return;
   }
@@ -1011,9 +1074,14 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
       return;
     }
     const de = buildDoubleEntry({ kind: "JOURNAL", lines: draft.journalLines });
+    const invalid = await blockingInvariantError(client, de, draft.journalLines[0].ledger, draft.date);
+    if (invalid) {
+      await botReply(client, invalid, false);
+      return;
+    }
     const count = await prisma.voucherDraft.count({ where: { clientId: client.id, kind: "JOURNAL" } });
     const number = "JRN-" + String(count + 1).padStart(4, "0");
-    const voucher = await createVoucherOnce({
+    const voucher = await postVoucherAtomically({
       data: {
         workspaceId: client.workspaceId,
         clientId: client.id,
@@ -1032,9 +1100,18 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
         narration: draft.narration || draft.raw.slice(0, 240),
         lines: { create: de.entries.map((e) => ({ description: e.side + " " + e.ledger, amount: e.amount.toFixed(2) })) },
       },
+    }, intakeId, {
+      workspaceId: client.workspaceId,
+      clientId: client.id,
+      actor: client.name || client.phone,
+      action: "CREATE_JOURNAL",
+      voucherNumber: number,
+      waMessageId: waMessageId ?? null,
+      rawMessage: draft.raw,
+      payload: { entries: de.entries },
     });
-    await prisma.intake.update({ where: { id: intakeId }, data: { status: "POSTED" } });
     if (!voucher) {
+      await prisma.intake.update({ where: { id: intakeId }, data: { status: "POSTED" } });
       await botReply(client, ALREADY_SAVED_TEXT, false);
       return;
     }
@@ -1055,13 +1132,11 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
         payment_mode: draft.mode || null,
       },
     });
-    await recordAuditLog({ workspaceId: client.workspaceId, clientId: client.id, actor: client.name || client.phone, action: "CREATE_JOURNAL", voucherId: voucher.id, voucherNumber: number, waMessageId: waMessageId ?? null, rawMessage: draft.raw, payload: { entries: de.entries } });
     await botReply(client, "✅ Journal " + number + " save ho gaya (Rs " + de.totalDebit.toLocaleString("en-IN") + ").\nDr/Cr: " + formatDoubleEntryLines(de.entries));
     return;
   }
   const party = await ensureParty(client, draft);
   if (draft.kind === "payment" || draft.kind === "receipt") {
-    await prisma.intake.update({ where: { id: intakeId }, data: { status: "POSTED" } });
     await saveLedger(
       client,
       { kind: draft.kind === "payment" ? "PAYMENT" : "RECEIPT", party, amount: t.total.toFixed(2), mode: mode === "Credit" ? "" : mode, date: draft.date },
@@ -1268,7 +1343,12 @@ async function saveLedger(
         gstRate: it.gstRate !== null && it.gstRate !== undefined ? String(it.gstRate) : "",
       }))
     : [{ description: label + " " + (entry.kind === "PAYMENT" ? "to " : "from ") + party, amount: entry.amount }];
-  const voucher = await createVoucherOnce({
+  const invalid = await blockingInvariantError(client, de, party, entry.date);
+  if (invalid) {
+    await botReply(client, invalid, false);
+    return;
+  }
+  const voucher = await postVoucherAtomically({
     data: {
       workspaceId: client.workspaceId,
       clientId: client.id,
@@ -1288,22 +1368,23 @@ async function saveLedger(
       narration: raw.slice(0, 240),
       lines: { create: ledgerLines },
     },
-  });
-  if (!voucher) {
-    await botReply(client, ALREADY_SAVED_TEXT, false);
-    return;
-  }
-  await recordAuditLog({
+  }, extra.intakeId, {
     workspaceId: client.workspaceId,
     clientId: client.id,
     actor: client.name || client.phone,
     action: "CREATE_" + entry.kind,
-    voucherId: voucher.id,
     voucherNumber: number,
     waMessageId: extra.waMessageId ?? null,
     rawMessage: raw,
     payload: { party, amount: numAmount, mode, entries: de.entries, fifo: fifo?.summaryText },
   });
+  if (!voucher) {
+    if (extra.intakeId) {
+      await prisma.intake.update({ where: { id: extra.intakeId }, data: { status: "POSTED" } });
+    }
+    await botReply(client, ALREADY_SAVED_TEXT, false);
+    return;
+  }
   let cashWarn = "";
   if (entry.kind === "PAYMENT" && modeKey === "cash") {
     const { cash } = await computeCashAndBankBalances(client.id);

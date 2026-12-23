@@ -1,7 +1,12 @@
 import "server-only";
 
+import { Prisma } from "@prisma/client";
+
 import { prisma } from "@/lib/db";
 import { buildReversalEntries, type DoubleEntryLine } from "@/lib/accounting/engine";
+
+/** Either the normal client or a transaction client, so callers can compose larger atomic writes. */
+export type PrismaLike = Prisma.TransactionClient;
 
 /** Draft TTL: 30 minutes so an old draft is never accidentally committed hours later. */
 export const DRAFT_TTL_MS = 30 * 60 * 1000;
@@ -189,8 +194,8 @@ export async function createReversalVoucher(input: {
   originalVoucherId: string;
   waMessageId?: string | null;
   reason?: string;
-}): Promise<{ reversalId: string; reversalNumber: string } | null> {
-  const original = await prisma.voucherDraft.findFirst({
+}, db: PrismaLike = prisma): Promise<{ reversalId: string; reversalNumber: string } | null> {
+  const original = await db.voucherDraft.findFirst({
     where: { id: input.originalVoucherId, workspaceId: input.workspaceId, clientId: input.clientId },
   });
   if (!original) return null;
@@ -207,7 +212,7 @@ export async function createReversalVoucher(input: {
         ]);
 
   const reversalNumber = "REV-" + original.voucherNumber;
-  const created = await prisma.voucherDraft.create({
+  const created = await db.voucherDraft.create({
     data: {
       workspaceId: input.workspaceId,
       clientId: input.clientId,
@@ -233,7 +238,7 @@ export async function createReversalVoucher(input: {
     },
   });
 
-  await prisma.voucherDraft.update({
+  await db.voucherDraft.update({
     where: { id: original.id },
     data: { status: "CANCELLED" },
   });

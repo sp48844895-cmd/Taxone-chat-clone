@@ -64,8 +64,7 @@ function resolvePeriod(text: string, now: Date, defaultToday = false): { from: s
   return { from: start, to: end, label: "Is mahine (" + start + " se " + end + ")" };
 }
 
-/** Records an immutable entry in AccountingAuditLog. */
-export async function recordAuditLog(input: {
+export type AuditLogInput = {
   workspaceId: string;
   clientId?: string | null;
   actor: string;
@@ -76,25 +75,36 @@ export async function recordAuditLog(input: {
   rawMessage?: string;
   payload?: Prisma.InputJsonValue;
   result?: string;
-}): Promise<void> {
-  await prisma.accountingAuditLog
-    .create({
-      data: {
-        workspaceId: input.workspaceId,
-        clientId: input.clientId ?? null,
-        actor: input.actor,
-        action: input.action,
-        voucherId: input.voucherId ?? null,
-        voucherNumber: input.voucherNumber ?? "",
-        waMessageId: input.waMessageId ?? null,
-        rawMessage: (input.rawMessage ?? "").slice(0, 500),
-        payload: input.payload,
-        result: input.result ?? "OK",
-      },
-    })
-    .catch((err) => {
-      console.warn("[audit] could not write AccountingAuditLog:", err instanceof Error ? err.message : err);
-    });
+};
+
+export function auditLogData(input: AuditLogInput) {
+  return {
+    workspaceId: input.workspaceId,
+    clientId: input.clientId ?? null,
+    actor: input.actor,
+    action: input.action,
+    voucherId: input.voucherId ?? null,
+    voucherNumber: input.voucherNumber ?? "",
+    waMessageId: input.waMessageId ?? null,
+    rawMessage: (input.rawMessage ?? "").slice(0, 500),
+    payload: input.payload,
+    result: input.result ?? "OK",
+  };
+}
+
+/**
+ * Records an immutable entry in AccountingAuditLog. Pass the transaction client when the
+ * voucher is written in a transaction: there the audit row must fail the whole save rather
+ * than be dropped, so a committed entry can never end up with no audit trail.
+ */
+export async function recordAuditLog(input: AuditLogInput, tx?: Prisma.TransactionClient): Promise<void> {
+  if (tx) {
+    await tx.accountingAuditLog.create({ data: auditLogData(input) });
+    return;
+  }
+  await prisma.accountingAuditLog.create({ data: auditLogData(input) }).catch((err) => {
+    console.warn("[audit] could not write AccountingAuditLog:", err instanceof Error ? err.message : err);
+  });
 }
 
 /** Checks if any touched stock items dropped to or below their lowStock threshold. */
