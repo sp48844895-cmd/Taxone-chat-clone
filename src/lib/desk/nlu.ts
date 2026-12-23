@@ -793,7 +793,9 @@ export function nextQuestion(draft: EntryDraft): { field: AskField; text: string
     if (item?.qty) {
       return { field: "amount", text: item.name + " ka rate kitna hai? (jaise per " + (item.unit || "pcs") + " 50) ya total amount likhiye." };
     }
-    return { field: "amount", text: "Amount kitna hai? (jaise 1 lac, 50k, 11800)" };
+    const who = draft.party ? draft.party + " wali " : "";
+    const what = rule ? rule.label.toLowerCase() : "entry";
+    return { field: "amount", text: who + what + " kitne ki hui? Total amount ya item aur quantity likh dijiye." };
   }
   if (!billEntry && !draft.party && needsPartyKind(draft.kind)) {
     return { field: "party", text: "Party ka naam kya hai?" };

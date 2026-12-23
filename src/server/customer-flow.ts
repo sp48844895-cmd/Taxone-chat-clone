@@ -12,12 +12,12 @@ import { allocateBillsFifo, buildDoubleEntry, explainVoucherInPlainHindi, format
 import { isCasualConversationMessage, matchExactControlCommand, routeMessageWithTools } from "@/lib/ai/router";
 import { exactControl, liveAiConfigured, parseButtonAction, understandLiveTurn } from "@/lib/ai/live-turn";
 import { wordQuestion } from "@/lib/ai/ask-wording";
-import { ruleFor } from "@/lib/desk/voucher-rules";
+import { movesStockKind, ruleFor } from "@/lib/desk/voucher-rules";
 import { resolveItemHsnAndGst } from "@/lib/accounting/hsn";
 import { applySpecHsnReply, billNeedsHsn, hsnSettled, HSN_BUTTONS, hsnAskText, nextHsnQuestion, specHsnFields } from "@/lib/accounting/hsn-flow";
 import { applyPurchaseConfirmTurn, inPurchaseConfirmFlow, preparePurchaseConfirm, purchaseReadyToSave, resetPurchaseConfirm } from "@/lib/desk/purchase-confirm";
 import { openingStockValue, stockDraftStep } from "@/lib/stock/intake-step";
-import { extractExplicitPrice, priceItemBill, hasMoneyWord, findStockRow } from "@/lib/desk/item-bill";
+import { extractExplicitPrice, priceItemBill, priceLinesFromSavedRates, hasMoneyWord, findStockRow } from "@/lib/desk/item-bill";
 import { readModeAnswer } from "@/lib/desk/voucher-merge";
 import { resolvePurchasePurpose, readPurposeAnswer, purposeFromWords, flowImpactLines, fixedAssetLedger } from "@/lib/accounting/transaction-flow";
 import { mergeVoucherTurn } from "@/lib/desk/voucher-merge";
@@ -633,35 +633,47 @@ function hasEntryFields(extraction: Extraction): boolean {
  * draft. A saved code counts as confirmed: the user approved it when the item was created.
  */
 async function applySavedItemTax(client: CustomerClient, draft: EntryDraft): Promise<EntryDraft> {
-  const settled = hsnSettled({ hsn: draft.hsn ?? "", hsnConfirmed: Boolean(draft.hsnConfirmed), hsnSkipped: Boolean(draft.hsnSkipped) });
-  if (!billNeedsHsn(draft.kind) || settled) return draft;
-  const line = draft.items?.[0];
-  const itemName = (line?.name || "").trim();
-  if (!itemName) return draft;
-  const rows = await prisma.stockItem.findMany({
-    where: { clientId: client.id },
-    select: { name: true, modelName: true, aliases: true, unit: true, hsn: true, gstRate: true, salePrice: true, purchasePrice: true },
-    take: 200,
-  });
-  const row = findStockRow(
-    itemName,
-    rows.map((i) => ({
-      name: i.name,
-      modelName: i.modelName || undefined,
-      aliases: i.aliases,
-      unit: i.unit,
-      hsn: i.hsn || undefined,
-      gstRate: Number(i.gstRate),
-      salePrice: Number(i.salePrice),
-      purchasePrice: Number(i.purchasePrice),
-    })),
-  );
-  if (!row?.hsn) return draft;
-  const savedGst = Number(row.gstRate);
-  const next: EntryDraft = { ...draft, hsn: row.hsn, hsnConfirmed: true };
-  if (next.gstRate === null && savedGst > 0) next.gstRate = savedGst;
-  if (line) {
-    next.items = [{ ...line, hsn: line.hsn || row.hsn, gstRate: line.gstRate ?? (savedGst > 0 ? savedGst : null) }, ...(draft.items ?? []).slice(1)];
+  const lines = draft.items ?? [];
+  if (!lines.some((l) => l.name?.trim())) return draft;
+  const rows = (
+    await prisma.stockItem.findMany({
+      where: { clientId: client.id },
+      select: { name: true, modelName: true, aliases: true, unit: true, hsn: true, gstRate: true, salePrice: true, purchasePrice: true },
+      take: 200,
+    })
+  ).map((i) => ({
+    name: i.name,
+    modelName: i.modelName || undefined,
+    aliases: i.aliases,
+    unit: i.unit,
+    hsn: i.hsn || undefined,
+    gstRate: Number(i.gstRate),
+    salePrice: Number(i.salePrice),
+    purchasePrice: Number(i.purchasePrice),
+  }));
+  if (!rows.length) return draft;
+
+  let next: EntryDraft = draft;
+
+  // Rates the business already saved: a known item should be priced, not asked about.
+  if (!draft.amount && movesStockKind(draft.kind)) {
+    const priced = priceLinesFromSavedRates(lines, rows, draft.kind);
+    if (priced) next = { ...next, items: priced.lines, amount: priced.total };
+  }
+
+  // A code the user approved when the item was created never needs approving again.
+  const settled = hsnSettled({ hsn: next.hsn ?? "", hsnConfirmed: Boolean(next.hsnConfirmed), hsnSkipped: Boolean(next.hsnSkipped) });
+  if (billNeedsHsn(next.kind) && !settled) {
+    const first = next.items?.[0];
+    const row = first?.name ? findStockRow(first.name, rows) : null;
+    if (row?.hsn) {
+      const savedGst = Number(row.gstRate);
+      next = { ...next, hsn: row.hsn, hsnConfirmed: true };
+      if (next.gstRate === null && savedGst > 0) next.gstRate = savedGst;
+      if (first) {
+        next.items = [{ ...first, hsn: first.hsn || row.hsn, gstRate: first.gstRate ?? (savedGst > 0 ? savedGst : null) }, ...(next.items ?? []).slice(1)];
+      }
+    }
   }
   return next;
 }

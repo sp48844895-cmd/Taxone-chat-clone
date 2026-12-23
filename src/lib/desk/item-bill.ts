@@ -47,6 +47,38 @@ export function findStockRow(name: string, rows: StockPriceRow[]): StockPriceRow
  * "1.5 ton AC 35000/-" -> 35000
  * Never grabs leading size/weight/model numbers like "3 pound" or "2 kg" or "1.5 ton".
  */
+/**
+ * Prices item lines from rates the business already saved, so a known product never has to
+ * be asked about again. Returns null when any counted line has no rate anywhere, because a
+ * half-priced bill is worse than one question.
+ */
+export function priceLinesFromSavedRates(
+  lines: ItemBillLine[],
+  rows: StockPriceRow[],
+  kind: string,
+): { lines: ItemBillLine[]; total: number } | null {
+  if (!lines.length) return null;
+  const sale = kind !== "purchase";
+  const priced = lines.map((line) => {
+    if (!line.qty) return line;
+    const row = line.name ? findStockRow(line.name, rows) : null;
+    const saved = row ? (sale ? row.salePrice || row.purchasePrice : row.purchasePrice || row.salePrice) : 0;
+    const rate = line.rate && line.rate > 0 ? line.rate : saved > 0 ? saved : null;
+    if (rate === null) return line;
+    return {
+      ...line,
+      rate,
+      unit: line.unit || row?.unit || "pcs",
+      hsn: line.hsn || row?.hsn || undefined,
+      gstRate: line.gstRate ?? (row?.gstRate || null),
+      amount: round2(line.qty * rate),
+    };
+  });
+  if (priced.some((line) => line.qty && !((line.amount ?? 0) > 0))) return null;
+  const total = round2(priced.reduce((sum, line) => sum + (line.amount ?? 0), 0));
+  return total > 0 ? { lines: priced, total } : null;
+}
+
 export function extractExplicitPrice(text: string): number | null {
   if (!text) return null;
   // Pattern 1: number directly followed by rs/rs./₹/rupees/rupaye/inr//- (with or without space)
