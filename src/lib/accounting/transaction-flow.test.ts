@@ -14,7 +14,7 @@ import { confirmationText, emptyEntryDraft, nextQuestion, type EntryDraft } from
 import { buildDoubleEntry } from "@/lib/accounting/engine";
 
 function purchase(over: Partial<EntryDraft> = {}): EntryDraft {
-  return { ...emptyEntryDraft("purchase"), kind: "purchase", amount: 5000, date: "2026-12-21", ...over };
+  return { ...emptyEntryDraft("purchase"), kind: "purchase", amount: 5000, date: "2026-12-21", hsn: "9403", hsnConfirmed: true, ...over };
 }
 
 test("business-use words classify a purchase as fixed asset", () => {

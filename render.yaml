@@ -1,0 +1,47 @@
+# Practiq desk — one-click deploy on Render.
+# 1. Push this file to GitHub (default branch or set `branch` below).
+# 2. https://dashboard.render.com/blueprints → New Blueprint → connect the repo.
+# 3. After first deploy: set APP_URL to https://<your-service>.onrender.com
+# 4. WhatsApp live: WHATSAPP_MODE=live, Meta tokens, webhook = APP_URL/api/webhooks/whatsapp
+# Do not run db:seed in production (demo data only).
+
+databases:
+  - name: practiq-db
+    region: singapore
+    plan: free
+    databaseName: practiq
+    user: practiq
+
+services:
+  - type: web
+    name: practiq
+    runtime: node
+    region: singapore
+    plan: starter
+    buildCommand: npm ci && npx prisma generate && npm run build
+    startCommand: npm run db:deploy && npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "22.12.0"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: practiq-db
+          property: connectionString
+      - key: DIRECT_URL
+        fromDatabase:
+          name: practiq-db
+          property: connectionString
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: WHATSAPP_MODE
+        value: mock
+      - key: WHATSAPP_VERIFY_TOKEN
+        generateValue: true
+      - key: WHATSAPP_WORKSPACE_SLUG
+        value: sharma-associates
+      - key: AI_MODE
+        value: mock
+      # Set to the public https origin after the first successful deploy.
+      - key: APP_URL
+        sync: false

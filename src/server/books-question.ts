@@ -162,6 +162,10 @@ export async function sendVoucherInvoice(client: Client, voucherId: string): Pro
       await botReply(client, "Is bill ka PDF nahi mila. Koi aur invoice number try karein.", false);
       return;
     }
+    if ((invoice.kind === "SALES" || invoice.kind === "PURCHASE") && invoice.items.some((item) => !item.hsn)) {
+      await botReply(client, "Invoice tabhi banega jab HSN confirm ho. What is the HSN code for this product?", false);
+      return;
+    }
     const pdf = taxInvoicePdf(invoice);
     const filename = (invoice.number || "invoice").replace(/[^A-Za-z0-9-_]/g, "_") + ".pdf";
     const caption = invoice.title + " " + invoice.number + " · " + invoice.buyer.name + " · " + money(invoice.totals.grand);

@@ -9,7 +9,7 @@ import { cn } from "cn";
 
 import { api } from "./api";
 import { detailsText } from "@/lib/money/details";
-import { Page, Panel, StatCard, inr, shortDate } from "./ui-kit";
+import { DeskHeading, Page, Panel, StatCard, StatsGrid, inr, shortDate } from "./ui-kit";
 
 type MoneyType = "INCOME" | "EXPENSE";
 type Entry = { id: string; clientId: string; clientName: string; type: MoneyType; amount: number; category: string; date: string; mode: string; party: string; notes: string; source: string; hasFile: boolean; reference: string; bankName: string; bankType: string };
@@ -35,7 +35,7 @@ type Payload = {
 };
 type Form = { id?: string; clientId: string; type: MoneyType; amount: string; category: string; newCategory: string; date: string; mode: string; party: string; notes: string; reference: string; bankName: string; bankType: string };
 const BANK_TYPE_OPTIONS: [string, string][] = [["", "Not sure"], ["Cheque", "Cheque"], ["NEFT", "NEFT"], ["RTGS", "RTGS"], ["IMPS", "IMPS"], ["Transfer", "Transfer / Online"], ["Card", "Card"]];
-const INPUT = "h-9 rounded-lg border bg-card px-2 text-sm font-normal text-foreground";
+const INPUT = "form-input";
 
 const NEW_CATEGORY = "__new__";
 
@@ -150,44 +150,69 @@ export function MoneyScreen({ preset }: { preset?: MoneyType }) {
   const breakdown = s?.byCategory[breakdownType] ?? [];
   const breakdownTotal = breakdownType === "INCOME" ? s?.income ?? 0 : s?.expense ?? 0;
 
+  const pageTitle = preset === "INCOME" ? "Income" : preset === "EXPENSE" ? "Expenses" : "Income & Expense";
+  const pageSubtitle = preset === "INCOME" ? "Money received" : preset === "EXPENSE" ? "Money spent" : "Track cash in and out with charts and categories";
+
   return (
     <Page wide>
-      <section className="flex flex-wrap items-end gap-3 rounded-xl border bg-card p-4">
+      <DeskHeading title={pageTitle} subtitle={pageSubtitle} />
+
+      <section className="glass-panel desk-filter-panel">
         {!preset ? (
-          <div className="flex rounded-lg border p-0.5">
-            {([["", "All"], ["INCOME", "Income"], ["EXPENSE", "Expense"]] as const).map(([value, label]) => (
-              <button key={label} type="button" onClick={() => { setType(value); setCategory(""); }} className={cn("h-8 rounded-md px-3 text-sm font-bold", type === value ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted")}>{label}</button>
-            ))}
+          <div className="desk-filter-chips" style={{ paddingBottom: 0 }}>
+            <div className="type-selector" style={{ marginBottom: 0 }}>
+              {([["", "All"], ["INCOME", "Income"], ["EXPENSE", "Expense"]] as const).map(([value, label]) => (
+                <button key={label} type="button" onClick={() => { setType(value); setCategory(""); }} className={cn("type-chip", type === value && "type-chip-active")}>{label}</button>
+              ))}
+            </div>
           </div>
         ) : null}
-        {multiClient ? <Field label="Client"><Select value={clientId} onChange={setClientId} options={[["", "All clients"], ...(data?.clients ?? []).map((client) => [client.id, client.name] as [string, string])]} /></Field> : null}
-        <Field label="From"><input type="date" className="h-9 rounded-lg border bg-card px-2 text-sm font-normal text-foreground" value={range.from} onChange={(event) => event.target.value && setRange({ ...range, from: event.target.value })} /></Field>
-        <Field label="To"><input type="date" className="h-9 rounded-lg border bg-card px-2 text-sm font-normal text-foreground" value={range.to} onChange={(event) => event.target.value && setRange({ ...range, to: event.target.value })} /></Field>
-        <Field label="Category"><Select value={category} onChange={setCategory} options={[["", "All categories"], ...categoryOptions.map((name) => [name, name] as [string, string])]} /></Field>
-        <Field label="Mode"><Select value={mode} onChange={setMode} options={[["", "All modes"], ...(data?.modes ?? ["Cash", "UPI", "Bank"]).map((item) => [item, item] as [string, string])]} /></Field>
-        <Field label="Search"><input className="h-9 w-40 rounded-lg border bg-card px-2 text-sm font-normal text-foreground" placeholder="Party, note or UTR / ref" value={q} onChange={(event) => setQ(event.target.value)} /></Field>
-        <div className="ml-auto flex flex-wrap gap-2">
-          <Button variant="outline" render={<a href={exportBase + "&format=csv"} />}><Download />CSV</Button>
-          <Button variant="outline" render={<a href={exportBase + "&format=xlsx"} />}><Download />Excel</Button>
-          {data?.canEdit ? <Button variant="outline" onClick={() => setShowCategories(true)}><Tags />Categories</Button> : null}
-          {data?.canEdit && preset !== "EXPENSE" ? <Button variant={preset === "INCOME" ? "default" : "outline"} onClick={() => openNew("INCOME")}><Plus />Income</Button> : null}
-          {data?.canEdit && preset !== "INCOME" ? <Button onClick={() => openNew("EXPENSE")}><Plus />Expense</Button> : null}
+        <div className="desk-filter-grid">
+          {multiClient ? <Field label="Client"><Select className="filter-select" value={clientId} onChange={setClientId} options={[["", "All clients"], ...(data?.clients ?? []).map((client) => [client.id, client.name] as [string, string])]} /></Field> : null}
+          <Field label="From"><input type="date" className="filter-date form-input" value={range.from} onChange={(event) => event.target.value && setRange({ ...range, from: event.target.value })} /></Field>
+          <Field label="To"><input type="date" className="filter-date form-input" value={range.to} onChange={(event) => event.target.value && setRange({ ...range, to: event.target.value })} /></Field>
+          <Field label="Category"><Select className="filter-select" value={category} onChange={setCategory} options={[["", "All categories"], ...categoryOptions.map((name) => [name, name] as [string, string])]} /></Field>
+          <Field label="Mode"><Select className="filter-select" value={mode} onChange={setMode} options={[["", "All modes"], ...(data?.modes ?? ["Cash", "UPI", "Bank"]).map((item) => [item, item] as [string, string])]} /></Field>
+          <Field label="Search"><input className="form-input search-input" style={{ paddingLeft: "0.75rem" }} placeholder="Party, note or UTR" value={q} onChange={(event) => setQ(event.target.value)} /></Field>
         </div>
-        <div className="flex w-full flex-wrap gap-1.5">
+        <div className="desk-filter-actions">
+          <a href={exportBase + "&format=csv"} className="btn btn-secondary"><Download size={16} /> CSV</a>
+          <a href={exportBase + "&format=xlsx"} className="btn btn-secondary"><Download size={16} /> Excel</a>
+          {data?.canEdit ? (
+            <button type="button" className="btn btn-secondary" onClick={() => setShowCategories(true)}>
+              <Tags size={16} /> Categories
+            </button>
+          ) : null}
+          {data?.canEdit && preset !== "EXPENSE" ? (
+            <button type="button" className={cn("btn", preset === "INCOME" ? "btn-primary" : "btn-secondary")} onClick={() => openNew("INCOME")}>
+              <Plus size={16} /> Income
+            </button>
+          ) : null}
+          {data?.canEdit && preset !== "INCOME" ? (
+            <button type="button" className="btn btn-primary" onClick={() => openNew("EXPENSE")}>
+              <Plus size={16} /> Expense
+            </button>
+          ) : null}
+        </div>
+        <div className="desk-filter-chips">
           {([["month", "This month"], ["last", "Last month"], ["30", "Last 30 days"], ["fy", "This FY"], ["all", "All time"]] as const).map(([kind, label]) => {
             const next = quickRange(kind);
             const active = next.from === range.from && next.to === range.to;
-            return <button key={kind} type="button" onClick={() => setRange(next)} className={cn("rounded-full border px-3 py-1 text-xs font-bold", active ? "border-primary bg-primary/10 text-primary" : "text-muted-foreground hover:bg-muted")}>{label}</button>;
+            return (
+              <button key={kind} type="button" onClick={() => setRange(next)} className={cn("type-chip", active && "type-chip-active")}>
+                {label}
+              </button>
+            );
           })}
         </div>
       </section>
 
-      <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <StatsGrid>
         <StatCard label="Income" value={inr(s?.income ?? 0)} hint={(s?.incomeCount ?? 0) + " entries"} icon={ArrowDownCircle} tone="primary" />
         <StatCard label="Expense" value={inr(s?.expense ?? 0)} hint={(s?.expenseCount ?? 0) + " entries"} icon={ArrowUpCircle} tone="warning" />
         <StatCard label={(s?.net ?? 0) >= 0 ? "Net profit" : "Net loss"} value={inr(Math.abs(s?.net ?? 0))} hint={s && s.income > 0 ? "Expense is " + Math.round((s.expense / s.income) * 100) + "% of income" : "Income minus expense"} icon={Scale} tone="info" />
         <StatCard label="Entries" value={String(data?.total ?? 0)} hint={shortDate(range.from) + " – " + shortDate(range.to)} icon={Tags} tone="whatsapp" />
-      </section>
+      </StatsGrid>
 
       <section className="grid gap-4 lg:grid-cols-[2fr_1fr]">
         <Panel title="Income vs expense" subtitle={(data?.series.length ?? 0) > 0 && (data?.series[0]?.key.length ?? 0) === 7 ? "By month" : "By day"}>
@@ -219,38 +244,50 @@ export function MoneyScreen({ preset }: { preset?: MoneyType }) {
         </Panel>
       </section>
 
-      <section className="overflow-hidden rounded-xl border bg-card">
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[860px] text-left text-sm">
-            <thead className="bg-surface-low text-xs font-bold text-muted-foreground">
+      <section className="glass-panel overflow-hidden">
+        <div className="table-scroll">
+          <table className="data-table">
+            <thead>
               <tr>
-                <th className="px-5 py-3">Date</th>
-                <th className="px-3 py-3">Type</th>
-                <th className="px-3 py-3">Category</th>
-                <th className="px-3 py-3">Party / Notes</th>
-                <th className="px-3 py-3">Mode</th>
-                <th className="px-3 py-3 text-right">Amount</th>
-                <th className="px-5 py-3 text-right">Actions</th>
+                <th>Date</th>
+                <th>Type</th>
+                <th>Category</th>
+                <th className="td-client">Party / Notes</th>
+                <th>Mode</th>
+                <th>Amount</th>
+                <th>Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y">
+            <tbody>
               {data?.entries.map((entry) => (
-                <tr key={entry.id} className="hover:bg-surface-low">
-                  <td className="num px-5 py-3 whitespace-nowrap">{shortDate(entry.date)}</td>
-                  <td className="px-3 py-3"><span className={cn("rounded-full px-2 py-0.5 text-xs font-bold", entry.type === "INCOME" ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" : "bg-rose-500/15 text-rose-700 dark:text-rose-300")}>{entry.type === "INCOME" ? "Income" : "Expense"}</span></td>
-                  <td className="px-3 py-3 font-bold">{entry.category}</td>
-                  <td className="max-w-[320px] px-3 py-3">
+                <tr key={entry.id}>
+                  <td className="num whitespace-nowrap">{shortDate(entry.date)}</td>
+                  <td><span className={cn("type-badge", entry.type === "INCOME" ? "text-emerald-700 dark:text-emerald-300" : "text-rose-700 dark:text-rose-300")}>{entry.type === "INCOME" ? "Income" : "Expense"}</span></td>
+                  <td style={{ fontWeight: 600 }}>{entry.category}</td>
+                  <td className="td-client">
                     <span className="block truncate">{entry.party || <span className="text-muted-foreground">—</span>}</span>
                     {entry.notes ? <span className="block truncate text-xs text-muted-foreground">{entry.notes}</span> : null}
                     {multiClient ? <span className="block text-xs text-muted-foreground">{entry.clientName}</span> : null}
                   </td>
-                  <td className="px-3 py-3">{entry.mode}{detailsText(entry.mode, entry) ? <span className="block text-xs text-muted-foreground">{detailsText(entry.mode, entry)}</span> : null}{entry.source === "WHATSAPP" ? <span className="ml-1 text-xs text-muted-foreground">· WhatsApp</span> : null}</td>
-                  <td className={cn("num px-3 py-3 text-right font-mono text-[13px] font-bold", entry.type === "INCOME" ? "text-emerald-700 dark:text-emerald-300" : "text-rose-700 dark:text-rose-300")}>{entry.type === "INCOME" ? "+" : "−"}{inr(entry.amount, 2)}</td>
-                  <td className="px-5 py-3">
+                  <td>{entry.mode}{detailsText(entry.mode, entry) ? <span className="block text-xs text-muted-foreground">{detailsText(entry.mode, entry)}</span> : null}{entry.source === "WHATSAPP" ? <span className="ml-1 text-xs text-muted-foreground">· WhatsApp</span> : null}</td>
+                  <td className={cn("num font-bold", entry.type === "INCOME" ? "text-emerald-700 dark:text-emerald-300" : "text-rose-700 dark:text-rose-300")}>{entry.type === "INCOME" ? "+" : "−"}{inr(entry.amount, 2)}</td>
+                  <td>
                     <div className="flex justify-end gap-1">
-                      {entry.hasFile ? <Button variant="ghost" size="icon-sm" aria-label="Open bill" render={<a href={"/api/money/" + entry.id + "/file"} target="_blank" rel="noreferrer" />}><Paperclip /></Button> : null}
-                      {data.canEdit ? <Button variant="ghost" size="icon-sm" aria-label="Edit" onClick={() => openEdit(entry)}><Pencil /></Button> : null}
-                      {data.canEdit ? <Button variant="ghost" size="icon-sm" aria-label="Delete" onClick={() => void remove(entry)}><Trash2 /></Button> : null}
+                      {entry.hasFile ? (
+                        <a href={"/api/money/" + entry.id + "/file"} target="_blank" rel="noreferrer" className="icon-btn-blue" aria-label="Open bill">
+                          <Paperclip size={15} />
+                        </a>
+                      ) : null}
+                      {data.canEdit ? (
+                        <button type="button" className="icon-btn-blue" aria-label="Edit" onClick={() => openEdit(entry)}>
+                          <Pencil size={15} />
+                        </button>
+                      ) : null}
+                      {data.canEdit ? (
+                        <button type="button" className="icon-btn-red" aria-label="Delete" onClick={() => void remove(entry)}>
+                          <Trash2 size={15} />
+                        </button>
+                      ) : null}
                     </div>
                   </td>
                 </tr>
@@ -260,7 +297,7 @@ export function MoneyScreen({ preset }: { preset?: MoneyType }) {
             </tbody>
           </table>
         </div>
-        {data && data.total > data.entries.length ? <p className="border-t bg-surface-low px-5 py-3 text-xs text-muted-foreground">Showing the latest {data.entries.length} of {data.total} entries. Export to see all.</p> : null}
+        {data && data.total > data.entries.length ? <p className="table-header page-subtitle" style={{ margin: 0, borderTop: "1px solid var(--border)" }}>Showing the latest {data.entries.length} of {data.total} entries. Export to see all.</p> : null}
       </section>
 
       {form ? (
@@ -391,11 +428,15 @@ export function Modal({ title, onClose, children }: { title: string; onClose: ()
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
   return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-black/40 p-4" onClick={onClose}>
-      <div role="dialog" aria-modal="true" aria-label={title} className="max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-xl border bg-card p-5 shadow-xl" onClick={(event) => event.stopPropagation()}>
-        <div className="mb-4 flex items-center justify-between">
-          <h2 className="font-display text-xl font-semibold">{title}</h2>
-          <Button variant="ghost" size="icon-sm" aria-label="Close" onClick={onClose}><X /></Button>
+    <div className="modal-overlay" onClick={onClose} role="presentation">
+      <div role="dialog" aria-modal="true" aria-label={title} className="modal-content" style={{ maxWidth: 520, width: "100%", maxHeight: "90dvh", overflowY: "auto" }} onClick={(event) => event.stopPropagation()}>
+        <div className="mb-4 flex items-center justify-between gap-2">
+          <h2 className="page-title" style={{ fontSize: "1.25rem", margin: 0 }}>
+            {title}
+          </h2>
+          <button type="button" className="icon-btn-red" aria-label="Close" onClick={onClose}>
+            <X size={16} />
+          </button>
         </div>
         {children}
       </div>
@@ -404,13 +445,22 @@ export function Modal({ title, onClose, children }: { title: string; onClose: ()
 }
 
 export function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return <label className="grid gap-1 text-xs font-bold text-muted-foreground">{label}{children}</label>;
+  return (
+    <label className="form-group">
+      <span className="form-label">{label}</span>
+      {children}
+    </label>
+  );
 }
 
-export function Select({ value, onChange, options }: { value: string; onChange: (value: string) => void; options: [string, string][] }) {
+export function Select({ value, onChange, options, className }: { value: string; onChange: (value: string) => void; options: [string, string][]; className?: string }) {
   return (
-    <select className="h-9 min-w-36 rounded-lg border bg-card px-2 text-sm font-normal text-foreground" value={value} onChange={(event) => onChange(event.target.value)}>
-      {options.map(([id, label]) => <option key={id || label} value={id}>{label}</option>)}
+    <select className={cn("form-input filter-select", className)} value={value} onChange={(event) => onChange(event.target.value)}>
+      {options.map(([id, label]) => (
+        <option key={id || label} value={id}>
+          {label}
+        </option>
+      ))}
     </select>
   );
 }

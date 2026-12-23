@@ -44,7 +44,9 @@ import {
   type StockRow,
 } from "@/lib/stock/report";
 import { clientScope, type Viewer } from "@/server/access";
-import { botReply } from "@/server/bot-reply";
+import { applySpecHsnReply, HSN_BUTTONS, hsnAskText, nextHsnQuestion, specHsnFields } from "@/lib/accounting/hsn-flow";
+import { stockDraftStep } from "@/lib/stock/intake-step";
+import { botReply, botReplyWithButtons } from "@/server/bot-reply";
 import { ChatError } from "@/server/errors";
 
 type Target = { id: string; workspaceId: string; phone: string; name: string };
@@ -53,6 +55,7 @@ type NewLine = { name: string; qty: number; unit: string; rate: number | null; g
 
 export type StockAction =
   | { op: "add_item"; spec: ItemSpec }
+  | { op: "add_item_batch"; category: string; specs: ItemSpec[] }
   | { op: "move"; itemId: string; name: string; dir: "IN" | "OUT"; qty: number; rate: number | null; reason: string; date: string }
   | { op: "adjust"; itemId: string; name: string; target: number; reason: string; date: string }
   | { op: "set"; itemId: string; name: string; field: ItemField; value: string | number | string[]; per?: string }
@@ -272,6 +275,10 @@ async function startStockIntake(client: Target, action: StockAction, raw: string
 
 async function ask(client: Target, action: StockAction, text: string, raw: string) {
   await startStockIntake(client, action, raw);
+  if (action.op === "add_item") {
+    await showPending(client, action, text);
+    return;
+  }
   await botReply(client, text + ASK_SAVE, false);
 }
 
@@ -397,6 +404,10 @@ async function runStockCommand(client: Target, command: NonNullable<ReturnType<t
       await offerItem(client, command.spec, rows, body);
       return true;
     }
+    case "add_item_batch": {
+      await offerItemBatch(client, command.category, command.specs, rows, body);
+      return true;
+    }
     case "move": {
       const row = await pick(client, command.name, rows);
       if (!row) return true;
@@ -482,6 +493,30 @@ function fieldValue(row: StockRow, field: ItemField): string {
   return fieldText(field, row[field] as string | number | string[]);
 }
 
+function batchSummaryText(category: string, specs: ItemSpec[]): string {
+  const title = specs.length === 1 ? "📦 *Naya item*" : `📦 *${specs.length} naye items*`;
+  const cat = category ? ` (${category})` : "";
+  const lines = specs.map((spec, index) => {
+    const qty = spec.opening != null ? qtyText(spec.opening, spec.unit || "pcs") : "?";
+    const rate = spec.salePrice != null ? " @ " + rupees(spec.salePrice) : "";
+    return `${index + 1}. *${spec.name}* — ${qty}${rate}`;
+  });
+  return title + cat + "\n\n" + lines.join("\n");
+}
+
+async function offerItemBatch(client: Target, category: string, specs: ItemSpec[], rows: StockRow[], raw: string) {
+  const fresh = specs.filter((spec) => !rows.some((row) => normalizeName(row.name) === normalizeName(spec.name)));
+  const skipped = specs.length - fresh.length;
+  if (!fresh.length) {
+    await botReply(client, "Ye items pehle se stock me hain.", false);
+    return;
+  }
+  const note = skipped ? `\n\n(${skipped} naam pehle se list me — unhe chhod diya.)` : "";
+  const cat = category && fresh.every((spec) => !spec.category) ? category : category;
+  const withCat = fresh.map((spec) => (cat && !spec.category ? { ...spec, category: cat } : spec));
+  await ask(client, { op: "add_item_batch", category: cat, specs: withCat }, batchSummaryText(cat, withCat) + note, raw);
+}
+
 async function offerItem(client: Target, spec: ItemSpec, rows: StockRow[], raw: string) {
   if (!spec.name || isFillerItemName(spec.name)) {
     await startStockIntake(client, { op: "add_item", spec: { ...spec, name: "" } }, raw);
@@ -510,6 +545,8 @@ function draftLine(action: StockAction): string {
   switch (action.op) {
     case "add_item":
       return action.spec.name ? specText(action.spec) : "📦 Naya item (naam abhi nahi diya)";
+    case "add_item_batch":
+      return batchSummaryText(action.category, action.specs);
     case "move":
       return "📦 " + action.name + ": " + (action.dir === "IN" ? "+" : "−") + action.qty + (action.reason ? " (" + action.reason + ")" : "");
     case "adjust":
@@ -660,6 +697,16 @@ async function showPending(client: Target, action: StockAction, preface: string)
     await botReply(client, lead + "Item ka naam kya hai?", false);
     return;
   }
+  if (action.op === "add_item" && stockDraftStep(action.spec, false) === "hsn") {
+    const asked = nextHsnQuestion(specHsnFields(action.spec), action.spec.name);
+    const text = lead + (asked?.text || hsnAskText(action.spec.name));
+    if (asked?.field === "hsnUnknown") {
+      await botReplyWithButtons(client, text, [...HSN_BUTTONS], { important: false, footer: "Button dabayein ya option likhein" });
+      return;
+    }
+    await botReply(client, text, false);
+    return;
+  }
   await botReply(client, lead + draftLine(action) + ASK_SAVE, false);
 }
 
@@ -675,7 +722,29 @@ export async function handleStockIntake(client: Target, intake: { id: string; pa
     await botReply(client, pending.action.op === "create_items" ? "Theek hai, items stock me nahi jode. Bill save hai." : "Theek hai, cancel kar diya. Kuch save nahi hua.", false);
     return "handled";
   }
+  if (pending.action.op === "add_item" && stockDraftStep(pending.action.spec, false) === "hsn") {
+    const hsnTurn = applySpecHsnReply(pending.action.spec, body);
+    if (hsnTurn) {
+      const next = { ...pending, action: { ...pending.action, spec: hsnTurn.spec } };
+      await prisma.intake.update({
+        where: { id: intake.id },
+        data: { parsed: JSON.parse(JSON.stringify(next)), status: stockDraftStep(hsnTurn.spec, false) === "confirm" ? "CONFIRM" : "ASKING", expiresAt: new Date(Date.now() + INTAKE_MS) },
+      });
+      await showPending(client, next.action, hsnTurn.reply);
+      return "handled";
+    }
+  }
   if (isAffirmativeConfirm(body)) {
+    if (pending.action.op === "add_item_batch") {
+      const claimed = await prisma.intake.updateMany({ where: { id: intake.id, status: { in: ["CONFIRM", "ASKING"] } }, data: { status: "POSTED" } });
+      if (claimed.count === 0) return "handled";
+      const parts: string[] = [];
+      for (const spec of pending.action.specs) {
+        parts.push(await applyAction(client, { op: "add_item", spec }));
+      }
+      await botReply(client, parts.join("\n\n"), false);
+      return "handled";
+    }
     if (pending.action.op === "add_item" && !pending.action.spec.name) {
       await botReply(client, "Pehle item ka naam bataiye, jaise: *Cement*", false);
       return "handled";
@@ -683,6 +752,10 @@ export async function handleStockIntake(client: Target, intake: { id: string; pa
     if (pending.action.op === "add_item" && pending.action.spec.packUnit && !pending.action.spec.packSize) {
       const { packUnit, unit } = pending.action.spec;
       await botReply(client, "Pehle bataiye 1 " + packUnit + " me kitna " + unit + " hota hai, jaise: *30 " + unit + " ka " + packUnit + "*", false);
+      return "handled";
+    }
+    if (pending.action.op === "add_item" && stockDraftStep(pending.action.spec, false) !== "confirm") {
+      await showPending(client, pending.action, "Pehle ye details chahiye.");
       return "handled";
     }
     const claimed = await prisma.intake.updateMany({ where: { id: intake.id, status: { in: ["CONFIRM", "ASKING"] } }, data: { status: "POSTED" } });
@@ -799,6 +872,8 @@ async function isNewCommand(client: Target, body: string): Promise<boolean> {
 
 async function applyAction(client: Target, action: StockAction): Promise<string> {
   switch (action.op) {
+    case "add_item_batch":
+      return "Batch save is handled from the waiting draft, not applyAction.";
     case "add_item": {
       const spec = action.spec;
       const clash = await prisma.stockItem.findFirst({ where: { clientId: client.id, name: { equals: spec.name, mode: "insensitive" } } });

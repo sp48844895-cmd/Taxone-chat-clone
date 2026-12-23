@@ -98,6 +98,21 @@ Keep the UI and the API in this one Next.js app. Splitting them means the sessio
 - Run `npx prisma migrate deploy` once against `DIRECT_URL` (Vercel does not run migrations for you). Never run `db:seed` against a live database: it only loads demo data with `ALLOW_DEMO_SEED=1` and refuses when `NODE_ENV=production`.
 - Callback URL: `https://<your-app>.vercel.app/api/webhooks/whatsapp`.
 
+**AWS (production today).**
+
+- Public desk: [https://test.metalink.vision](https://test.metalink.vision) (`APP_URL` on the server).
+- EC2 hosts the Next.js app at `/var/www/taxone` (systemd `taxone`), Postgres in Docker `taxone-postgres`, nginx in front on 443.
+- WhatsApp callback: `https://test.metalink.vision/api/webhooks/whatsapp`.
+- Deploy from your Mac: build (`npm run build`), pack `.next` + `public` + `package*.json` + `prisma` + `next.config.ts`, copy to the server, `prisma migrate deploy`, `systemctl restart taxone`. Use a staging dir on disk (`~/taxone-staging`), not `/tmp` — the instance tmpfs is small.
+
+**Render (Blueprint in this repo).**
+
+- Push `render.yaml` to GitHub. In [Render Blueprints](https://dashboard.render.com/blueprints), connect `https://github.com/sp48844895-cmd/Taxone-chat-clone` (or your fork).
+- The blueprint creates a Postgres database and a Node web service. Migrations run on each deploy via `npm run db:deploy`.
+- After the first deploy, set `APP_URL` to `https://<service-name>.onrender.com` in the service environment.
+- Health check: `/api/health`. Optional `REDIS_URL` (Render Key Value or any Redis) speeds up per-phone WhatsApp queueing; without it the app uses an in-process fallback.
+- Switch `WHATSAPP_MODE` to `live` only after Meta webhook verification against `APP_URL/api/webhooks/whatsapp`.
+
 **One small VPS, if you would rather not use Vercel.**
 
 - Oracle Cloud’s always-free ARM shape, or the cheapest Hetzner box, is enough.

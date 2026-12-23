@@ -1,6 +1,7 @@
 import { readRange, type MoneyRange } from "@/lib/money/parse";
 
 import { cleanItemName, normalizeName, unitOf, matchItem, type StockItemLite } from "./match";
+import { readNaturalItem } from "./natural";
 import { applyPackEdit, readPackEdit, settlePack, takePack, takeRatePer, takeRateUnit } from "./pack";
 import { isMeasure, toItemQty } from "./units";
 
@@ -17,6 +18,11 @@ export type ItemSpec = {
   sku: string;
   category: string;
   aliases: string[];
+  /** True only after the user typed the HSN or approved a suggestion. */
+  hsnConfirmed?: boolean;
+  hsnSkipped?: boolean;
+  hsnSuggested?: string;
+  hsnPhase?: "" | "ask" | "options" | "category" | "confirm";
   /** A bag / box / carton and how many `unit` it holds. `unit` is what stock is kept in. */
   packUnit?: string;
   packSize?: number | null;
@@ -28,6 +34,7 @@ export type ItemField = "modelName" | "salePrice" | "purchasePrice" | "lowStock"
 
 export type StockCommand =
   | { kind: "add_item"; spec: ItemSpec }
+  | { kind: "add_item_batch"; category: string; specs: ItemSpec[] }
   | { kind: "show"; name: string }
   | { kind: "list" }
   | { kind: "low" }
@@ -210,7 +217,66 @@ function readMove(text: string, items: StockItemLite[]): StockCommand | null {
  * What a stock message means, or null when it is for the rest of the bot. Only explicit
  * stock / item words, or a quantity of an item the customer already has, are taken.
  */
+const emptyItemSpec = (): ItemSpec => ({
+  name: "",
+  unit: "pcs",
+  salePrice: null,
+  purchasePrice: null,
+  opening: null,
+  lowStock: null,
+  hsn: "",
+  gstRate: null,
+  sku: "",
+  category: "",
+  aliases: [],
+});
+
+function specFromProductLine(line: string, category: string): ItemSpec | null {
+  const normalized = line.trim().replace(/\s+/g, " ");
+  if (!normalized || !/^\d/.test(normalized)) return null;
+  const natural = readNaturalItem(line);
+  let spec: ItemSpec | null = null;
+  if (natural?.name && (natural.salePrice != null || natural.opening != null)) {
+    spec = applySpecEdit(emptyItemSpec(), natural);
+    spec.name = cleanItemName(spec.name.replace(/[.]+$/g, "").trim());
+  }
+  const parsed = readItemSpec(normalized);
+  if (parsed?.name && parsed.name.length >= 2) {
+    if (!spec || (parsed.salePrice != null && spec.salePrice == null)) spec = { ...emptyItemSpec(), ...parsed, name: cleanItemName(parsed.name) };
+    else if (spec && parsed.salePrice != null) spec.salePrice = parsed.salePrice;
+    if (spec && parsed.opening != null && spec.opening == null) spec.opening = parsed.opening;
+  }
+  if (!spec?.name || spec.name.length < 2 || isFillerItemName(spec.name)) return null;
+  if (category && !spec.category) spec.category = category;
+  if (spec.unit === "unit") spec.unit = "pcs";
+  return spec;
+}
+
+/** Multi-line "add item" with a header (category) and qty/rate lines below. */
+export function readMultiLineAddItems(text: string): { category: string; specs: ItemSpec[] } | null {
+  if (!/\n/.test(text)) return null;
+  const lines = text.split(/\n/).map((line) => line.trim()).filter(Boolean);
+  if (lines.length < 2) return null;
+  const firstIntent = readAddIntent(lines[0]!.replace(/\s+/g, " "));
+  if (!firstIntent.add && !readAddIntent(lines.join(" ").replace(/\s+/g, " ")).add) return null;
+  const productLines = firstIntent.add ? lines.slice(1) : lines;
+  if (!productLines.length) return null;
+  const category = firstIntent.add && firstIntent.rest ? cleanItemName(firstIntent.rest) : "";
+  const specs: ItemSpec[] = [];
+  for (const line of productLines) {
+    const spec = specFromProductLine(line, category);
+    if (spec) specs.push(spec);
+  }
+  if (!specs.length) return null;
+  if (specs.length === 1 && !firstIntent.add) return null;
+  return { category, specs };
+}
+
 export function readStockCommand(text: string, items: StockItemLite[], now: Date): StockCommand | null {
+  const batch = readMultiLineAddItems(text);
+  if (batch && batch.specs.length >= 1 && (batch.specs.length > 1 || /\n/.test(text.trim()))) {
+    return { kind: "add_item_batch", category: batch.category, specs: batch.specs };
+  }
   const value = text.trim().replace(/\s+/g, " ");
   if (!value || value.length > 300) return null;
   const lower = value.toLowerCase();

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { applyExtraction, confirmationText, emptyEntryDraft, nextQuestion, type EntryDraft } from "./nlu";
+import { applyDraftHsnReply, applyExtraction, confirmationText, emptyEntryDraft, nextQuestion, type EntryDraft } from "./nlu";
 import { understandMessage, type AiSettings, type FetchLike } from "./nlu-ai";
 import {
   applyPendingEdit,
@@ -32,6 +32,17 @@ async function converse(messages: string[], settings: AiSettings = OFF, fetchImp
   let draft: EntryDraft | null = null;
   const replies: string[] = [];
   for (const message of messages) {
+    if (draft && (draft.asking === "hsn" || draft.asking === "hsnUnknown" || draft.asking === "hsnCategory" || draft.asking === "hsnConfirm")) {
+      const hsnTurn = applyDraftHsnReply(draft, message);
+      if (hsnTurn) {
+        draft = hsnTurn.draft;
+        const question = nextQuestion(draft);
+        draft.asking = question?.field ?? "";
+        if (question?.field === "partyMode" || question?.field === "party") draft.partyAsked = true;
+        replies.push(question ? question.text : confirmationText(draft));
+        continue;
+      }
+    }
     const { extraction } = await understandMessage(message, { draft, history: [], now: NOW }, { settings, fetchImpl });
     draft = applyExtraction(draft ?? emptyEntryDraft(message), extraction, NOW);
     const question = nextQuestion(draft);
@@ -54,13 +65,13 @@ test("items: a noun next to quantity + unit is a stock item", () => {
 });
 
 test("repro 1 (rules): cement is the item, not the party; rate answer gives qty x rate; party/mode is asked", async () => {
-  const { draft, replies } = await converse(["mai 5000kg cement kharida hu", "per kg 50 rupees.", "12"]);
+  const { draft, replies } = await converse(["mai 5000kg cement kharida hu", "per kg 50 rupees.", "2523"]);
   assert.equal(draft.kind, "purchase");
   assert.equal(draft.party, "");
   assert.equal(draft.amount, 250000);
   assert.deepEqual(draft.items?.map((i) => [i.name, i.qty, i.unit, i.rate, i.amount]), [["Cement", 5000, "kg", 50, 250000]]);
   assert.match(replies[0]!, /Cement ka rate kitna hai/);
-  assert.match(replies[1]!, /GST kitna % hai/);
+  assert.match(replies[1]!, /What is the HSN code for this product/);
   assert.match(replies[2]!, /Kisse kharida \(supplier \/ party ka naam\) aur payment kaise hua — Cash, UPI\/Bank ya Credit\?/);
   assert.doesNotMatch(replies.join("\n"), /Party: Cement/);
 });
@@ -69,9 +80,9 @@ test("repro 1 (AI mocked like production): the model calling Cement the party is
   const fake = fakeAnthropic([
     { intent: "purchase", kind_certain: true, party: "Cement", amount: null },
     { intent: "clarify_reply", amount: 50 },
-    { intent: "clarify_reply", gst_rate: 12 },
+    { intent: "clarify_reply" },
   ]);
-  const { draft, replies } = await converse(["mai 5000kg cement kharida hu", "per kg 50 rupees.", "12"], LIVE, fake);
+  const { draft, replies } = await converse(["mai 5000kg cement kharida hu", "per kg 50 rupees.", "2523"], LIVE, fake);
   assert.equal(draft.party, "");
   assert.equal(draft.amount, 250000);
   assert.equal(draft.items?.[0]?.name, "Cement");
@@ -80,14 +91,14 @@ test("repro 1 (AI mocked like production): the model calling Cement the party is
 });
 
 test("party / mode answers: cash without a party saves as Cash; credit needs a party; a name works", async () => {
-  const base = ["mai 5000kg cement kharida hu", "per kg 50 rupees.", "12"];
+  const base = ["mai 5000kg cement kharida hu", "per kg 50 rupees.", "2523"];
   const cash = await converse([...base, "cash"]);
   assert.equal(cash.draft.party, "Cash");
   assert.equal(cash.draft.mode, "Cash");
   const summary = cash.replies[3]!;
   assert.match(summary, /Party: Cash \(cash purchase\)/);
   assert.match(summary, /Item: Cement — 5,000 kg × ₹50\/kg/);
-  assert.match(summary, /Total: ₹2,80,000/);
+  assert.match(summary, /Total: ₹3,20,000/);
   assert.match(summary, /Mode: Cash/);
   assert.doesNotMatch(summary, /new party/);
 
@@ -116,16 +127,17 @@ test("party / mode answers: cash without a party saves as Cash; credit needs a p
 });
 
 test("sale with an item asks who it was sold to", async () => {
-  const { replies } = await converse(["10 bag chawal becha", "per bag 1500", "5"]);
-  assert.match(replies[2]!, /Kisko becha \(customer \/ party ka naam\)/);
+  const { replies } = await converse(["10 bag chawal becha", "per bag 1500", "1006", "5"]);
+  assert.match(replies[1]!, /What is the HSN code for this product/);
+  assert.match(replies[3]!, /Kisko becha \(customer \/ party ka naam\)/);
 });
 
 test("GSTIN wording: GST charged without GSTIN is not called unregistered; 0% GST still says unregistered", async () => {
-  const withGst = await converse(["mai 5000kg cement kharida hu", "per kg 50 rupees.", "12", "cash"]);
+  const withGst = await converse(["mai 5000kg cement kharida hu", "per kg 50 rupees.", "2523", "cash"]);
   assert.match(withGst.replies[3]!, /GSTIN: nahi diya \(GST bill par ho to likh dijiye; ITC ke liye zaroori hai\)/);
   assert.doesNotMatch(withGst.replies[3]!, /unregistered/);
-  const noGst = await converse(["mai 5000kg cement kharida hu", "per kg 50 rupees.", "0", "cash"]);
-  assert.match(noGst.replies[3]!, /GSTIN: nahi diya, unregistered maana/);
+  const noGst = await converse(["mai 5000kg cement kharida hu", "per kg 50 rupees.", "skip", "0", "cash"]);
+  assert.match(noGst.replies[4]!, /GSTIN: nahi diya, unregistered maana/);
   const said = applyPendingEdit(withGst.draft, { unregistered: true });
   assert.match(confirmationText(said), /unregistered supplier GST nahi laga sakta/);
   const given = applyPendingEdit(withGst.draft, { gstin: "22AAAAA0000A1Z5" });

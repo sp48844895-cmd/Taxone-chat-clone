@@ -1,7 +1,7 @@
 /**
- * Indian HSN code <-> GST rate lookup and automatic product HSN assignment.
- * Used when creating stock items (auto-assigns HSN + fixed GST rate when not stated)
- * and when pricing sales/purchases (reuses the item's saved fixed GST rate).
+ * Indian HSN code <-> GST rate lookup and product HSN suggestions.
+ * Suggestions are never applied until the user confirms them.
+ * Saved item HSN is reused on later sales/purchases.
  */
 
 export const VALID_GST_SLABS = [0, 0.25, 3, 5, 12, 18, 28] as const;
@@ -226,10 +226,9 @@ export function suggestHsnForProduct(name: string, modelName?: string, category?
 }
 
 /**
- * Resolves the final HSN code and fixed GST % for a stock item:
- * 1. Explicit user/model HSN wins -> derives GST from HSN table if GST not explicitly set.
- * 2. Otherwise auto-assigns HSN + fixed GST from product name/model via Indian HSN table.
- * 3. Preserves explicit valid user GST override.
+ * Resolves HSN and GST only from a user-stated or already saved code.
+ * Never guesses an HSN from the product name. Suggestions stay unconfirmed
+ * until the user explicitly approves them.
  */
 export function resolveItemHsnAndGst(input: {
   name: string;
@@ -260,15 +259,6 @@ export function resolveItemHsnAndGst(input: {
       hsn: existingHsn,
       gstRate: explicitGst ?? existingGst ?? derived,
       autoAssigned: false,
-    };
-  }
-
-  const suggested = suggestHsnForProduct(input.name, input.modelName, input.category);
-  if (suggested) {
-    return {
-      hsn: suggested.hsn,
-      gstRate: explicitGst ?? suggested.gstRate,
-      autoAssigned: true,
     };
   }
 

@@ -234,7 +234,7 @@ export async function postIntake(
   intakeId: string,
   draft: IntakeDraft,
   exact?: { taxable: string; tax: string },
-  options: { quiet?: boolean; items?: DocItem[]; raw?: string; stockNotes?: string[]; settle?: { amount: number; mode: string }; partyState?: string; waMessageId?: string; reference?: string; fixedAssetLedger?: string } = {},
+  options: { quiet?: boolean; items?: DocItem[]; raw?: string; stockNotes?: string[]; settle?: { amount: number; mode: string }; partyState?: string; waMessageId?: string; reference?: string; fixedAssetLedger?: string; skipStock?: boolean } = {},
 ): Promise<"saved" | "duplicate"> {
   const kind = draft.kind || "SALES";
   const rate = Number(draft.gstRate || "0");
@@ -326,7 +326,7 @@ export async function postIntake(
     data: { workspaceId: client.workspaceId, clientId: client.id, voucherId: voucher.id, status: "SAVED", message: "Voucher saved." },
   });
   // Fixed asset (business use) purchases never touch Stock / Inventory and never offer to add items to stock.
-  const stock = existing || assetLedger ? { note: "", unmatched: [] } : await applyVoucherStock(client, voucher, { items: options.items, raw: options.raw });
+  const stock = existing || assetLedger || options.skipStock ? { note: "", unmatched: [] } : await applyVoucherStock(client, voucher, { items: options.items, raw: options.raw });
   const settled = options.settle && options.settle.amount > 0 ? await settleBill(client, voucher, options.settle, options.raw ?? "") : null;
   if (options.quiet) {
     if (stock.note) options.stockNotes?.push(stock.note.trim());

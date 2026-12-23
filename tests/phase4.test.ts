@@ -305,9 +305,10 @@ test("CA stock intake: name alone does not confirm; opening stock and rate are a
   assert.equal(stockDraftStep({ ...base }, false), "name");
   assert.equal(stockDraftStep({ ...base, name: "Bottle" }, false), "opening");
   assert.equal(stockDraftStep({ ...base, name: "Bottle", opening: 50 }, false), "rate");
-  assert.equal(stockDraftStep({ ...base, name: "Bottle", opening: 50 }, true), "confirm");
-  assert.equal(stockDraftStep({ ...base, name: "Bottle", opening: 50, purchasePrice: 20 }, false), "confirm");
-  assert.equal(stockDraftStep({ ...base, name: "Pen", opening: 0 }, false), "confirm");
+  assert.equal(stockDraftStep({ ...base, name: "Bottle", opening: 50 }, true), "hsn");
+  assert.equal(stockDraftStep({ ...base, name: "Bottle", opening: 50, purchasePrice: 20 }, false), "hsn");
+  assert.equal(stockDraftStep({ ...base, name: "Pen", opening: 0 }, false), "hsn");
+  assert.equal(stockDraftStep({ ...base, name: "Pen", opening: 0, hsnSkipped: true }, false), "confirm");
   assert.equal(openingStockValue(50, 20), 1000);
   assert.equal(openingStockValue(100, 350), 35000);
   assert.equal(openingStockValue(50, null), null);
@@ -385,7 +386,7 @@ test("no silent defaults: missing payment mode is asked (bundled with GST), miss
   const { nextQuestion, emptyEntryDraft } = await import("../src/lib/desk/nlu");
   const { readModeAnswer } = await import("../src/lib/desk/voucher-merge");
   const { stockDraftStep } = await import("../src/lib/stock/intake-step");
-  const sale = { ...emptyEntryDraft(), kind: "sale" as const, party: "Table House", amount: 3000, items: [{ name: "Chair", qty: 10, unit: "pcs", rate: 300, gstRate: null, amount: 3000 }] };
+  const sale = { ...emptyEntryDraft(), kind: "sale" as const, party: "Table House", amount: 3000, hsn: "9401", hsnConfirmed: true, items: [{ name: "Chair", qty: 10, unit: "pcs", rate: 300, gstRate: null, amount: 3000 }] };
   const both = nextQuestion(sale);
   assert.equal(both?.field, "gstRate");
   assert.match(both!.text, /GST kitna %/);
@@ -424,8 +425,9 @@ test("no silent defaults: missing payment mode is asked (bundled with GST), miss
   // "50" without a unit: ask the unit, never assume pcs.
   assert.equal(stockDraftStep({ ...item, opening: 50 }, false), "unit");
   assert.equal(stockDraftStep({ ...item, opening: 50, unit: "box" }, false), "rate");
-  assert.equal(stockDraftStep({ ...item, opening: 50, unit: "box", purchasePrice: 120 }, false), "confirm");
+  assert.equal(stockDraftStep({ ...item, opening: 50, unit: "box", purchasePrice: 120 }, false), "hsn");
   assert.equal(stockDraftStep({ ...item, opening: 0 }, false), "unit");
-  assert.equal(stockDraftStep({ ...item, opening: 0, unit: "pcs" }, false), "confirm");
-  assert.equal(stockDraftStep({ ...item, opening: 50, unit: "box" }, true), "confirm");
+  assert.equal(stockDraftStep({ ...item, opening: 0, unit: "pcs" }, false), "hsn");
+  assert.equal(stockDraftStep({ ...item, opening: 50, unit: "box" }, true), "hsn");
+  assert.equal(stockDraftStep({ ...item, opening: 0, unit: "pcs", hsn: "3923", hsnConfirmed: true }, false), "confirm");
 });

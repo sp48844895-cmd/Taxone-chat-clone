@@ -20,6 +20,7 @@ import type { ClientView } from "@/lib/types";
 
 import { api } from "./api";
 import { ClientDialog } from "./client-dialog";
+import { DeskHeading, Page } from "./ui-kit";
 
 export function ClientsScreen() {
   const [clients, setClients] = useState<ClientView[]>([]);
@@ -76,43 +77,41 @@ export function ClientsScreen() {
   }
 
   return (
-    <div className="h-full overflow-y-auto">
-      <div className="mx-auto flex max-w-5xl flex-col gap-4 px-4 py-6 md:px-8">
-        <div className="flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <h1 className="font-display text-3xl">Clients</h1>
-            <p className="text-sm text-muted-foreground">The people and firms this workspace talks to on WhatsApp.</p>
-          </div>
-          <Button onClick={() => setCreating(true)}>Add client</Button>
-        </div>
-        <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search name, phone, or GSTIN" aria-label="Search clients" />
+    <Page>
+      <DeskHeading
+        title="Clients"
+        subtitle="The people and firms this workspace talks to on WhatsApp."
+        action={<Button onClick={() => setCreating(true)}>Add client</Button>}
+      />
+      <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search name, phone, or GSTIN" aria-label="Search clients" className="form-input" />
         {!ready ? <p className="text-sm text-muted-foreground">Loading clients…</p> : null}
         {error ? <p className="text-sm text-destructive">{error}</p> : null}
-        {ready && !error && visible.length === 0 ? (
-          <div className="rounded-xl border bg-card px-4 py-8 text-sm text-muted-foreground">
-            {clients.length === 0 ? "No clients yet. Add the first one to start a thread." : "No clients match that search."}
-          </div>
-        ) : null}
-        <div className="overflow-hidden rounded-xl border bg-card">
-          <table className="w-full text-left text-sm">
-            <thead className="border-b text-xs tracking-wide text-muted-foreground uppercase">
+      {ready && !error && visible.length === 0 ? (
+        <div className="glass-panel px-4 py-8 text-sm text-muted-foreground">
+          {clients.length === 0 ? "No clients yet. Add the first one to start a thread." : "No clients match that search."}
+        </div>
+      ) : null}
+      <div className="glass-panel overflow-hidden">
+        <div className="table-scroll">
+          <table className="data-table">
+            <thead>
               <tr>
-                <th className="px-4 py-3 font-medium">Client</th>
-                <th className="hidden px-4 py-3 font-medium md:table-cell">GSTIN</th>
-                <th className="hidden px-4 py-3 font-medium sm:table-cell">Last</th>
-                <th className="px-4 py-3 font-medium"> </th>
+                <th>Client</th>
+                <th className="hidden md:table-cell">GSTIN</th>
+                <th className="hidden sm:table-cell">Last</th>
+                <th> </th>
               </tr>
             </thead>
             <tbody>
               {visible.map((client) => (
-                <tr key={client.id} className="border-b last:border-0">
-                  <td className="px-4 py-3">
+                <tr key={client.id}>
+                  <td>
                     <p className="font-medium">{client.name}</p>
                     <p className="text-xs text-muted-foreground">{client.phoneDisplay}</p>
                     <p className="font-mono text-[11px] text-muted-foreground md:hidden">{client.gstin ?? "No GSTIN"}</p>
                   </td>
-                  <td className="hidden px-4 py-3 font-mono text-xs md:table-cell">{client.gstin ?? "—"}</td>
-                  <td className="hidden px-4 py-3 text-xs text-muted-foreground sm:table-cell">
+                  <td className="hidden font-mono text-xs md:table-cell">{client.gstin ?? "—"}</td>
+                  <td className="hidden text-xs text-muted-foreground sm:table-cell">
                     {formatListTime(client.lastMessageAt) || "—"}
                     {client.unreadCount > 0 ? (
                       <Badge className="ml-2" variant="secondary">
@@ -120,7 +119,7 @@ export function ClientsScreen() {
                       </Badge>
                     ) : null}
                   </td>
-                  <td className="px-4 py-3 text-right">
+                  <td>
                     <div className="flex justify-end gap-2">
                       <Link href={`/inbox?c=${client.id}`} className="text-xs text-primary underline-offset-4 hover:underline">
                         Open
@@ -174,6 +173,6 @@ export function ClientsScreen() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </Page>
   );
 }

@@ -10,6 +10,8 @@ import { allocateBillsFifo, buildDoubleEntry, explainVoucherInPlainHindi, format
 import { isCasualConversationMessage, matchExactControlCommand, routeMessageWithTools } from "@/lib/ai/router";
 import { exactControl, liveAiConfigured, parseButtonAction, understandLiveTurn } from "@/lib/ai/live-turn";
 import { resolveItemHsnAndGst } from "@/lib/accounting/hsn";
+import { applySpecHsnReply, HSN_BUTTONS, hsnAskText, nextHsnQuestion, specHsnFields } from "@/lib/accounting/hsn-flow";
+import { applyPurchaseConfirmTurn, inPurchaseConfirmFlow, preparePurchaseConfirm, purchaseReadyToSave, resetPurchaseConfirm } from "@/lib/desk/purchase-confirm";
 import { openingStockValue, stockDraftStep } from "@/lib/stock/intake-step";
 import { extractExplicitPrice, priceItemBill, hasMoneyWord, findStockRow } from "@/lib/desk/item-bill";
 import { readModeAnswer } from "@/lib/desk/voucher-merge";
@@ -33,6 +35,7 @@ import {
 import { HELP_TEXT, type LedgerEntry, type PartyDetails } from "@/lib/desk/customer-commands";
 import { emptyDraft, type IntakeDraft } from "@/lib/desk/fields";
 import {
+  applyDraftHsnReply,
   applyExtraction,
   confirmationText,
   defaultMode,
@@ -240,7 +243,21 @@ export async function handleCustomerText(
     await botReply(client, "Theek hai, chalti entry cancel kar di. Kuch save nahi hua.", false);
     return;
   }
+  if (intake && draft && (inPurchaseConfirmFlow(draft) || parseButtonAction(body))) {
+    if (await handlePurchaseConfirmReply(client, intake.id, draft, body, waMessageId, userRole)) return;
+  }
+  if (intake && draft && (draft.asking === "hsn" || draft.asking === "hsnUnknown" || draft.asking === "hsnCategory" || draft.asking === "hsnConfirm")) {
+    const hsnTurn = applyDraftHsnReply(draft, body);
+    if (hsnTurn) {
+      await ask(client, intake.id, hsnTurn.draft, hsnTurn.reply);
+      return;
+    }
+  }
   if (intake && draft && controlCmd?.kind === "confirm" && intake.status === "CONFIRM" && !nextQuestion(draft)) {
+    if (draft.kind === "purchase" && !purchaseReadyToSave(draft)) {
+      await ask(client, intake.id, draft);
+      return;
+    }
     await saveEntry(client, intake.id, draft, waMessageId, userRole);
     return;
   }
@@ -259,7 +276,7 @@ export async function handleCustomerText(
     const edit = readPendingEdit(body);
     if (edit) {
       await logMisparse({ workspaceId: client.workspaceId, clientId: client.id, rawMessage: draft.raw || body, parsedIntent: draft.kind, parsedDraft: draft, correctionReason: "user_edit", correctionText: body, waMessageId: waMessageId ?? null });
-      await ask(client, intake.id, applyPendingEdit(draft, edit), "✏️ Badal diya.");
+      await ask(client, intake.id, resetPurchaseConfirm(applyPendingEdit(draft, edit)), "✏️ Badal diya.");
       return;
     }
     // A new topic while an entry is pending: drop the old entry and handle the new message as new.
@@ -267,7 +284,9 @@ export async function handleCustomerText(
       ? await prisma.stockItem.findMany({ where: { clientId: client.id }, select: { id: true, name: true, aliases: true, unit: true }, take: 5000 })
       : [];
     const stockCommand = stockRows.length || isStockAddMessage(body) || /^\s*(stock|item)\b/i.test(body) ? readStockCommand(body, stockRows, new Date()) : null;
-    const stockAdd = Boolean(stockCommand && stockCommand.kind === "add_item" && isStockAddMessage(body));
+    const stockAdd = Boolean(
+      stockCommand && (stockCommand.kind === "add_item" || stockCommand.kind === "add_item_batch") && isStockAddMessage(body),
+    );
     const otherStock = Boolean(stockCommand && stockCommand.kind !== "add_item" && /^\s*(stock|items|inventory)\b/i.test(body));
     const report = isReportMessage(body);
     const fresh = isNewTransactionMessage(body) && !/^(haan|nahi)\b/i.test(body.trim()) && !/\b(advance|adv|received|recd|mila tha|de diya tha)\b/i.test(body) && draft.asking !== "received";
@@ -521,6 +540,10 @@ export async function handleCustomerText(
     // Natural yes ("okay add kar do", "ok save kar do", "thik hai", "done") saves a complete entry.
     if (isAffirmativeConfirm(body)) {
       if (intake.status === "CONFIRM" && !nextQuestion(draft)) {
+        if (draft.kind === "purchase" && !purchaseReadyToSave(draft)) {
+          await ask(client, intake.id, draft);
+          return;
+        }
         await saveEntry(client, intake.id, draft, waMessageId, userRole);
         return;
       }
@@ -529,6 +552,10 @@ export async function handleCustomerText(
     }
     if (intent === "confirm") {
       if (intake.status === "CONFIRM" && !nextQuestion(draft)) {
+        if (draft.kind === "purchase" && !purchaseReadyToSave(draft)) {
+          await ask(client, intake.id, draft);
+          return;
+        }
         await saveEntry(client, intake.id, draft, waMessageId, userRole);
         return;
       }
@@ -540,7 +567,7 @@ export async function handleCustomerText(
       return;
     }
     if (ENTRY_INTENTS.has(intent) || hasEntryFields(extraction)) {
-      await ask(client, intake.id, applyExtraction(draft, extraction, now, knownItems));
+      await ask(client, intake.id, resetPurchaseConfirm(applyExtraction(draft, extraction, now, knownItems)));
       return;
     }
     if (intent === "greeting") {
@@ -701,6 +728,17 @@ async function ask(client: CustomerClient, intakeId: string, draft: EntryDraft, 
       if (notes.length) extraWarnings = "\n" + notes.join("\n");
     }
   }
+  if (!question && next.kind === "purchase") {
+    const prepared = preparePurchaseConfirm(next, intakeId);
+    await prisma.intake.update({
+      where: { id: intakeId },
+      data: { parsed: prepared.draft, status: "CONFIRM", missingField: prepared.draft.asking, expiresAt: new Date(Date.now() + INTAKE_MS) },
+    });
+    const warn = [duplicateWarning, extraWarnings.trim()].filter(Boolean).join("\n");
+    const fullText = (preface ? preface + "\n\n" : "") + prepared.text + (warn ? "\n" + warn : "");
+    await botReplyWithButtons(client, fullText, prepared.buttons, { important: false, footer: "Button dabayein" });
+    return;
+  }
   const text = question
     ? question.text
     : confirmationText(next, {
@@ -718,6 +756,10 @@ async function ask(client: CustomerClient, intakeId: string, draft: EntryDraft, 
       [{ id: "confirm_draft:" + intakeId, title: "Haan, Save karein" }, { id: "why_draft:" + intakeId, title: "Kyun?" }, { id: "cancel_draft:" + intakeId, title: "Cancel" }],
       { important: false, footer: "Button dabayein ya haan / kyun / cancel likhein" },
     );
+    return;
+  }
+  if (question.field === "hsnUnknown") {
+    await botReplyWithButtons(client, fullText, [...HSN_BUTTONS], { important: false, footer: "Button dabayein ya option likhein" });
     return;
   }
   await botReply(client, fullText, false);
@@ -764,7 +806,48 @@ async function ensureParty(client: CustomerClient, draft: EntryDraft): Promise<s
   return draft.party;
 }
 
+async function handlePurchaseConfirmReply(
+  client: CustomerClient,
+  intakeId: string,
+  draft: EntryDraft,
+  body: string,
+  waMessageId: string | undefined,
+  userRole: WhatsAppRoleValue,
+): Promise<boolean> {
+  if (draft.kind !== "purchase") return false;
+  const working = inPurchaseConfirmFlow(draft) ? draft : preparePurchaseConfirm(draft, intakeId).draft;
+  const turn = applyPurchaseConfirmTurn(working, body, intakeId);
+  if (!turn.handled) return false;
+  if ("cancel" in turn && turn.cancel) {
+    await prisma.intake.update({ where: { id: intakeId }, data: { status: "CANCELLED" } });
+    await botReply(client, "Theek hai, purchase cancel kar di. Kuch save nahi hua.", false);
+    return true;
+  }
+  if ("save" in turn && turn.save) {
+    await prisma.intake.update({ where: { id: intakeId }, data: { parsed: turn.draft, status: "CONFIRM", missingField: "", expiresAt: new Date(Date.now() + INTAKE_MS) } });
+    await saveEntry(client, intakeId, turn.draft, waMessageId, userRole);
+    return true;
+  }
+  if ("text" in turn) {
+    await prisma.intake.update({
+      where: { id: intakeId },
+      data: { parsed: turn.draft, status: "CONFIRM", missingField: turn.draft.asking, expiresAt: new Date(Date.now() + INTAKE_MS) },
+    });
+    if (turn.buttons.length) {
+      await botReplyWithButtons(client, turn.text, turn.buttons, { important: false, footer: "Button dabayein" });
+    } else {
+      await botReply(client, turn.text, false);
+    }
+    return true;
+  }
+  return false;
+}
+
 async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryDraft, waMessageId?: string, userRole: WhatsAppRoleValue = "OWNER") {
+  if (draft.kind === "purchase" && !purchaseReadyToSave(draft)) {
+    await ask(client, intakeId, draft);
+    return;
+  }
   const confirmTotals = totals(draft);
   const confirmPerm = checkRbacPermission(userRole, "confirm_entry", { amountInr: confirmTotals.total });
   if (!confirmPerm.allowed) {
@@ -776,7 +859,7 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
     await botReply(client, guard.reason || "Entry save nahi hui, kuch nahi badla.", false);
     return;
   }
-  const mode = draft.mode || defaultMode(draft.kind);
+  const mode = draft.kind === "purchase" && draft.skipPaymentEntry ? "Credit" : draft.mode || defaultMode(draft.kind);
   const t = totals(draft);
   if (draft.kind === "contra") {
     const fromAcc = draft.fromAccount || "Cash";
@@ -966,8 +1049,9 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
     partyState: draft.partyState,
     waMessageId,
     reference: draft.reference,
-    settle: paidNow > 0 ? { amount: paidNow, mode: draft.mode === "Bank" ? "Bank" : "Cash" } : undefined,
+    settle: !draft.skipPaymentEntry && paidNow > 0 ? { amount: paidNow, mode: draft.mode === "Bank" ? "Bank" : "Cash" } : undefined,
     fixedAssetLedger: draft.kind === "purchase" && draft.purchasePurpose === "fixed_asset" ? fixedAssetLedger(draft.items?.[0]?.name, draft.raw) : undefined,
+    skipStock: Boolean(draft.skipStockUpdate),
   });
   const savedAfter = await prisma.intake.findUnique({ where: { id: intakeId }, select: { status: true } });
   if (savedAfter?.status === "POSTED") {
@@ -1238,7 +1322,7 @@ function stockRateOf(spec: ItemSpec): number | null {
 async function writeStockDraft(client: CustomerClient, intakeId: string | null, spec: ItemSpec, raw: string, status: "ASKING" | "CONFIRM", rateSkipped = false): Promise<string> {
   const parsed = JSON.parse(JSON.stringify({ v: "stock", stock: true, action: { op: "add_item", spec }, rateSkipped }));
   const step = stockDraftStep(spec, rateSkipped);
-  const missingField = step === "confirm" ? "" : step === "name" ? "item_name" : step === "opening" ? "opening_stock" : step === "unit" ? "unit" : "rate";
+  const missingField = step === "confirm" ? "" : step === "name" ? "item_name" : step === "opening" ? "opening_stock" : step === "unit" ? "unit" : step === "hsn" ? "hsn" : "rate";
   if (intakeId) {
     await prisma.intake.update({ where: { id: intakeId }, data: { parsed, status, missingField, expiresAt: new Date(Date.now() + INTAKE_MS) } });
     return intakeId;
@@ -1279,6 +1363,16 @@ async function showStockDraft(client: CustomerClient, spec: ItemSpec, lead: stri
     );
     return;
   }
+  if (step === "hsn") {
+    const asked = nextHsnQuestion(specHsnFields(spec), spec.name);
+    const text = prefix + (asked?.text || hsnAskText(spec.name));
+    if (asked?.field === "hsnUnknown" && intakeId) {
+      await botReplyWithButtons(client, text, [...HSN_BUTTONS], { important: false, footer: "Button dabayein ya option likhein" });
+      return;
+    }
+    await botReply(client, text, false);
+    return;
+  }
   const rate = stockRateOf(spec);
   const qty = spec.opening ?? 0;
   const value = openingStockValue(qty, rate);
@@ -1288,8 +1382,9 @@ async function showStockDraft(client: CustomerClient, spec: ItemSpec, lead: stri
   if (rate !== null) lines.push("Rate: " + rupees(rate) + " / " + spec.unit);
   else if (qty > 0) lines.push("Rate: abhi nahi diya (baad mein set kar sakte ho)");
   if (value !== null && qty > 0) lines.push("Stock Value: *" + rupees(value) + "* (" + qtyText(qty, spec.unit) + " × " + rupees(rate ?? 0) + ")");
-  if (spec.hsn) lines.push("HSN: " + spec.hsn + " (auto-assigned; badalna ho to likh dein)");
-  if (spec.gstRate !== null && spec.gstRate !== undefined) lines.push("Fixed GST: " + spec.gstRate + "%");
+  if (spec.hsn && spec.hsnConfirmed) lines.push("HSN: " + spec.hsn + " (confirmed)");
+  else if (spec.hsnSkipped) lines.push("HSN: abhi skip — GST aur invoice tab tak final nahi");
+  if (spec.gstRate !== null && spec.gstRate !== undefined && spec.hsnConfirmed) lines.push("Fixed GST: " + spec.gstRate + "%");
   const cardText = prefix + lines.join("\n") + "\n\nSave karun? *haan* / *cancel*";
   if (intakeId) {
     await botReplyWithButtons(
@@ -1376,12 +1471,20 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
       } else if (targetMoney) {
         await handleMoneyIntake(client, targetIntake, "haan");
       } else if (targetVoucher) {
+        if (targetVoucher.kind === "purchase") {
+          if (await handlePurchaseConfirmReply(client, targetIntake.id, targetVoucher, body, waMessageId, role)) return true;
+          await ask(client, targetIntake.id, targetVoucher);
+          return true;
+        }
         if (targetIntake.status === "CONFIRM" && !nextQuestion(targetVoucher)) await saveEntry(client, targetIntake.id, targetVoucher, waMessageId, role);
         else await ask(client, targetIntake.id, targetVoucher);
       } else {
         await botReply(client, "Save karne ke liye draft poora nahi hai.", false);
       }
       return true;
+    }
+    if (targetVoucher && targetVoucher.kind === "purchase") {
+      if (await handlePurchaseConfirmReply(client, targetIntake.id, targetVoucher, body, waMessageId, role)) return true;
     }
   }
   // 2. Direct PDF requests ("pdf bhejo", "SAL-0009 ka pdf") bypass Claude so a real PDF is sent immediately
@@ -1403,6 +1506,26 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
     await showStockDraft(client, stock.action.spec, "", true);
     return true;
   }
+  if (intake && stock && stock.action.op === "add_item" && stock.action.spec && stockDraftStep(stock.action.spec, Boolean(stock.rateSkipped)) === "hsn") {
+    const hsnTurn = applySpecHsnReply(stock.action.spec, body);
+    if (hsnTurn) {
+      const step = stockDraftStep(hsnTurn.spec, Boolean(stock.rateSkipped));
+      await writeStockDraft(client, intake.id, hsnTurn.spec, body, step === "confirm" ? "CONFIRM" : "ASKING", Boolean(stock.rateSkipped));
+      if (hsnTurn.buttons) await botReplyWithButtons(client, hsnTurn.reply, [...HSN_BUTTONS], { important: false, footer: "Button dabayein ya option likhein" });
+      else await showStockDraft(client, hsnTurn.spec, hsnTurn.reply, Boolean(stock.rateSkipped), intake.id);
+      return true;
+    }
+  }
+  if (voucher && intake && (voucher.asking === "hsn" || voucher.asking === "hsnUnknown" || voucher.asking === "hsnCategory" || voucher.asking === "hsnConfirm")) {
+    const hsnTurn = applyDraftHsnReply(voucher, body);
+    if (hsnTurn) {
+      await ask(client, intake.id, hsnTurn.draft, hsnTurn.reply);
+      return true;
+    }
+  }
+  if (voucher && intake && inPurchaseConfirmFlow(voucher)) {
+    if (await handlePurchaseConfirmReply(client, intake.id, voucher, body, waMessageId, role)) return true;
+  }
   if (control === "no" && intake) {
     await prisma.intake.update({ where: { id: intake.id }, data: { status: "CANCELLED" } });
     await botReply(client, cancelConfirm ? "Theek hai, entry cancel nahi ki. Sab pehle jaisa safe hai." : "Theek hai, cancel kar diya. Kuch save nahi hua.", false);
@@ -1418,6 +1541,11 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
     }
     else if (money) await handleMoneyIntake(client, intake, "haan");
     else if (voucher) {
+      if (voucher.kind === "purchase") {
+        if (await handlePurchaseConfirmReply(client, intake.id, voucher, body, waMessageId, role)) return true;
+        await ask(client, intake.id, voucher);
+        return true;
+      }
       if (intake.status === "CONFIRM" && !nextQuestion(voucher)) await saveEntry(client, intake.id, voucher, waMessageId, role);
       else await ask(client, intake.id, voucher);
     } else await botReply(client, "Save karne ke liye draft poora nahi hai.", false);
@@ -1672,16 +1800,23 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
     // Guard against phantom auto-qty: only accept openingStock if user actually wrote a number or explicit zero word.
     const bodyHasQty = /\d/.test(body) || /\b(zero|nil|khali|nahi|shunya|ek|do|teen|char|paanch|das|bees|pachas|sau|hazaar|hazar)\b/i.test(body);
     if (turn.openingStock !== null && bodyHasQty) next.opening = turn.openingStock;
-    if (next.name) {
+    const statedHsn = Boolean(turn.hsn && new RegExp("\\b" + String(turn.hsn).replace(/\D/g, "") + "\\b").test(body));
+    if (next.name && statedHsn && turn.hsn) {
       const resolvedTax = resolveItemHsnAndGst({
         name: next.name,
         modelName: next.modelName,
         hsn: turn.hsn,
         gstRate: turn.gstRate,
-        existingHsn: next.hsn,
+        existingHsn: next.hsnConfirmed ? next.hsn : "",
         existingGstRate: next.gstRate,
       });
-      if (resolvedTax.hsn) next.hsn = resolvedTax.hsn;
+      if (resolvedTax.hsn) {
+        next.hsn = resolvedTax.hsn;
+        next.hsnConfirmed = true;
+        next.hsnSkipped = false;
+        next.hsnSuggested = "";
+        next.hsnPhase = "";
+      }
       if (resolvedTax.gstRate !== null) next.gstRate = resolvedTax.gstRate;
     }
     if (turn.unit) {
@@ -1718,6 +1853,10 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
     if (voucher && !switching && intake && !merged.changed) {
       // Nothing new understood: keep the draft exactly as it is and repeat the pending question.
       const pending = nextQuestion(voucher);
+      if (!pending && voucher.kind === "purchase") {
+        await ask(client, intake.id, voucher, reply || "");
+        return true;
+      }
       await botReply(client, (reply ? reply + "\n\n" : "") + (pending ? pending.text : confirmationText(voucher, { ownGstin: client.gstin ?? "" })), false);
       return true;
     }
@@ -1795,22 +1934,27 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
       else if (next.kind === "purchase" && base.soldBy.name) { next.party = base.soldBy.name; next.gstin = base.soldBy.gstin || next.gstin; }
     }
     if (next.gstRate === null && base.gstRate !== null) next.gstRate = base.gstRate;
-    // Auto-apply item fixed GST rate (from saved StockItem HSN/GST) on Sale/Purchase so user does not re-enter GST every time!
-    if ((next.kind === "sale" || next.kind === "purchase") && next.gstRate === null && merged.gstRate === null && next.items?.length) {
+    // Reuse a saved, previously confirmed item HSN. Never invent one from the product name.
+    if ((next.kind === "sale" || next.kind === "purchase") && next.items?.length) {
       const matched = findStockRow(next.items[0]!.name, priceRows);
-      if (matched && (matched.hsn || (matched.gstRate !== undefined && matched.gstRate > 0))) {
-        next.gstRate = matched.gstRate ?? 0;
+      if (matched?.hsn) {
+        next.hsn = matched.hsn;
+        next.hsnConfirmed = true;
+        next.hsnSkipped = false;
+        next.items = [{ ...next.items[0]!, hsn: matched.hsn, gstRate: matched.gstRate ?? next.items[0]!.gstRate }];
+        if (next.gstRate === null && merged.gstRate === null && matched.gstRate) next.gstRate = matched.gstRate;
       }
     }
     if (!next.date) next.date = base.date || new Date().toISOString().slice(0, 10);
+    const toAsk = next.kind === "purchase" ? resetPurchaseConfirm(next) : next;
     let id: string;
     if (voucher && !switching && intake) id = intake.id;
     else {
       await prisma.intake.updateMany({ where: { clientId: client.id, status: "ASKING" }, data: { status: "CANCELLED" } });
-      const created = await prisma.intake.create({ data: { workspaceId: client.workspaceId, clientId: client.id, raw: body.slice(0, 500), parsed: JSON.parse(JSON.stringify(next)), status: "ASKING", expiresAt: new Date(Date.now() + INTAKE_MS) } });
+      const created = await prisma.intake.create({ data: { workspaceId: client.workspaceId, clientId: client.id, raw: body.slice(0, 500), parsed: JSON.parse(JSON.stringify(toAsk)), status: "ASKING", expiresAt: new Date(Date.now() + INTAKE_MS) } });
       id = created.id;
     }
-    await ask(client, id, next, reply && turn.action === "clarify" ? reply : "");
+    await ask(client, id, toAsk, reply && turn.action === "clarify" ? reply : "");
     return true;
   }
 

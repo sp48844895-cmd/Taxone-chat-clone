@@ -111,23 +111,20 @@ test("5. Item edit on active draft preserves amount instead of corrupting or dou
   }
 });
 
-test("6. Auto HSN assignment and fixed GST rate lookup", () => {
+test("6. HSN is never auto-assigned from the product name", () => {
   assert.equal(gstRateForHsn("2523"), 28);
   assert.equal(gstRateForHsn("8471"), 18);
   assert.equal(suggestHsnForProduct("3 Pound Cake")?.hsn, "1905");
 
   const cake = resolveItemHsnAndGst({ name: "3 Pound Cake" });
-  assert.equal(cake.hsn, "1905");
-  assert.equal(cake.gstRate, 18);
-  assert.equal(cake.autoAssigned, true);
+  assert.equal(cake.hsn, "");
+  assert.equal(cake.autoAssigned, false);
 
   const cement = resolveItemHsnAndGst({ name: "UltraTech Cement" });
-  assert.equal(cement.hsn, "2523");
-  assert.equal(cement.gstRate, 28);
+  assert.equal(cement.hsn, "");
 
   const laptop = resolveItemHsnAndGst({ name: "Laptop", modelName: "ThinkPad X1" });
-  assert.equal(laptop.hsn, "8471");
-  assert.equal(laptop.gstRate, 18);
+  assert.equal(laptop.hsn, "");
 
   const override = resolveItemHsnAndGst({ name: "Cake", hsn: "1905", gstRate: 5 });
   assert.equal(override.hsn, "1905");
@@ -173,6 +170,8 @@ test("8. Per-draft Save/Cancel/Kyun buttons & send_pdf button + pdf bhejo", () =
   assert.deepEqual(parseButtonAction("why_draft:cm_abc123"), { kind: "why_draft", id: "cm_abc123" });
   assert.deepEqual(parseButtonAction("send_pdf:vch_0009"), { kind: "send_pdf", id: "vch_0009" });
   assert.equal(parseButtonAction("haan"), null);
+  assert.deepEqual(parseButtonAction("confirm_purchase:cm_abc123"), { kind: "confirm_purchase", id: "cm_abc123" });
+  assert.deepEqual(parseButtonAction("skip_stock:cm_abc123"), { kind: "skip_stock", id: "cm_abc123" });
   assert.equal(isPdfRequest("Pdf bhejo"), true);
   assert.equal(isPdfRequest("SAL-0009 ka pdf"), true);
 });

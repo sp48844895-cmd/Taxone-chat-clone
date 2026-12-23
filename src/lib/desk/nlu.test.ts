@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  applyDraftHsnReply,
   applyExtraction,
   confirmationText,
   emptyEntryDraft,
@@ -34,6 +35,16 @@ async function converse(messages: string[], settings: AiSettings, fetchImpl?: Fe
   let draft: EntryDraft | null = null;
   const replies: string[] = [];
   for (const message of messages) {
+    if (draft && (draft.asking === "hsn" || draft.asking === "hsnUnknown" || draft.asking === "hsnCategory" || draft.asking === "hsnConfirm")) {
+      const hsnTurn = applyDraftHsnReply(draft, message);
+      if (hsnTurn) {
+        draft = hsnTurn.draft;
+        const question = nextQuestion(draft);
+        draft.asking = question?.field ?? "";
+        replies.push(hsnTurn.reply + (question ? "\n" + question.text : "\n" + confirmationText(draft)));
+        continue;
+      }
+    }
     const { extraction } = await understandMessage(message, ctx(draft), { settings, fetchImpl });
     draft = applyExtraction(draft ?? emptyEntryDraft(message), extraction, NOW);
     const question = nextQuestion(draft);
@@ -110,8 +121,12 @@ test("rules: casual gst talk in an entry is not a report, but a report request i
 
 test("rules fallback: the Ayush Enterprises message goes straight to a sale summary for yesterday", async () => {
   const { draft, replies: asked } = await converse([FIRST], OFF);
-  assert.match(asked[0]!, /Payment kaise hua/);
-  const replies = (await converse([FIRST, "cash"], OFF)).replies.slice(1);
+  assert.match(asked[0]!, /What is the HSN code for this product/);
+  const afterHsn = await converse([FIRST, "9403"], OFF);
+  assert.match(afterHsn.replies[1]!, /Payment kaise hua/);
+  const settled = await converse([FIRST, "9403", "cash"], OFF);
+  Object.assign(draft, settled.draft);
+  const replies = settled.replies.slice(2);
   assert.equal(draft.kind, "sale");
   assert.equal(draft.party, "ayush enterprises");
   assert.equal(draft.date, "2026-12-10");
@@ -132,7 +147,7 @@ test("rules fallback: the Ayush Enterprises message goes straight to a sale summ
 });
 
 test("rules fallback: other-state GSTIN gives IGST", () => {
-  const draft: EntryDraft = { ...emptyEntryDraft(), kind: "sale", party: "X", amount: 100000, gstRate: 18, gstin: "27AAPFU0939F1ZV" };
+  const draft: EntryDraft = { ...emptyEntryDraft(), kind: "sale", party: "X", amount: 100000, gstRate: 18, gstin: "27AAPFU0939F1ZV", hsn: "9403", hsnConfirmed: true };
   assert.deepEqual(gstSplit(draft, "22AAAAA0000A1Z5"), { cgst: 0, sgst: 0, igst: 18000 });
   assert.match(confirmationText(draft, { ownGstin: "22AAAAA0000A1Z5" }), /GST 18%: ₹18,000 \(IGST\)/);
 });
@@ -143,9 +158,9 @@ test("rules fallback: 'receipt hai' or 'purchase hai' switches the type", async 
   assert.match(receipt.replies[1]!, /Cash mein aaya/);
   assert.match(receipt.replies[2]!, /Payment mila/);
   assert.match(receipt.replies[2]!, /Amount: ₹1,18,000/);
-  const purchase = await converse([FIRST, "purchase hai", "credit"], OFF);
+  const purchase = await converse([FIRST, "purchase hai", "credit", "9403"], OFF);
   assert.equal(purchase.draft.kind, "purchase");
-  assert.match(purchase.replies[2]!, /Type: Purchase/);
+  assert.match(purchase.replies[3]!, /Type: Purchase/);
 });
 
 test("rules fallback: without GST, 'se ... aaya' still asks sale or payment", async () => {
@@ -155,7 +170,7 @@ test("rules fallback: without GST, 'se ... aaya' still asks sale or payment", as
 });
 
 test("rules fallback: 'amount to 1 lac bola bhai' fills the amount the bot asked for", async () => {
-  const draft: EntryDraft = { ...emptyEntryDraft(), kind: "sale", party: "Ayush Enterprises", gstRate: 18, gstIncluded: false, date: "2026-12-10", asking: "amount" };
+  const draft: EntryDraft = { ...emptyEntryDraft(), kind: "sale", party: "Ayush Enterprises", gstRate: 18, gstIncluded: false, date: "2026-12-10", asking: "amount", hsn: "9403", hsnConfirmed: true };
   const extraction = ruleExtract(SECOND, ctx(draft));
   assert.equal(extraction.intent, "clarify_reply");
   assert.equal(extraction.amount, 100000);
@@ -165,9 +180,9 @@ test("rules fallback: 'amount to 1 lac bola bhai' fills the amount the bot asked
 });
 
 test("rules fallback: amount is before GST by default, 'milake' switches it", async () => {
-  const { draft, replies } = await converse(["sale to Ramesh Traders 1 lac 18% gst", "cash", "milake"], OFF);
-  assert.match(replies[1]!, /GST se pehle ka maana/);
-  assert.match(replies[1]!, /Total: ₹1,18,000/);
+  const { draft, replies } = await converse(["sale to Ramesh Traders 1 lac 18% gst", "9403", "cash", "milake"], OFF);
+  assert.match(replies[2]!, /GST se pehle ka maana/);
+  assert.match(replies[2]!, /Total: ₹1,18,000/);
   assert.equal(draft.gstIncluded, true);
   assert.deepEqual(totals(draft), { taxable: 84745.76, gst: 15254.24, total: 100000 });
 });
@@ -279,12 +294,12 @@ test("ai: full conversation with the model mocked ends in a summary", async () =
     { intent: "sale", kind_certain: true },
   ]);
   const { draft, replies } = await converse([FIRST, "bill tha, sale"], LIVE, fake.fetchImpl);
-  // Mode not stated: ask it; the summary itself is checked on the draft.
-  assert.match(replies[0]!, /Payment kaise hua/);
-  assert.match(confirmationText(draft), /Type: Sale/);
-  assert.match(confirmationText(draft), /Total: ₹1,18,000/);
+  // HSN is asked before GST / payment mode.
+  assert.match(replies[0]!, /What is the HSN code for this product/);
+  const ready = { ...draft, hsn: "9403", hsnConfirmed: true };
+  assert.match(confirmationText(ready), /Type: Sale/);
+  assert.match(confirmationText(ready), /Total: ₹1,18,000/);
   assert.equal(draft.kind, "sale");
-  assert.match(confirmationText(draft), /Total: ₹1,18,000/);
 });
 
 test("multi-word party names keep a trailing Party, Customer or Supplier", () => {

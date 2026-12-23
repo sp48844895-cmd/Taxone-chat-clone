@@ -5,7 +5,7 @@ import { isAffirmativeConfirm, isNegativeCancel } from "@/lib/desk/confirm";
 import { readStockDraftReplyWithAi } from "@/lib/stock/ai";
 import type { FetchLike } from "@/lib/desk/nlu-ai";
 
-import { applySpecEdit, cleanNameWords, readSpecEdit, readStockCommand } from "./parse";
+import { applySpecEdit, cleanNameWords, readMultiLineAddItems, readSpecEdit, readStockCommand } from "./parse";
 import { isNaturalItemSentence, readNaturalItem } from "./natural";
 
 const emptySpec = { name: "", unit: "pcs", salePrice: null, purchasePrice: null, opening: null, lowStock: null, hsn: "", gstRate: null, sku: "", category: "", aliases: [] };
@@ -164,4 +164,25 @@ test("a request to add stock with no product name never takes a pronoun as the i
   assert.equal(natural?.salePrice, 12);
   assert.equal(natural?.opening, 2000);
   assert.equal(cleanNameWords("mere ko"), "");
+});
+
+test("multi-line add item lists each product with qty and rate", () => {
+  const msg = `Add item Diamond furniture
+1 unit dressing table 14500rs.
+5 unit study table per unit 4500rs.
+10 units sofa per unit 70000rs.`;
+  const batch = readMultiLineAddItems(msg);
+  assert.equal(batch?.category, "Diamond furniture");
+  assert.equal(batch?.specs.length, 3);
+  assert.deepEqual(
+    batch?.specs.map((spec) => [spec.name, spec.opening, spec.salePrice]),
+    [
+      ["Dressing Table", 1, 14500],
+      ["Study Table", 5, 4500],
+      ["Sofa", 10, 70000],
+    ],
+  );
+  const command = readStockCommand(msg, [], new Date("2026-12-19T06:00:00Z"));
+  assert.equal(command?.kind, "add_item_batch");
+  if (command?.kind === "add_item_batch") assert.equal(command.specs.length, 3);
 });

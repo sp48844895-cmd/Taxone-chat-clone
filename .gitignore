@@ -43,3 +43,6 @@ yarn-error.log*
 next-env.d.ts
 connector/connector.env
 connector/*.env
+
+# vendored third-party design reference, not part of the app
+/new tally design /

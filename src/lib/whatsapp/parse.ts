@@ -163,7 +163,8 @@ function parseContent(message: Record<string, unknown>): InboundContent | null {
       const reply = interactive && isRecord(interactive.button_reply) ? interactive.button_reply : interactive && isRecord(interactive.list_reply) ? interactive.list_reply : null;
       const id = reply && typeof reply.id === "string" ? reply.id.trim() : "";
       const title = reply && typeof reply.title === "string" ? reply.title.trim() : "";
-      return { kind: "text", body: (id.startsWith("btn_") ? id : title || id) || "Interactive reply" };
+      const useId = /^(btn_|hsn_|confirm_|cancel_|why_|send_pdf:|edit_|skip_|change_|enter_|no_gst)/.test(id);
+      return { kind: "text", body: (useId ? id : title || id) || "Interactive reply" };
     }
     case "location":
       return { kind: "text", body: "Location shared" };

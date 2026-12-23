@@ -1,4 +1,5 @@
 import type { LucideIcon } from "lucide-react";
+import type { ReactNode } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { cn } from "cn";
@@ -25,7 +26,8 @@ const STATUS: Record<string, { label: string; variant: "success" | "warning" | "
   PUSHED: { label: "Saved", variant: "success" },
   QUEUED: { label: "Saved", variant: "success" },
   DRAFT: { label: "Draft", variant: "warning" },
-  FAILED: { label: "Failed", variant: "error" }, CANCELLED: { label: "Cancelled", variant: "secondary" },
+  FAILED: { label: "Failed", variant: "error" },
+  CANCELLED: { label: "Cancelled", variant: "secondary" },
   CONFIRMED: { label: "Confirmed", variant: "info" },
 };
 export function StatusBadge({ status }: { status: string }) {
@@ -33,14 +35,28 @@ export function StatusBadge({ status }: { status: string }) {
   return <Badge variant={info.variant}>{info.label}</Badge>;
 }
 
-export function Panel({ title, subtitle, action, children, className }: { title?: string; subtitle?: string; action?: React.ReactNode; children: React.ReactNode; className?: string }) {
+export function DeskHeading({ title, subtitle, action }: { title: string; subtitle?: string; action?: ReactNode }) {
   return (
-    <section className={cn("rounded-xl border bg-card", className)}>
+    <div className="page-header" style={{ marginBottom: 0 }}>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <h1 className="page-title">{title}</h1>
+        {subtitle ? <p className="page-subtitle">{subtitle}</p> : null}
+      </div>
+      {action ? <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", alignItems: "center" }}>{action}</div> : null}
+    </div>
+  );
+}
+
+export function Panel({ title, subtitle, action, children, className }: { title?: string; subtitle?: string; action?: ReactNode; children: React.ReactNode; className?: string }) {
+  return (
+    <section className={cn("glass-panel overflow-hidden", className)}>
       {title ? (
-        <header className="flex flex-wrap items-start justify-between gap-2 border-b px-5 py-4">
+        <header className="table-header" style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "flex-start", gap: "0.75rem" }}>
           <div>
-            <h2 className="font-display text-xl font-semibold leading-tight">{title}</h2>
-            {subtitle ? <p className="mt-0.5 text-xs text-muted-foreground">{subtitle}</p> : null}
+            <h2 className="section-title" style={{ marginBottom: subtitle ? "0.25rem" : 0 }}>
+              {title}
+            </h2>
+            {subtitle ? <p className="page-subtitle">{subtitle}</p> : null}
           </div>
           {action}
         </header>
@@ -50,33 +66,55 @@ export function Panel({ title, subtitle, action, children, className }: { title?
   );
 }
 
-export function StatCard({ label, value, hint, icon: Icon, tone = "primary", href }: { label: string; value: string; hint?: string; icon: LucideIcon; tone?: "primary" | "warning" | "info" | "whatsapp"; href?: string }) {
-  const tones = {
-    primary: "bg-success-container text-on-success-container",
-    warning: "bg-warning-container text-on-warning-container",
-    info: "bg-info-container text-on-info-container",
-    whatsapp: "bg-whatsapp-container text-on-whatsapp-container",
-  };
-  const body = (
+const STAT_ICON: Record<string, string> = {
+  primary: "stat-icon-green",
+  warning: "stat-icon",
+  info: "stat-icon-purple",
+  whatsapp: "stat-icon-blue",
+};
+
+const STAT_VALUE: Record<string, string> = {
+  primary: "stat-value-green",
+  warning: "",
+  info: "stat-value-purple",
+  whatsapp: "",
+};
+
+function StatCardBody({ label, value, hint, icon: Icon, tone }: { label: string; value: string; hint?: string; icon: LucideIcon; tone: "primary" | "warning" | "info" | "whatsapp" }) {
+  return (
     <>
-      <div className="flex items-center justify-between gap-2">
-        <p className="text-xs font-bold tracking-[0.2px] text-muted-foreground">{label}</p>
-        <span className={cn("grid size-8 place-items-center rounded-lg", tones[tone])}>
-          <Icon className="size-4" />
-        </span>
+      <div className={cn("stat-icon", STAT_ICON[tone])}>
+        <Icon size={22} />
       </div>
-      <p className="num mt-3 font-display text-3xl font-bold leading-none">{value}</p>
-      {hint ? <p className="mt-2 text-xs text-muted-foreground">{hint}</p> : null}
+      <div style={{ minWidth: 0 }}>
+        <p className="stat-label">{label}</p>
+        <p className={cn("stat-value", STAT_VALUE[tone])}>{value}</p>
+        {hint ? <p className="page-subtitle" style={{ marginTop: "0.35rem", fontSize: "0.75rem" }}>{hint}</p> : null}
+      </div>
     </>
-  );
-  return href ? (
-    <a href={href} className="rounded-xl border bg-card p-4 transition-colors hover:border-primary/60">{body}</a>
-  ) : (
-    <div className="rounded-xl border bg-card p-4">{body}</div>
   );
 }
 
-/** Standard page body: padded, centred, scrolls inside the shell. */
-export function Page({ children, wide = false, className }: { children: React.ReactNode; wide?: boolean; className?: string }) {
-  return <div className={cn("mx-auto grid w-full gap-6 px-4 py-6 md:px-6", wide ? "max-w-7xl" : "max-w-5xl", className)}>{children}</div>;
+export function StatCard({ label, value, hint, icon, tone = "primary", href }: { label: string; value: string; hint?: string; icon: LucideIcon; tone?: "primary" | "warning" | "info" | "whatsapp"; href?: string }) {
+  if (href) {
+    return (
+      <a href={href} className="stat-card" style={{ textDecoration: "none", color: "inherit" }}>
+        <StatCardBody label={label} value={value} hint={hint} icon={icon} tone={tone} />
+      </a>
+    );
+  }
+  return (
+    <div className="stat-card">
+      <StatCardBody label={label} value={value} hint={hint} icon={icon} tone={tone} />
+    </div>
+  );
+}
+
+/** Centred page column inside Easy Tally main-content (shell already pads). */
+export function Page({ children, wide: _wide = false, className }: { children: React.ReactNode; wide?: boolean; className?: string }) {
+  return <div className={cn("dashboard-container desk-page", className)}>{children}</div>;
+}
+
+export function StatsGrid({ children, className }: { children: React.ReactNode; className?: string }) {
+  return <section className={cn("desk-stats-grid", className)}>{children}</section>;
 }

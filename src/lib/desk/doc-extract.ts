@@ -498,7 +498,14 @@ export function entryToDraft(entry: DocEntry, raw: string, now: Date): EntryDraf
   draft.invoiceNo = entry.invoiceNo;
   draft.gstin = entry.gstin;
   draft.mode = entry.mode === "cash" ? "Cash" : entry.mode === "bank" ? "Bank" : entry.mode === "credit" ? "Credit" : "";
-  if (entry.items.length && (kind === "sale" || kind === "purchase")) draft.items = entry.items;
+  if (entry.items.length && (kind === "sale" || kind === "purchase")) {
+    draft.items = entry.items;
+    const printed = entry.items.find((item) => item.hsn)?.hsn || "";
+    if (printed) {
+      draft.hsn = printed;
+      draft.hsnConfirmed = true;
+    }
+  }
   if (kind === "payment" || kind === "receipt") {
     draft.amount = entry.total;
     draft.gstRate = 0;

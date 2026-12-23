@@ -44,7 +44,7 @@ test("full payment and later advance on the pending bill", () => {
 });
 
 test("received above the bill is asked again", () => {
-  const draft: EntryDraft = { ...emptyEntryDraft(), kind: "sale", party: "Ramesh", amount: 1000, gstRate: 0, received: 5000, mode: "Cash" };
+  const draft: EntryDraft = { ...emptyEntryDraft(), kind: "sale", party: "Ramesh", amount: 1000, gstRate: 0, received: 5000, mode: "Cash", hsnSkipped: true };
   assert.equal(nextQuestion(draft)?.field, "received");
   const fixed = applyExtraction(draft, ruleExtract("500", ctx({ ...draft, asking: "received" })), NOW);
   assert.equal(fixed.received, 500);

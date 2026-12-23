@@ -93,7 +93,7 @@ test("model output becomes a checked entry and a normal confirmation", () => {
               party: "Sharma Steel Traders",
               gstin: "27aapfu0939f1zv",
               invoice_no: "st/221",
-              items: [{ name: "MS Pipe", qty: 10, unit: "pcs", rate: 500, gst_rate: 18, amount: 5000 }],
+              items: [{ name: "MS Pipe", hsn: "7306", qty: 10, unit: "pcs", rate: 500, gst_rate: 18, amount: 5000 }],
               taxable: 5000,
               gst: 900,
               total: 5900,

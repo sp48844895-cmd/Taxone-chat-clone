@@ -19,7 +19,7 @@ import { useEffect, useState } from "react";
 
 import { api } from "@/components/desk/api";
 import { useSession } from "@/components/desk/shell";
-import { Page, Panel, StatCard, StatusBadge, inr, kindLabel, shortDate } from "@/components/desk/ui-kit";
+import { DeskHeading, Page, Panel, StatCard, StatsGrid, StatusBadge, inr, kindLabel, shortDate } from "@/components/desk/ui-kit";
 import { Button } from "@/components/ui/button";
 
 type Platform = {
@@ -87,17 +87,14 @@ function PlatformView({ data }: { data: Platform }) {
   const icons: Record<string, typeof UserPlus> = { held: UserPlus, approved: CheckCircle2, customer: Store, disabled: Ban, blocked: Ban };
   return (
     <Page wide>
-      <div>
-        <p className="font-display text-3xl font-bold">Platform overview</p>
-        <p className="text-sm text-muted-foreground">Customers, WhatsApp traffic and entries across every firm.</p>
-      </div>
-      <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
+      <DeskHeading title="Platform overview" subtitle="Customers, WhatsApp traffic and entries across every firm." />
+      <StatsGrid>
         <StatCard label="Total Customers" value={String(data.customers)} hint="Firms with their own login" icon={Store} href="/customers" />
         <StatCard label="Active / Disabled" value={data.active + " / " + data.disabled} hint={data.customers ? Math.round((data.active / data.customers) * 100) + "% active" : "No customers yet"} icon={ShieldCheck} tone="info" />
         <StatCard label="Pending Approvals" value={String(data.pending)} hint="Review held numbers →" icon={ClipboardList} tone="warning" href="/approvals" />
         <StatCard label="Messages Today" value={data.messagesToday.toLocaleString("en-IN")} hint={data.inboundToday.toLocaleString("en-IN") + " received from customers"} icon={MessageCircle} tone="whatsapp" />
         <StatCard label="Entries This Month" value={data.entriesMonth.toLocaleString("en-IN")} hint={"Vouchers created in " + monthLabel(data.month)} icon={ReceiptText} />
-      </section>
+      </StatsGrid>
       <section className="grid gap-6 xl:grid-cols-[2fr_1fr]">
         <Panel title="Entries over time" subtitle={"Vouchers created across all firms, last 14 days · " + total + " total"}>
           <div className="flex h-56 items-end gap-1.5 px-5 pt-6 pb-2">
@@ -140,41 +137,44 @@ function WorkspaceView({ data, firm }: { data: Workspace; firm: string }) {
   const month = monthLabel(data.month);
   return (
     <Page wide>
-      <div>
-        <p className="font-display text-3xl font-bold">{firm}</p>
-        <p className="text-sm text-muted-foreground">Your books for {month}, as entered on WhatsApp and here.</p>
-      </div>
-      <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <DeskHeading title={firm} subtitle={"Your books for " + month + ", as entered on WhatsApp and here."} />
+      <StatsGrid>
         <StatCard label={"Sales (" + month + ")"} value={inr(data.sales.total)} hint={data.sales.count + " invoices"} icon={TrendingUp} />
         <StatCard label={"Purchases (" + month + ")"} value={inr(data.purchases.total)} hint={data.purchases.count + " bills"} icon={ShoppingBag} tone="info" />
         <StatCard label={"Received (" + month + ")"} value={inr(data.receipts.total)} hint={data.receipts.count + " receipts"} icon={ArrowDownLeft} tone="whatsapp" />
         <StatCard label={"Paid (" + month + ")"} value={inr(data.payments.total)} hint={data.payments.count + " payments · " + data.parties + " parties"} icon={ArrowUpRight} tone="warning" />
-      </section>
+      </StatsGrid>
       <section className="grid gap-6 xl:grid-cols-[2fr_1fr]">
         <Panel
           title="Recent WhatsApp entries"
           subtitle="Latest vouchers in your books"
           action={<Link href="/books" className="text-sm font-bold text-primary hover:underline">View all books →</Link>}
         >
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[560px] text-left text-sm">
-              <thead className="bg-surface-low text-xs font-bold text-muted-foreground">
+          <div className="table-scroll">
+            <table className="data-table">
+              <thead>
                 <tr>
-                  <th className="px-5 py-2.5">Date</th>
-                  <th className="px-3 py-2.5">Type</th>
-                  <th className="px-3 py-2.5">Party</th>
-                  <th className="px-3 py-2.5 text-right">Amount</th>
-                  <th className="px-5 py-2.5">Status</th>
+                  <th>Date</th>
+                  <th>Type</th>
+                  <th>Party</th>
+                  <th>Amount</th>
+                  <th>Status</th>
                 </tr>
               </thead>
-              <tbody className="divide-y">
+              <tbody>
                 {data.recent.map((row) => (
-                  <tr key={row.id} className="hover:bg-surface-low">
-                    <td className="num px-5 py-3 whitespace-nowrap">{shortDate(row.voucherDate)}</td>
-                    <td className="px-3 py-3">{kindLabel(row.kind)}</td>
-                    <td className="px-3 py-3 font-bold"><Link href={"/books?voucher=" + row.id} className="hover:underline">{row.partyLedger}</Link></td>
-                    <td className="num px-3 py-3 text-right font-mono text-[13px]">{inr(row.amount, 2)}</td>
-                    <td className="px-5 py-3"><StatusBadge status={row.status} /></td>
+                  <tr key={row.id}>
+                    <td className="num whitespace-nowrap">{shortDate(row.voucherDate)}</td>
+                    <td>{kindLabel(row.kind)}</td>
+                    <td style={{ fontWeight: 600 }}>
+                      <Link href={"/books?voucher=" + row.id} className="hover:underline">
+                        {row.partyLedger}
+                      </Link>
+                    </td>
+                    <td className="num">{inr(row.amount, 2)}</td>
+                    <td>
+                      <StatusBadge status={row.status} />
+                    </td>
                   </tr>
                 ))}
                 {data.recent.length === 0 ? (

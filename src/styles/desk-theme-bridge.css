@@ -1,0 +1,263 @@
+/**
+ * Maps Practiq / shadcn tokens to Easy Tally copper + paper inside the desk shell.
+ * Loaded after easy-tally-admin.css on desk routes only (body.easy-tally-active).
+ */
+
+/* —— Light (default desk) —— */
+body.easy-tally-active {
+  --background: #f3ede4;
+  --foreground: #1c1410;
+  --card: #fffcf7;
+  --card-foreground: #1c1410;
+  --popover: #fffcf7;
+  --popover-foreground: #1c1410;
+  --primary: #9a3412;
+  --primary-foreground: #ffffff;
+  --primary-container: #7c2d12;
+  --secondary: #efe6da;
+  --secondary-foreground: #3d322b;
+  --muted: #fbf7f2;
+  --muted-foreground: #6b5344;
+  --accent: rgba(154, 52, 18, 0.1);
+  --accent-foreground: #9a3412;
+  --destructive: #b91c1c;
+  --border: #e4d5c4;
+  --input: #e4d5c4;
+  --ring: #9a3412;
+  --surface-low: #efe6da;
+  --surface-container: #fbf7f2;
+  --success: #047857;
+  --success-container: rgba(4, 120, 87, 0.12);
+  --on-success-container: #047857;
+  --warning: #92400e;
+  --warning-container: #fffbeb;
+  --on-warning-container: #78350f;
+  --info: #065f46;
+  --info-container: #ecfdf5;
+  --on-info-container: #065f46;
+  --error-container: rgba(185, 28, 28, 0.12);
+  --on-error-container: #b91c1c;
+  --whatsapp: #15803d;
+  --whatsapp-container: #e7f8ee;
+  --on-whatsapp-container: #0f5132;
+  --bubble-in: #fffcf7;
+  --bubble-out: #f3ede4;
+  --chart-1: #9a3412;
+  --chart-2: #047857;
+  --chart-3: #c2410c;
+  --chart-4: #7c3aed;
+  --chart-5: #d97706;
+  --radius: 0.75rem;
+  font-family: var(--font-body);
+  color: var(--text);
+}
+
+html.dark body.easy-tally-active,
+html[data-theme="dark"] body.easy-tally-active {
+  --background: #12100e;
+  --foreground: #f6efe6;
+  --card: #1c1815;
+  --card-foreground: #f6efe6;
+  --popover: #1c1815;
+  --popover-foreground: #f6efe6;
+  --primary: #c2410c;
+  --primary-foreground: #ffffff;
+  --primary-container: #9a3412;
+  --secondary: #2a241f;
+  --secondary-foreground: #e8c4a0;
+  --muted: #1c1815;
+  --muted-foreground: #c4b5a5;
+  --accent: rgba(194, 65, 12, 0.18);
+  --accent-foreground: #f0c4a0;
+  --destructive: #f87171;
+  --border: #3a312a;
+  --input: #3d322b;
+  --ring: #c2410c;
+  --surface-low: #1c1714;
+  --surface-container: #241c17;
+  --success: #34d399;
+  --success-container: rgba(52, 211, 153, 0.12);
+  --on-success-container: #6ee7b7;
+  --warning: #fcd34d;
+  --warning-container: rgba(217, 119, 6, 0.14);
+  --on-warning-container: #fde68a;
+  --info: #6ee7b7;
+  --info-container: rgba(16, 185, 129, 0.12);
+  --on-info-container: #a7f3d0;
+  --error-container: rgba(248, 113, 113, 0.14);
+  --on-error-container: #fecaca;
+  --whatsapp: #4ade80;
+  --whatsapp-container: #0f3d24;
+  --on-whatsapp-container: #bbf7d0;
+  --bubble-in: #1c1815;
+  --bubble-out: #241c17;
+}
+
+body.easy-tally-active .main-content {
+  font-family: var(--font-body);
+  color: var(--text);
+}
+
+body.easy-tally-active .main-content-flush {
+  padding: 0;
+  overflow: hidden;
+}
+
+body.easy-tally-active .font-display,
+body.easy-tally-active .page-title,
+body.easy-tally-active h1.font-display,
+body.easy-tally-active h2.font-display {
+  font-family: var(--font-display);
+  letter-spacing: -0.03em;
+}
+
+body.easy-tally-active .desk-page {
+  display: grid;
+  gap: 1.25rem;
+  width: 100%;
+}
+
+body.easy-tally-active .desk-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 1.25rem;
+}
+
+/* Filter toolbar — stops label/field overlap on narrow widths */
+body.easy-tally-active .desk-filter-panel {
+  padding: 0;
+  overflow: hidden;
+}
+
+body.easy-tally-active .desk-filter-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr));
+  gap: 0.75rem 1rem;
+  padding: 1rem 1.25rem;
+  align-items: end;
+}
+
+body.easy-tally-active .desk-filter-grid .form-group {
+  margin: 0;
+  min-width: 0;
+}
+
+body.easy-tally-active .desk-filter-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding: 0 1.25rem 1rem;
+  border-bottom: 1px solid var(--border);
+}
+
+body.easy-tally-active .desk-filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding: 0.75rem 1.25rem 1rem;
+}
+
+html[data-theme="dark"] .type-chip,
+html.dark body.easy-tally-active .type-chip {
+  background: var(--input-bg);
+  color: var(--text-secondary);
+  border-color: var(--border);
+}
+
+html[data-theme="dark"] .filter-select,
+html[data-theme="dark"] .filter-date,
+html[data-theme="dark"] .search-input,
+html.dark body.easy-tally-active .filter-select,
+html.dark body.easy-tally-active .filter-date {
+  background: var(--input-bg);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+/* Native + shadcn fields inside desk content */
+body.easy-tally-active .main-content select,
+body.easy-tally-active .main-content input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="color"]):not([type="range"]),
+body.easy-tally-active .main-content textarea {
+  border-radius: 8px;
+  border: 1.5px solid var(--border);
+  background: var(--input-bg, var(--card));
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.875rem;
+}
+
+body.easy-tally-active .main-content select,
+body.easy-tally-active .main-content input:not([type="checkbox"]):not([type="radio"]) {
+  min-height: 2.35rem;
+  padding: 0.45rem 0.65rem;
+}
+
+body.easy-tally-active .main-content select:focus,
+body.easy-tally-active .main-content input:focus,
+body.easy-tally-active .main-content textarea:focus {
+  outline: none;
+  border-color: var(--primary-solid, var(--primary));
+  box-shadow: 0 0 0 3px var(--primary-light);
+}
+
+/* Tables (Tailwind pages without .data-table class) */
+body.easy-tally-active .main-content table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.875rem;
+}
+
+body.easy-tally-active .main-content table thead {
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-secondary);
+}
+
+body.easy-tally-active .main-content table thead th {
+  padding: 0.65rem 0.75rem;
+  border-bottom: 1px solid var(--border);
+  background: rgba(243, 237, 228, 0.55);
+  font-weight: 600;
+}
+
+html[data-theme="dark"] body.easy-tally-active .main-content table thead th,
+html.dark body.easy-tally-active .main-content table thead th {
+  background: rgba(36, 28, 23, 0.55);
+}
+
+body.easy-tally-active .main-content table tbody td {
+  padding: 0.65rem 0.75rem;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+
+body.easy-tally-active .main-content table tbody tr:hover td {
+  background: rgba(154, 52, 18, 0.04);
+}
+
+html[data-theme="dark"] body.easy-tally-active .main-content table tbody tr:hover td {
+  background: rgba(61, 50, 43, 0.35);
+}
+
+body.easy-tally-active .main-content .rounded-xl.border.bg-card,
+body.easy-tally-active .main-content .glass-panel {
+  background: var(--card-bg, var(--card));
+  border-color: var(--border);
+  box-shadow: var(--glass-shadow);
+}
+
+body.easy-tally-active .stat-icon:not(.stat-icon-green):not(.stat-icon-blue):not(.stat-icon-purple) {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+body.easy-tally-active .page-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 1rem;
+  flex-wrap: wrap;
+}

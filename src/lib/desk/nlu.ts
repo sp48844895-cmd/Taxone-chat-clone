@@ -1,6 +1,8 @@
 import { z } from "zod";
 
 import { flowImpactLines, PURPOSE_QUESTION } from "@/lib/accounting/transaction-flow";
+import { applyHsnTurn, billNeedsHsn, hsnSettled, hsnTurnReply, nextHsnQuestion, readHsnCode, readHsnTurn, type HsnPhase } from "@/lib/accounting/hsn-flow";
+import { normalizeHsn } from "@/lib/accounting/hsn";
 
 import { parseIndianDate } from "@/lib/excel/extract";
 import { normalizePhone } from "@/lib/phone";
@@ -80,7 +82,7 @@ export type Extraction = z.infer<typeof extractionSchema>;
 
 /** "in" = money came from the party (sale or receipt), "out" = money went to the party (purchase or payment). */
 export type EntryKind = "sale" | "purchase" | "payment" | "receipt" | "contra" | "credit_note" | "debit_note" | "journal" | "in" | "out" | "";
-export type AskField = "kind" | "party" | "amount" | "gstRate" | "gstIncluded" | "partyChoice" | "received" | "partyMode" | "mode" | "purchasePurpose" | "";
+export type AskField = "kind" | "party" | "amount" | "gstRate" | "gstIncluded" | "partyChoice" | "received" | "partyMode" | "mode" | "purchasePurpose" | "hsn" | "hsnUnknown" | "hsnCategory" | "hsnConfirm" | "purchaseSummary" | "purchaseStock" | "purchasePayment" | "purchaseGstin" | "purchaseEdit" | "purchaseQty" | "purchaseMode" | "purchaseGstinEnter" | "";
 
 export type EntryDraft = {
   v: 2;
@@ -123,6 +125,15 @@ export type EntryDraft = {
   purchasePurpose?: "resale" | "fixed_asset" | "";
   soldBy?: { name: string; gstin?: string; address?: string } | null;
   billTo?: { name: string; gstin?: string; address?: string } | null;
+  /** Confirmed HSN for this sale / purchase. Suggested codes stay in hsnSuggested until approved. */
+  hsn?: string;
+  hsnConfirmed?: boolean;
+  hsnSkipped?: boolean;
+  hsnSuggested?: string;
+  hsnPhase?: HsnPhase;
+  purchaseConfirm?: { summary: boolean; stock: "" | "yes" | "no"; payment: "" | "yes" | "skip"; gstin: "" | "entered" | "skip" | "none"; stage: "" | "summary" | "stock" | "payment" | "gstin" | "edit" | "qty" | "mode" | "gstinEnter" | "ready" };
+  skipStockUpdate?: boolean;
+  skipPaymentEntry?: boolean;
 };
 
 export type NluContext = {
@@ -139,7 +150,7 @@ export type NluContext = {
 };
 
 export function emptyEntryDraft(raw = ""): EntryDraft {
-  return { v: 2, kind: "", party: "", amount: null, gstRate: null, gstIncluded: null, invoiceNo: "", date: "", mode: "", gstin: "", phone: "", asking: "", raw, partyId: "", partyStatus: "", partyFor: "", partyChoices: [], received: null, receivedFull: false };
+  return { v: 2, kind: "", party: "", amount: null, gstRate: null, gstIncluded: null, invoiceNo: "", date: "", mode: "", gstin: "", phone: "", asking: "", raw, partyId: "", partyStatus: "", partyFor: "", partyChoices: [], received: null, receivedFull: false, hsn: "", hsnConfirmed: false, hsnSkipped: false, hsnSuggested: "", hsnPhase: "" };
 }
 
 export function readEntryDraft(value: unknown): EntryDraft | null {
@@ -714,7 +725,54 @@ export function applyExtraction(base: EntryDraft, extraction: Extraction, now: D
     next.received = null;
     next.receivedFull = false;
   }
-  return settleItems(next, knownItems);
+  const settled = settleItems(next, knownItems);
+  const itemHsn = settled.items?.[0]?.hsn || "";
+  if ((settled.kind === "sale" || settled.kind === "purchase") && itemHsn && !settled.hsnConfirmed) {
+    settled.hsn = itemHsn;
+    settled.hsnConfirmed = true;
+    settled.hsnSkipped = false;
+    settled.hsnSuggested = "";
+    settled.hsnPhase = "";
+  }
+  return settled;
+}
+
+export function draftHsnFields(draft: EntryDraft) {
+  return {
+    hsn: draft.hsn || draft.items?.[0]?.hsn || "",
+    hsnConfirmed: Boolean(draft.hsnConfirmed),
+    hsnSkipped: Boolean(draft.hsnSkipped),
+    hsnSuggested: draft.hsnSuggested || "",
+    hsnPhase: (draft.hsnPhase || "") as HsnPhase,
+    gstRate: draft.gstRate,
+    category: "",
+  };
+}
+
+/** Applies one HSN reply onto a sale / purchase draft. Returns null when the message is not an HSN answer. */
+export function applyDraftHsnReply(draft: EntryDraft, body: string): { draft: EntryDraft; reply: string; buttons: boolean } | null {
+  if (!billNeedsHsn(draft.kind)) return null;
+  if (!(draft.asking === "hsn" || draft.asking === "hsnUnknown" || draft.asking === "hsnCategory" || draft.asking === "hsnConfirm")) return null;
+  const turn = readHsnTurn(body, draftHsnFields(draft));
+  if (!turn) return null;
+  // Unrelated corrections such as "receipt hai" should not be trapped on the HSN question.
+  if (turn.kind === "need_code" && !readHsnCode(body) && !/\b(hsn|sac|pata nahi|skip|category|manual)\b/i.test(body) && !/^hsn_/.test(body.trim())) {
+    return null;
+  }
+  const nextFields = applyHsnTurn(draftHsnFields(draft), turn);
+  const next: EntryDraft = {
+    ...draft,
+    hsn: nextFields.hsn,
+    hsnConfirmed: nextFields.hsnConfirmed,
+    hsnSkipped: nextFields.hsnSkipped,
+    hsnSuggested: nextFields.hsnSuggested,
+    hsnPhase: nextFields.hsnPhase,
+    gstRate: nextFields.hsnSkipped ? 0 : (nextFields.gstRate ?? draft.gstRate),
+  };
+  if (next.items?.length === 1 && next.hsnConfirmed && next.hsn) {
+    next.items = [{ ...next.items[0]!, hsn: next.hsn, gstRate: next.gstRate }];
+  }
+  return { draft: next, reply: hsnTurnReply(turn, draft.items?.[0]?.name), buttons: next.hsnPhase === "options" };
 }
 
 export function nextQuestion(draft: EntryDraft): { field: AskField; text: string } | null {
@@ -738,7 +796,22 @@ export function nextQuestion(draft: EntryDraft): { field: AskField; text: string
   if (!billEntry && !draft.party && draft.kind !== "contra" && draft.kind !== "journal") {
     return { field: "party", text: "Party ka naam kya hai?" };
   }
-  const needsGst = (draft.kind === "sale" || draft.kind === "purchase" || draft.kind === "credit_note" || draft.kind === "debit_note") && draft.gstRate === null;
+  const needsHsn = billNeedsHsn(draft.kind) && !hsnSettled({ hsn: draft.hsn || "", hsnConfirmed: Boolean(draft.hsnConfirmed), hsnSkipped: Boolean(draft.hsnSkipped) });
+  if (needsHsn) {
+    const product = draft.items?.[0]?.name || "";
+    const asked = nextHsnQuestion({
+      hsn: draft.hsn || "",
+      hsnConfirmed: Boolean(draft.hsnConfirmed),
+      hsnSkipped: Boolean(draft.hsnSkipped),
+      hsnSuggested: draft.hsnSuggested || "",
+      hsnPhase: (draft.hsnPhase || "") as HsnPhase,
+      gstRate: draft.gstRate,
+      category: "",
+    }, product);
+    if (asked) return asked;
+  }
+  const hsnReadyForGst = !billNeedsHsn(draft.kind) || Boolean(draft.hsnConfirmed) || Boolean(normalizeHsn(draft.hsn || draft.items?.[0]?.hsn || "") && !draft.hsnSuggested);
+  const needsGst = (draft.kind === "sale" || draft.kind === "purchase" || draft.kind === "credit_note" || draft.kind === "debit_note") && draft.gstRate === null && hsnReadyForGst && !draft.hsnSkipped;
   const needsMode = (billEntry || draft.kind === "receipt" || draft.kind === "payment") && !draft.mode;
   const needsPurpose = draft.kind === "purchase" && draft.purchasePurpose === "";
   const modeAsk = billEntry ? "payment Cash, Bank (UPI) ya Credit (udhaar) par hua?" : "paisa Cash mein " + (draft.kind === "receipt" ? "aaya" : "diya") + " ya Bank / UPI mein?";
@@ -779,9 +852,11 @@ export function nextQuestion(draft: EntryDraft): { field: AskField; text: string
   return null;
 }
 
-export function totals(draft: Pick<EntryDraft, "amount" | "gstRate" | "gstIncluded">): { taxable: number; gst: number; total: number } {
+export function totals(draft: Pick<EntryDraft, "amount" | "gstRate" | "gstIncluded"> & Partial<Pick<EntryDraft, "kind" | "hsnConfirmed" | "hsnSkipped" | "hsn">>): { taxable: number; gst: number; total: number } {
   const amount = draft.amount ?? 0;
-  const rate = draft.gstRate ?? 0;
+  const bill = billNeedsHsn(draft.kind || "");
+  const hsnOk = !bill || Boolean(draft.hsnConfirmed) || Boolean(normalizeHsn(draft.hsn || "") && !draft.hsnSkipped);
+  const rate = !hsnOk || draft.hsnSkipped ? 0 : (draft.gstRate ?? 0);
   if (rate <= 0) {
     return { taxable: round(amount), gst: 0, total: round(amount) };
   }
@@ -823,7 +898,7 @@ function displayDate(iso: string): string {
 }
 
 /** Same state (or state unknown) = CGST + SGST, different states = IGST. Matches the desk posting. */
-export function gstSplit(draft: Pick<EntryDraft, "amount" | "gstRate" | "gstIncluded" | "gstin" | "partyState">, ownGstinOrState = ""): { cgst: number; sgst: number; igst: number } {
+export function gstSplit(draft: Pick<EntryDraft, "amount" | "gstRate" | "gstIncluded" | "gstin" | "partyState"> & Partial<Pick<EntryDraft, "kind" | "hsnConfirmed" | "hsnSkipped" | "hsn">>, ownGstinOrState = ""): { cgst: number; sgst: number; igst: number } {
   const t = totals(draft);
   const intra = isIntraState(ownGstinOrState, draft.gstin || draft.partyState || "");
   if (!intra) {
@@ -872,7 +947,9 @@ export function confirmationText(
     }
   }
   lines.push("Date: " + displayDate(draft.date));
-  if (bill && (draft.gstRate ?? 0) > 0) {
+  if (bill && draft.hsn) lines.push("HSN: " + draft.hsn + (draft.hsnConfirmed ? " (confirmed)" : ""));
+  if (bill && draft.hsnSkipped) lines.push("HSN: abhi skip — GST aur tax invoice tab tak final nahi");
+  if (bill && (draft.gstRate ?? 0) > 0 && !draft.hsnSkipped && (draft.hsnConfirmed || draft.hsn)) {
     const split = gstSplit(draft, info.ownGstin || info.ownState || "");
     lines.push("Taxable: " + inr(t.taxable));
     lines.push(

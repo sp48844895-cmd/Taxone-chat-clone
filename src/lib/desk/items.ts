@@ -5,7 +5,7 @@ import type { EntryDraft } from "./nlu";
 export type DraftItem = { name: string; modelName?: string; hsn?: string; qty: number | null; unit: string; rate: number | null; gstRate: number | null; amount: number | null };
 
 const UNIT_WORDS =
-  "pcs|pc|pieces|piece|nos|kg|kgs|kilo|kilos|kilogram|kilograms|gm|gms|gram|grams|ltr|ltrs|litre|litres|liter|liters|ml|box|boxes|pkt|pkts|packet|packets|dozen|dz|darjan|bag|bags|bori|bora|bore|sack|mtr|mtrs|meter|metre|meters|set|sets|btl|bottle|bottles|ton|tons|tonne|qtl|quintal|roll|rolls|ctn|carton|cartons|peti|pair|pairs|jodi|sqft";
+  "pcs|pc|pieces|piece|nos|unit|units|qty|kg|kgs|kilo|kilos|kilogram|kilograms|gm|gms|gram|grams|ltr|ltrs|litre|litres|liter|liters|ml|box|boxes|pkt|pkts|packet|packets|dozen|dz|darjan|bag|bags|bori|bora|bore|sack|mtr|mtrs|meter|metre|meters|set|sets|btl|bottle|bottles|ton|tons|tonne|qtl|quintal|roll|rolls|ctn|carton|cartons|peti|pair|pairs|jodi|sqft";
 
 const MONEY_UNITS = /^(k|l|lac|lacs|lakh|lakhs|lk|cr|crore|hazar|hazaar|hajar|thousand)$/i;
 

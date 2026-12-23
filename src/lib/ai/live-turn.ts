@@ -34,13 +34,30 @@ export type ButtonAction =
   | { kind: "confirm_draft"; id: string }
   | { kind: "why_draft"; id: string }
   | { kind: "cancel_draft"; id: string }
-  | { kind: "send_pdf"; id: string };
+  | { kind: "send_pdf"; id: string }
+  | { kind: "confirm_purchase"; id: string }
+  | { kind: "edit_purchase"; id: string }
+  | { kind: "confirm_stock"; id: string }
+  | { kind: "edit_qty"; id: string }
+  | { kind: "skip_stock"; id: string }
+  | { kind: "confirm_pay"; id: string }
+  | { kind: "change_pay"; id: string }
+  | { kind: "skip_pay"; id: string }
+  | { kind: "enter_gstin"; id: string }
+  | { kind: "skip_gstin"; id: string }
+  | { kind: "no_gst_bill"; id: string };
+
+const BUTTON_KINDS = new Set<ButtonAction["kind"]>([
+  "confirm_draft", "why_draft", "cancel_draft", "send_pdf",
+  "confirm_purchase", "edit_purchase", "confirm_stock", "edit_qty", "skip_stock",
+  "confirm_pay", "change_pay", "skip_pay", "enter_gstin", "skip_gstin", "no_gst_bill",
+]);
 
 /** Parses per-message interactive button payloads like confirm_draft:<id> or send_pdf:<voucherId>. */
 export function parseButtonAction(body: string): ButtonAction | null {
   const raw = body.trim();
-  const m = /^(confirm_draft|why_draft|cancel_draft|send_pdf):([A-Za-z0-9_-]{4,64})$/.exec(raw);
-  if (!m?.[1] || !m?.[2]) return null;
+  const m = /^(confirm_draft|why_draft|cancel_draft|send_pdf|confirm_purchase|edit_purchase|confirm_stock|edit_qty|skip_stock|confirm_pay|change_pay|skip_pay|enter_gstin|skip_gstin|no_gst_bill):([A-Za-z0-9_-]{4,64})$/.exec(raw);
+  if (!m?.[1] || !m?.[2] || !BUTTON_KINDS.has(m[1] as ButtonAction["kind"])) return null;
   return { kind: m[1] as ButtonAction["kind"], id: m[2] };
 }
 
@@ -162,7 +179,7 @@ const SYSTEM = [
   "- GST % ('18% gst') -> gst_rate 18; HSN code -> hsn.",
   "- NEVER auto-fill or invent opening_stock (never set opening_stock to 1 or 0) if the user did not explicitly give a quantity. If the user says \"add iPhone 15 Pro rate 80000\" with no qty, opening_stock MUST be null.",
   "- MODEL NAME: if the user mentions a product model/variant (e.g. \"iPhone 15 Pro\", \"Samsung S24\", \"Voltas 1.5T Split AC\", \"LG GL-T292\"), capture it in model_name.",
-  "- AUTO HSN & FIXED GST on stock_add: even when the user does NOT type an HSN code, automatically fill the most accurate 4-digit Indian HSN code in hsn (e.g. 1905 for cake/bakery, 8471 for laptop/computer, 8517 for mobile phone, 9401 for chair, 9403 for table/furniture, 2523 for cement, 6912 for ceramic mug, 3923 for plastic boxes/bottles, 4821 for labels) and its standard Indian GST % in gst_rate. If the user states their own HSN or GST %, use theirs.",
+  "- NEVER auto-fill or guess an HSN code. hsn stays null unless the user typed the HSN digits. If HSN is needed, the app will ask: What is the HSN code for this product? A suggested HSN is unconfirmed until the user approves it.",
   "",
   "PRICE vs SIZE / WEIGHT / MODEL NUMBERS:",
   "- Numbers attached to size, weight, capacity, or model descriptors (\"3 pound cake\", \"2 kg pack\", \"1.5 ton AC\", \"250g box\", \"500ml bottle\", \"iPhone 15\") are PART OF THE ITEM NAME / MODEL, NEVER the rupee price and NEVER the bill quantity!",
