@@ -7,6 +7,7 @@ import { indiaDate } from "@/lib/desk/nlu";
 import { readPeriod } from "@/lib/desk/period";
 import { allocateBillsFifo, round2 } from "@/lib/accounting/engine";
 import { isFixedAssetLedger } from "@/lib/accounting/transaction-flow";
+import { alignedBlock, clip } from "@/lib/desk/table";
 
 export type AccountingReportKind =
   | "daybook"
@@ -427,11 +428,12 @@ export async function generateAccountingReport(input: {
       "Ageing: 0-30d: " + inr(b0) + " | 31-60d: " + inr(b31) + " | 60+d: " + inr(b60),
     ];
     if (rows.length) {
-      lines.push("", "Top " + Math.min(10, rows.length) + " parties:");
-      for (const r of rows.slice(0, 10)) {
-        const overdue = r.ageDays > 30 ? " [OVERDUE " + r.ageDays + "d]" : "";
-        const due = r.dueDate ? " (due " + r.dueDate + ")" : "";
-        lines.push("• " + r.party + ": " + inr(r.amount) + due + overdue);
+      const top = rows.slice(0, 10);
+      lines.push("", "*Top " + top.length + " parties*");
+      lines.push(alignedBlock(top.map((r) => [clip(r.party, 16), inr(r.amount)]), ["left", "right"]));
+      const late = top.filter((r) => r.ageDays > 30);
+      if (late.length) {
+        lines.push("", "⚠️ 30 din se zyada purana: " + late.map((r) => clip(r.party, 16) + " (" + r.ageDays + "d)").join(", "));
       }
     } else {
       lines.push("", wantReceivables ? "Kisi se koi baki lena nahi hai." : "Kisi ko koi baki dena nahi hai.");
@@ -469,7 +471,10 @@ export async function generateAccountingReport(input: {
       "Stock Summary (" + rows.length + " items)",
       "Total Stock Value: " + inr(totalValue) + (lowCount > 0 ? " | Low Stock: " + lowCount + " items" : ""),
       "",
-      ...rows.slice(0, 10).map((r) => "• " + r.name + ": " + r.qty + " " + r.unit + (r.val > 0 ? " (" + inr(r.val) + ")" : "") + (r.low ? " [LOW]" : "")),
+      alignedBlock(
+        rows.slice(0, 10).map((r) => [clip(r.name, 14) + (r.low ? " ⚠️" : ""), r.qty + " " + r.unit, r.val > 0 ? inr(r.val) : ""]),
+        ["left", "left", "right"],
+      ),
       "",
       trustFooter(now),
     ];

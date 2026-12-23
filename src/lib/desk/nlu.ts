@@ -12,6 +12,7 @@ import { isIntraState } from "@/lib/accounting/states";
 import { movesStockKind, needsPartyKind, ruleFor } from "./voucher-rules";
 import { parsePartyCommand } from "./customer-commands";
 import { parseItemLines, parseUnitRate, partyIsItem, settleItems, type DraftItem } from "./items";
+import { alignedBlock, clip } from "./table";
 import type { SelfServiceKind } from "./self-service";
 
 /** What a customer's WhatsApp message means, from the AI extractor or the rule parser. */
@@ -924,13 +925,29 @@ export function partyChoiceText(draft: EntryDraft): string {
   ].join("\n");
 }
 
+/**
+ * Several item lines as a column-aligned block. WhatsApp has no tables, but it does render
+ * a monospace block, which is the only way to line figures up so a bill can be scanned
+ * instead of read line by line.
+ */
+function itemTable(items: DraftItem[]): string {
+  return alignedBlock(
+    items.map((line) => [
+      clip(line.modelName ? line.name + " " + line.modelName : line.name, 14),
+      line.qty ? line.qty.toLocaleString("en-IN", { maximumFractionDigits: 3 }) + (line.unit ? " " + line.unit : "") : "",
+      line.amount ? inr(line.amount) : "",
+    ]),
+    ["left", "left", "right"],
+  );
+}
+
 export function confirmationText(
   draft: EntryDraft,
   info: { ownGstin?: string; ownState?: string; billAdjustment?: string; duplicateWarning?: string; doubleEntry?: string } = {},
 ): string {
   const t = totals(draft);
   const bill = draft.kind === "sale" || draft.kind === "purchase" || draft.kind === "credit_note" || draft.kind === "debit_note";
-  const lines = ["Entry check kar lijiye:", "Type: " + (KIND_LABEL[draft.kind] ?? draft.kind)];
+  const lines = ["🧾 *Entry check kar lijiye*", "", "*Type: " + (KIND_LABEL[draft.kind] ?? draft.kind) + "*"];
   if (draft.kind === "contra") {
     lines.push("From: " + (draft.fromAccount || "Cash") + " -> To: " + (draft.toAccount || "Bank Account"));
   } else if (draft.kind === "journal" && draft.journalLines?.length) {
@@ -940,17 +957,21 @@ export function confirmationText(
   } else {
     lines.push("Party: " + draft.party + (draft.partyStatus === "existing" ? " (existing party)" : draft.partyStatus === "new" && !partyIsItem(draft.party, draft.items) ? " (new party, list me jod dunga)" : ""));
   }
+  lines.push("Date: " + displayDate(draft.date));
   if (draft.soldBy?.name) lines.push("Sold By: " + draft.soldBy.name + (draft.soldBy.gstin ? " (" + draft.soldBy.gstin + ")" : ""));
   if (draft.billTo?.name) lines.push("Bill To: " + draft.billTo.name + (draft.billTo.gstin ? " (" + draft.billTo.gstin + ")" : ""));
-  if (draft.items?.length) {
-    for (const line of draft.items) {
-      const qty = line.qty ? line.qty.toLocaleString("en-IN", { maximumFractionDigits: 3 }) + (line.unit ? " " + line.unit : "") : "";
-      const rate = line.rate ? inr(line.rate) + (line.unit ? "/" + line.unit : "") : "";
-      const model = line.modelName ? " (Model: " + line.modelName + ")" : "";
-      lines.push("Item: " + line.name + model + (qty ? " — " + qty : "") + (qty && rate ? " × " + rate : rate ? " @ " + rate : ""));
-    }
+  if (draft.items?.length === 1) {
+    lines.push("");
+    const line = draft.items[0]!;
+    const qty = line.qty ? line.qty.toLocaleString("en-IN", { maximumFractionDigits: 3 }) + (line.unit ? " " + line.unit : "") : "";
+    const rate = line.rate ? inr(line.rate) + (line.unit ? "/" + line.unit : "") : "";
+    const model = line.modelName ? " (Model: " + line.modelName + ")" : "";
+    lines.push("Item: " + line.name + model + (qty ? " — " + qty : "") + (qty && rate ? " × " + rate : rate ? " @ " + rate : ""));
+  } else if (draft.items?.length) {
+    // Several products read better as an aligned block than as a run of "Item:" lines.
+    lines.push("", itemTable(draft.items));
   }
-  lines.push("Date: " + displayDate(draft.date));
+  lines.push("");
   if (bill && draft.hsn) lines.push("HSN: " + draft.hsn + (draft.hsnConfirmed ? " (confirmed)" : ""));
   if (bill && draft.hsnSkipped) lines.push("HSN: abhi skip — GST aur tax invoice tab tak final nahi");
   if (bill && (draft.gstRate ?? 0) > 0 && !draft.hsnSkipped && (draft.hsnConfirmed || draft.hsn)) {
@@ -960,14 +981,14 @@ export function confirmationText(
       "GST " + draft.gstRate + "%: " + inr(t.gst) +
         (split.igst ? " (IGST)" : " (CGST " + inr(split.cgst) + " + SGST " + inr(split.sgst) + ")"),
     );
-    lines.push("Total: " + inr(t.total));
+    lines.push("*Total: " + inr(t.total) + "*");
     if (draft.gstIncluded === null) {
-      lines.push("(" + inr(draft.amount) + " ko GST se pehle ka maana. Agar GST milake tha to milake likhiye.)");
+      lines.push("_" + inr(draft.amount) + " ko GST se pehle ka maana. GST milake tha to bata dijiye._");
     }
   } else {
-    lines.push("Amount: " + inr(t.total) + (bill ? " (GST 0%)" : ""));
+    lines.push("*Amount: " + inr(t.total) + (bill ? " (GST 0%)" : "") + "*");
   }
-  lines.push("Mode: " + (draft.mode || defaultMode(draft.kind)));
+  lines.push("", "Mode: " + (draft.mode || defaultMode(draft.kind)));
   lines.push(...flowImpactLines(draft, t.total));
   const paidNow = receivedNow(draft);
   if (bill && paidNow > 0) {
@@ -980,6 +1001,7 @@ export function confirmationText(
   if (info.billAdjustment) lines.push("Bill Adjust: " + info.billAdjustment);
   if (info.doubleEntry) lines.push("Dr/Cr: " + info.doubleEntry);
   if (bill) {
+    lines.push("");
     const gstCharged = (draft.gstRate ?? 0) > 0;
     if (draft.gstin === "UNREGISTERED") {
       lines.push("GSTIN: unregistered" + (gstCharged ? " (unregistered supplier GST nahi laga sakta — GST " + draft.gstRate + "% hai, GSTIN check kar lijiye; ITC nahi milega)" : ""));
@@ -992,7 +1014,13 @@ export function confirmationText(
     }
   }
   if (info.duplicateWarning) lines.push("", "Alert: " + info.duplicateWarning);
-  if (t.total > 10000) lines.push("Note: Rs 10,000 se zyada ki entry hai — details dhyan se verify karke haan likhein.");
-  lines.push("", "Save karne ke liye haan likhiye. Badalna ho to likh dijiye (jaise: receipt hai, purchase hai, date 12-12-2026, cash" + (bill ? ", party Ramesh, item cement, 50000 advance mila" : "") + "), skip ya cancel.");
+  if (t.total > 10000) lines.push("", "⚠️ ₹10,000 se zyada ki entry — details dhyan se check kar lijiye.");
+  const examples = ["_cash_", "_credit_", "_date 12-12-2026_", bill ? "_party Ramesh_" : "", bill ? "_qty 12_" : ""].filter(Boolean).join(" · ");
+  lines.push(
+    "",
+    "*✅ Save karne ke liye haan likhiye.*",
+    "❌ Chhodna ho to _cancel_.",
+    "✏️ Badalna ho to seedha likh dijiye — jaise " + examples,
+  );
   return lines.join("\n");
 }
