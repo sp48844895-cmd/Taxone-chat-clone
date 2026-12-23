@@ -179,7 +179,7 @@ const SYSTEM = [
   "- GST % ('18% gst') -> gst_rate 18; HSN code -> hsn.",
   "- NEVER auto-fill or invent opening_stock (never set opening_stock to 1 or 0) if the user did not explicitly give a quantity. If the user says \"add iPhone 15 Pro rate 80000\" with no qty, opening_stock MUST be null.",
   "- MODEL NAME: if the user mentions a product model/variant (e.g. \"iPhone 15 Pro\", \"Samsung S24\", \"Voltas 1.5T Split AC\", \"LG GL-T292\"), capture it in model_name.",
-  "- NEVER auto-fill or guess an HSN code. hsn stays null unless the user typed the HSN digits. If HSN is needed, the app will ask: What is the HSN code for this product? A suggested HSN is unconfirmed until the user approves it.",
+  "- NEVER auto-fill or guess an HSN code. hsn stays null unless the user typed the HSN digits. The app reuses a saved item's HSN on its own and asks only when it is genuinely unknown. A suggested HSN is unconfirmed until the user approves it.",
   "",
   "PRICE vs SIZE / WEIGHT / MODEL NUMBERS:",
   "- Numbers attached to size, weight, capacity, or model descriptors (\"3 pound cake\", \"2 kg pack\", \"1.5 ton AC\", \"250g box\", \"500ml bottle\", \"iPhone 15\") are PART OF THE ITEM NAME / MODEL, NEVER the rupee price and NEVER the bill quantity!",

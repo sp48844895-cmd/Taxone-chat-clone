@@ -1,7 +1,7 @@
 import { gstRateForHsn, normalizeHsn, suggestHsnForProduct, type HsnSuggestion } from "./hsn";
 
-/** Exact question the user asked us to show whenever an HSN code is needed. */
-export const HSN_ASK = "What is the HSN code for this product?";
+/** Asked only when the HSN is genuinely unknown: a saved item's code is reused instead. */
+export const HSN_ASK = "ka HSN code kya hai?";
 
 export type HsnPhase = "" | "ask" | "options" | "category" | "confirm";
 
@@ -42,15 +42,8 @@ export function hsnSettled(fields: Pick<HsnFields, "hsn" | "hsnConfirmed" | "hsn
 }
 
 export function hsnAskText(productName?: string): string {
-  const who = productName?.trim() ? " (" + productName.trim() + ")" : "";
-  return [
-    HSN_ASK.replace("this product", "this product" + who),
-    "",
-    "Agar pata nahi hai, to *pata nahi* likhiye. Tab ye options milenge:",
-    "• Enter HSN code manually",
-    "• Share the product category/type to get an HSN suggestion",
-    "• Skip for now",
-  ].join("\n");
+  const who = productName?.trim() || "Is item";
+  return [who + " " + HSN_ASK, "", "Pata nahi ho to *pata nahi* likh dijiye — main category se suggest kar dunga, ya abhi skip bhi kar sakte hain."].join("\n");
 }
 
 export function hsnUnknownText(): string {

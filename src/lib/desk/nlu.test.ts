@@ -121,7 +121,7 @@ test("rules: casual gst talk in an entry is not a report, but a report request i
 
 test("rules fallback: the Ayush Enterprises message goes straight to a sale summary for yesterday", async () => {
   const { draft, replies: asked } = await converse([FIRST], OFF);
-  assert.match(asked[0]!, /What is the HSN code for this product/);
+  assert.match(asked[0]!, /HSN code kya hai/);
   const afterHsn = await converse([FIRST, "9403"], OFF);
   assert.match(afterHsn.replies[1]!, /Payment kaise hua/);
   const settled = await converse([FIRST, "9403", "cash"], OFF);
@@ -295,7 +295,7 @@ test("ai: full conversation with the model mocked ends in a summary", async () =
   ]);
   const { draft, replies } = await converse([FIRST, "bill tha, sale"], LIVE, fake.fetchImpl);
   // HSN is asked before GST / payment mode.
-  assert.match(replies[0]!, /What is the HSN code for this product/);
+  assert.match(replies[0]!, /HSN code kya hai/);
   const ready = { ...draft, hsn: "9403", hsnConfirmed: true };
   assert.match(confirmationText(ready), /Type: Sale/);
   assert.match(confirmationText(ready), /Total: ₹1,18,000/);

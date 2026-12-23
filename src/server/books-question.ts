@@ -163,7 +163,7 @@ export async function sendVoucherInvoice(client: Client, voucherId: string): Pro
       return;
     }
     if ((invoice.kind === "SALES" || invoice.kind === "PURCHASE") && invoice.items.some((item) => !item.hsn)) {
-      await botReply(client, "Invoice tabhi banega jab HSN confirm ho. What is the HSN code for this product?", false);
+      await botReply(client, "Invoice tabhi banega jab HSN confirm ho. Is item ka HSN code kya hai?", false);
       return;
     }
     const pdf = taxInvoicePdf(invoice);

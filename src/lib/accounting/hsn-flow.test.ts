@@ -10,7 +10,7 @@ test("HSN is asked and never guessed from the product name", () => {
   const draft = { ...emptyEntryDraft(), kind: "purchase" as const, party: "Sharma", amount: 100, gstRate: 18, mode: "Bank" as const, items: [{ name: "Tea Table", qty: 400, unit: "pcs", rate: 0.25, gstRate: 18, amount: 100 }] };
   const question = nextQuestion(draft);
   assert.equal(question?.field, "hsn");
-  assert.match(question!.text, new RegExp(HSN_ASK.replace("this product", "this product \\(Tea Table\\)")));
+  assert.match(question!.text, new RegExp("Tea Table " + HSN_ASK));
 });
 
 test("unknown HSN offers manual, category suggestion, and skip; suggestion stays unconfirmed", () => {

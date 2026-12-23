@@ -12,7 +12,7 @@ import { allocateBillsFifo, buildDoubleEntry, explainVoucherInPlainHindi, format
 import { isCasualConversationMessage, matchExactControlCommand, routeMessageWithTools } from "@/lib/ai/router";
 import { exactControl, liveAiConfigured, parseButtonAction, understandLiveTurn } from "@/lib/ai/live-turn";
 import { resolveItemHsnAndGst } from "@/lib/accounting/hsn";
-import { applySpecHsnReply, HSN_BUTTONS, hsnAskText, nextHsnQuestion, specHsnFields } from "@/lib/accounting/hsn-flow";
+import { applySpecHsnReply, billNeedsHsn, hsnSettled, HSN_BUTTONS, hsnAskText, nextHsnQuestion, specHsnFields } from "@/lib/accounting/hsn-flow";
 import { applyPurchaseConfirmTurn, inPurchaseConfirmFlow, preparePurchaseConfirm, purchaseReadyToSave, resetPurchaseConfirm } from "@/lib/desk/purchase-confirm";
 import { openingStockValue, stockDraftStep } from "@/lib/stock/intake-step";
 import { extractExplicitPrice, priceItemBill, hasMoneyWord, findStockRow } from "@/lib/desk/item-bill";
@@ -623,6 +623,46 @@ function hasEntryFields(extraction: Extraction): boolean {
   return Boolean(extraction.amount || extraction.party || extraction.gst_rate != null || extraction.amount_includes_gst != null || extraction.date || extraction.payment_mode || extraction.invoice_no);
 }
 
+/**
+ * Fills HSN and the fixed GST rate from the saved item whenever the bill names something the
+ * business already has on record. Without this the bot asks for an HSN it stored itself
+ * minutes earlier, because the code sits on the item line while the HSN question reads the
+ * draft. A saved code counts as confirmed: the user approved it when the item was created.
+ */
+async function applySavedItemTax(client: CustomerClient, draft: EntryDraft): Promise<EntryDraft> {
+  const settled = hsnSettled({ hsn: draft.hsn ?? "", hsnConfirmed: Boolean(draft.hsnConfirmed), hsnSkipped: Boolean(draft.hsnSkipped) });
+  if (!billNeedsHsn(draft.kind) || settled) return draft;
+  const line = draft.items?.[0];
+  const itemName = (line?.name || "").trim();
+  if (!itemName) return draft;
+  const rows = await prisma.stockItem.findMany({
+    where: { clientId: client.id },
+    select: { name: true, modelName: true, aliases: true, unit: true, hsn: true, gstRate: true, salePrice: true, purchasePrice: true },
+    take: 200,
+  });
+  const row = findStockRow(
+    itemName,
+    rows.map((i) => ({
+      name: i.name,
+      modelName: i.modelName || undefined,
+      aliases: i.aliases,
+      unit: i.unit,
+      hsn: i.hsn || undefined,
+      gstRate: Number(i.gstRate),
+      salePrice: Number(i.salePrice),
+      purchasePrice: Number(i.purchasePrice),
+    })),
+  );
+  if (!row?.hsn) return draft;
+  const savedGst = Number(row.gstRate);
+  const next: EntryDraft = { ...draft, hsn: row.hsn, hsnConfirmed: true };
+  if (next.gstRate === null && savedGst > 0) next.gstRate = savedGst;
+  if (line) {
+    next.items = [{ ...line, hsn: line.hsn || row.hsn, gstRate: line.gstRate ?? (savedGst > 0 ? savedGst : null) }, ...(draft.items ?? []).slice(1)];
+  }
+  return next;
+}
+
 /** Asks the next missing thing, finds the customer's existing party, or shows the summary and waits for haan. */
 async function ask(client: CustomerClient, intakeId: string, draft: EntryDraft, preface = "") {
   if (draft.kind === "purchase" && draft.purchasePurpose === undefined) {
@@ -635,6 +675,8 @@ async function ask(client: CustomerClient, intakeId: string, draft: EntryDraft, 
     const learned = await loadPartyDefault(client.id, draft.party);
     if (learned?.defaultBank) enrichedDraft = { ...draft, bankName: learned.defaultBank };
   }
+  // Anything the business records already hold is filled in before deciding what to ask.
+  enrichedDraft = await applySavedItemTax(client, enrichedDraft);
   let question = nextQuestion(enrichedDraft);
   draft = enrichedDraft;
   const next: EntryDraft = { ...draft, asking: question?.field ?? "" };
@@ -763,7 +805,10 @@ async function ask(client: CustomerClient, intakeId: string, draft: EntryDraft, 
         duplicateWarning,
         doubleEntry: doubleEntryPreview,
       }) + extraWarnings + "\n💡 Dr/Cr samajhne ke liye 'kyun' likhein.";
-  const fullText = (preface ? preface + "\n\n" : "") + text;
+  // Some callers pass a preface that already contains the question, which sent the same
+  // text twice in one message. Never repeat it.
+  const alreadySaid = Boolean(preface.trim()) && preface.includes(text.trim());
+  const fullText = !preface.trim() ? text : alreadySaid ? preface : preface + "\n\n" + text;
   if (!question) {
     await botReplyWithButtons(
       client,
@@ -1979,13 +2024,10 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
     if (turn.qty !== null || turn.unitRate !== null || (turn.itemName && voucher)) merged.changed = true;
     if (turn.purchasePurpose || (voucher && !switching && voucher.asking === "purchasePurpose" && (readPurposeAnswer(body) || purposeFromWords(body, voucher.items?.[0]?.name)))) merged.changed = true;
     if (voucher && !switching && intake && !merged.changed) {
-      // Nothing new understood: keep the draft exactly as it is and repeat the pending question.
-      const pending = nextQuestion(voucher);
-      if (!pending && voucher.kind === "purchase") {
-        await ask(client, intake.id, voucher, reply || "");
-        return true;
-      }
-      await botReply(client, (reply ? reply + "\n\n" : "") + (pending ? pending.text : confirmationText(voucher, { ownGstin: client.gstin ?? "" })), false);
+      // Nothing new understood: keep the draft as it is and ask again for whatever is still
+      // missing. This goes through ask() so the business records are consulted first and a
+      // question the saved item can already answer is dropped rather than repeated.
+      await ask(client, intake.id, voucher, reply || "");
       return true;
     }
     const base = voucher && !switching ? voucher : emptyEntryDraft(body.slice(0, 500));
