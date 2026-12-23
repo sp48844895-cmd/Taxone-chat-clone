@@ -6,6 +6,8 @@ import { aiUsageContext, withAiUsageContext } from "@/lib/ai-usage/record";
 import "@/server/ai-usage-store";
 
 import { prisma } from "@/lib/db";
+import { postingKey } from "@/lib/books/helpers";
+import { isUniqueViolation } from "@/server/errors";
 import { allocateBillsFifo, buildDoubleEntry, explainVoucherInPlainHindi, formatDoubleEntryLines, validateVoucherInvariants } from "@/lib/accounting/engine";
 import { isCasualConversationMessage, matchExactControlCommand, routeMessageWithTools } from "@/lib/ai/router";
 import { exactControl, liveAiConfigured, parseButtonAction, understandLiveTurn } from "@/lib/ai/live-turn";
@@ -843,6 +845,31 @@ async function handlePurchaseConfirmReply(
   return false;
 }
 
+/**
+ * One voucher per draft. Scoped to the intake so a genuine second transaction with the same
+ * party, amount and date is never blocked; look-alike entries are surfaced to the user by the
+ * POSSIBLE_DUPLICATE invariant at confirm time instead.
+ */
+function draftDedupeKey(kind: string, intakeId: string): string {
+  return postingKey([kind, intakeId]);
+}
+
+/**
+ * Creates the voucher, or returns null when this draft already produced one. The unique
+ * [workspaceId, dedupeKey] index is what makes a repeated "haan" or a redelivered webhook
+ * safe: the second write loses the race in the database rather than in application code.
+ */
+async function createVoucherOnce(args: Parameters<typeof prisma.voucherDraft.create>[0]): Promise<{ id: string } | null> {
+  try {
+    return await prisma.voucherDraft.create(args);
+  } catch (error) {
+    if (isUniqueViolation(error)) return null;
+    throw error;
+  }
+}
+
+const ALREADY_SAVED_TEXT = "Ye entry pehle hi save ho chuki hai, dobara nahi hui.";
+
 async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryDraft, waMessageId?: string, userRole: WhatsAppRoleValue = "OWNER") {
   if (draft.kind === "purchase" && !purchaseReadyToSave(draft)) {
     await ask(client, intakeId, draft);
@@ -867,7 +894,7 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
     const de = buildDoubleEntry({ kind: "CONTRA", fromAccount: fromAcc, toAccount: toAcc, amount: t.total });
     const count = await prisma.voucherDraft.count({ where: { clientId: client.id, kind: "CONTRA" } });
     const number = "CNT-" + String(count + 1).padStart(4, "0");
-    const voucher = await prisma.voucherDraft.create({
+    const voucher = await createVoucherOnce({
       data: {
         workspaceId: client.workspaceId,
         clientId: client.id,
@@ -878,6 +905,7 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
         accountLedger: fromAcc,
         amount: t.total.toFixed(2),
         taxable: t.total.toFixed(2),
+        dedupeKey: draftDedupeKey("CONTRA", intakeId),
         source: "WHATSAPP",
         status: "PUSHED",
         waMessageId: waMessageId ?? null,
@@ -887,6 +915,10 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
       },
     });
     await prisma.intake.update({ where: { id: intakeId }, data: { status: "POSTED" } });
+    if (!voucher) {
+      await botReply(client, ALREADY_SAVED_TEXT, false);
+      return;
+    }
     await recordTrainingExample({
       workspaceId: client.workspaceId,
       clientId: client.id,
@@ -922,7 +954,7 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
     });
     const count = await prisma.voucherDraft.count({ where: { clientId: client.id, kind } });
     const number = (kind === "CREDIT_NOTE" ? "CN-" : "DN-") + String(count + 1).padStart(4, "0");
-    const voucher = await prisma.voucherDraft.create({
+    const voucher = await createVoucherOnce({
       data: {
         workspaceId: client.workspaceId,
         clientId: client.id,
@@ -933,6 +965,7 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
         accountLedger: kind === "CREDIT_NOTE" ? "Sales Return" : "Purchase Return",
         amount: (de.gst?.total ?? t.total).toFixed(2),
         taxable: (de.gst?.taxable ?? t.taxable).toFixed(2),
+        dedupeKey: draftDedupeKey(kind, intakeId),
         cgst: de.gst?.cgst ? de.gst.cgst.toFixed(2) : "",
         sgst: de.gst?.sgst ? de.gst.sgst.toFixed(2) : "",
         igst: de.gst?.igst ? de.gst.igst.toFixed(2) : "",
@@ -947,6 +980,10 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
       },
     });
     await prisma.intake.update({ where: { id: intakeId }, data: { status: "POSTED" } });
+    if (!voucher) {
+      await botReply(client, ALREADY_SAVED_TEXT, false);
+      return;
+    }
     await recordTrainingExample({
       workspaceId: client.workspaceId,
       clientId: client.id,
@@ -976,7 +1013,7 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
     const de = buildDoubleEntry({ kind: "JOURNAL", lines: draft.journalLines });
     const count = await prisma.voucherDraft.count({ where: { clientId: client.id, kind: "JOURNAL" } });
     const number = "JRN-" + String(count + 1).padStart(4, "0");
-    const voucher = await prisma.voucherDraft.create({
+    const voucher = await createVoucherOnce({
       data: {
         workspaceId: client.workspaceId,
         clientId: client.id,
@@ -987,6 +1024,7 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
         accountLedger: "Journal",
         amount: de.totalDebit.toFixed(2),
         taxable: de.totalDebit.toFixed(2),
+        dedupeKey: draftDedupeKey("JOURNAL", intakeId),
         waMessageId: waMessageId ?? null,
         ledgerEntries: de.entries,
         source: "WHATSAPP",
@@ -996,6 +1034,10 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
       },
     });
     await prisma.intake.update({ where: { id: intakeId }, data: { status: "POSTED" } });
+    if (!voucher) {
+      await botReply(client, ALREADY_SAVED_TEXT, false);
+      return;
+    }
     await recordTrainingExample({
       workspaceId: client.workspaceId,
       clientId: client.id,
@@ -1024,7 +1066,7 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
       client,
       { kind: draft.kind === "payment" ? "PAYMENT" : "RECEIPT", party, amount: t.total.toFixed(2), mode: mode === "Credit" ? "" : mode, date: draft.date },
       draft.raw || "WhatsApp entry",
-      { bankName: draft.bankName, reference: draft.reference, waMessageId, items: draft.items },
+      { bankName: draft.bankName, reference: draft.reference, waMessageId, items: draft.items, intakeId },
     );
     return;
   }
@@ -1166,7 +1208,7 @@ async function saveLedger(
   client: CustomerClient,
   entry: LedgerEntry,
   raw: string,
-  extra: { bankName?: string; reference?: string; waMessageId?: string; items?: EntryDraft["items"] } = {},
+  extra: { bankName?: string; reference?: string; waMessageId?: string; items?: EntryDraft["items"]; intakeId?: string } = {},
 ) {
   const label = entry.kind === "PAYMENT" ? "Payment" : "Receipt";
   if (!entry.amount) {
@@ -1226,7 +1268,7 @@ async function saveLedger(
         gstRate: it.gstRate !== null && it.gstRate !== undefined ? String(it.gstRate) : "",
       }))
     : [{ description: label + " " + (entry.kind === "PAYMENT" ? "to " : "from ") + party, amount: entry.amount }];
-  const voucher = await prisma.voucherDraft.create({
+  const voucher = await createVoucherOnce({
     data: {
       workspaceId: client.workspaceId,
       clientId: client.id,
@@ -1237,6 +1279,7 @@ async function saveLedger(
       accountLedger: extra.bankName || mode,
       amount: entry.amount,
       taxable: entry.amount,
+      dedupeKey: extra.intakeId ? draftDedupeKey(entry.kind, extra.intakeId) : null,
       reference: extra.reference || (fifo?.allocations[0]?.voucherNumber ?? ""),
       waMessageId: extra.waMessageId ?? null,
       ledgerEntries: de.entries,
@@ -1246,6 +1289,10 @@ async function saveLedger(
       lines: { create: ledgerLines },
     },
   });
+  if (!voucher) {
+    await botReply(client, ALREADY_SAVED_TEXT, false);
+    return;
+  }
   await recordAuditLog({
     workspaceId: client.workspaceId,
     clientId: client.id,
