@@ -12,6 +12,7 @@ import { allocateBillsFifo, buildDoubleEntry, explainVoucherInPlainHindi, format
 import { isCasualConversationMessage, matchExactControlCommand, routeMessageWithTools } from "@/lib/ai/router";
 import { exactControl, liveAiConfigured, parseButtonAction, understandLiveTurn } from "@/lib/ai/live-turn";
 import { wordQuestion } from "@/lib/ai/ask-wording";
+import { retrieveRagContext } from "@/lib/ai/rag";
 import { movesStockKind, ruleFor } from "@/lib/desk/voucher-rules";
 import { resolveItemHsnAndGst } from "@/lib/accounting/hsn";
 import { applySpecHsnReply, billNeedsHsn, hsnSettled, HSN_BUTTONS, hsnAskText, nextHsnQuestion, specHsnFields } from "@/lib/accounting/hsn-flow";
@@ -1552,18 +1553,60 @@ function emptyStockSpec(): ItemSpec {
   return { name: "", unit: "", salePrice: null, purchasePrice: null, opening: null, lowStock: null, hsn: "", gstRate: null, sku: "", category: "", aliases: [] };
 }
 
-async function liveBusinessContext(client: CustomerClient, role: WhatsAppRoleValue): Promise<string> {
-  const [parties, items] = await Promise.all([
+/**
+ * What the understanding layer is told about this business before it reads the message.
+ *
+ * Item names alone were not enough: without the saved rate, unit and HSN the model could not
+ * tell that "20 box" meant twenty boxes of Glass, and it asked for rates the books already
+ * held. The accounting notes come from the knowledge base, which previously reached only the
+ * tool router and so never informed the call that reads every message.
+ */
+async function liveBusinessContext(client: CustomerClient, role: WhatsAppRoleValue, message: string): Promise<string> {
+  const [parties, items, knowledge] = await Promise.all([
     prisma.party.findMany({ where: { clientId: client.id }, select: { name: true }, orderBy: { createdAt: "desc" }, take: 30 }),
-    prisma.stockItem.findMany({ where: { clientId: client.id }, select: { name: true, unit: true }, orderBy: { createdAt: "desc" }, take: 40 }),
+    prisma.stockItem.findMany({
+      where: { clientId: client.id },
+      select: { id: true, name: true, modelName: true, unit: true, hsn: true, gstRate: true, salePrice: true, purchasePrice: true, openingStock: true },
+      orderBy: { updatedAt: "desc" },
+      take: 40,
+    }),
+    retrieveRagContext(message, { workspaceId: client.workspaceId, limit: 4 }).catch(() => []),
   ]);
+  const moved = items.length
+    ? new Map(
+        (await prisma.stockMovement.groupBy({ by: ["itemId"], where: { itemId: { in: items.map((i) => i.id) } }, _sum: { qty: true } })).map((r) => [
+          r.itemId,
+          Number(r._sum.qty ?? 0),
+        ]),
+      )
+    : new Map<string, number>();
+
+  const itemLines = items.map((i) => {
+    const rate = Number(i.salePrice) || Number(i.purchasePrice) || 0;
+    const qty = Number(i.openingStock) + (moved.get(i.id) ?? 0);
+    return [
+      i.name + (i.modelName ? " " + i.modelName : ""),
+      i.unit || "pcs",
+      rate > 0 ? "Rs " + rate : "rate not set",
+      i.hsn ? "HSN " + i.hsn : "HSN not set",
+      Number(i.gstRate) > 0 ? Number(i.gstRate) + "% GST" : "GST not set",
+      "stock " + Math.round(qty * 1000) / 1000,
+    ].join(" | ");
+  });
+
   return [
     "Business: " + (client.name || "Customer"),
     "User role: " + role,
     "Today: " + new Date().toISOString().slice(0, 10),
     parties.length ? "Known parties: " + parties.map((p) => p.name).join(", ") : "",
-    items.length ? "Known stock items: " + items.map((i) => i.name + " (" + i.unit + ")").join(", ") : "",
-  ].filter(Boolean).join("\n");
+    itemLines.length
+      ? "Known stock items (name | unit | saved rate | HSN | GST | stock on hand). A unit word like box or bag usually means this item, and a saved rate means you must NOT ask the user for it:\n" +
+        itemLines.join("\n")
+      : "",
+    knowledge.length ? "Accounting notes:\n" + knowledge.map((h, i) => i + 1 + ". " + h.text).join("\n") : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 type StockDraftView = { action: { op: string; spec?: ItemSpec; name?: string }; rateSkipped?: boolean };
@@ -1834,7 +1877,7 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
     draft: draftJson,
     draftKind,
     history: await recentHistory(client),
-    businessContext: await liveBusinessContext(client, role),
+    businessContext: await liveBusinessContext(client, role, body),
     isVoiceTranscript: isVoice,
   });
   if (!result.ok) {
