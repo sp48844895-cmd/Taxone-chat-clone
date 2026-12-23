@@ -74,6 +74,8 @@ export type LiveTurn = {
   qty: number | null;
   /** Sale / purchase: price per unit in rupees, only if the user stated it. */
   unitRate: number | null;
+  /** Every product named, when one message lists more than one. Null for a single product. */
+  items: { name: string | null; modelName: string | null; qty: number | null; unit: string | null; unitRate: number | null }[] | null;
   openingStock: number | null;
   voucherKind: "receipt" | "payment" | "sale" | "purchase" | "contra" | "credit_note" | "debit_note" | null;
   party: string | null;
@@ -103,6 +105,19 @@ const turnSchema = z.object({
   opening_stock: num,
   qty: num,
   unit_rate: num,
+  items: z
+    .array(
+      z.object({
+        name: text(),
+        model_name: text(80),
+        qty: num,
+        unit: text(20),
+        unit_rate: num,
+      }),
+    )
+    .max(20)
+    .nullish()
+    .transform((v) => v ?? null),
   voucher_kind: z.enum(["receipt", "payment", "sale", "purchase", "contra", "credit_note", "debit_note"]).nullish().transform((v) => v ?? null),
   party: text(),
   amount: num,
@@ -131,6 +146,21 @@ const TOOL = {
       opening_stock: { type: ["number", "null"] },
       qty: { type: ["number", "null"], description: "Sale/purchase only: how many units of the item were sold or bought. Never rupees." },
       unit_rate: { type: ["number", "null"], description: "Sale/purchase only: price per unit in rupees, only if the user stated it." },
+      items: {
+        type: ["array", "null"],
+        description:
+          "Use this whenever ONE message names MORE THAN ONE product, e.g. '50 dairy aur 20 box glass becha'. One entry per product, in the order said. Leave unit_rate null unless the user stated that product's own price. When there is only one product leave this null and use item_name/qty/unit/unit_rate instead.",
+        items: {
+          type: "object",
+          properties: {
+            name: { type: ["string", "null"] },
+            model_name: { type: ["string", "null"] },
+            qty: { type: ["number", "null"], description: "How many units of this product. Never rupees." },
+            unit: { type: ["string", "null"] },
+            unit_rate: { type: ["number", "null"], description: "Price per unit for this product, only if stated." },
+          },
+        },
+      },
       voucher_kind: { type: ["string", "null"], enum: ["receipt", "payment", "sale", "purchase", "contra", "credit_note", "debit_note", null] },
       party: { type: ["string", "null"] },
       amount: { type: ["number", "null"] },
@@ -199,6 +229,8 @@ const SYSTEM = [
   "- Keep item quantity separate from rupee amount. NEVER put an item count into amount.",
   "- 'table house ko mai 10 chair bech diya hu' -> intent sale, party 'Table House', item_name 'Chair', qty 10, amount null, unit_rate null.",
   "- 'table house ko 5 chair 350 rs me becha' -> sale, item_name 'Chair', qty 5, unit_rate 350, amount null.",
+  "- MORE THAN ONE PRODUCT in one message goes in items[], one entry per product, and item_name/qty/unit/unit_rate stay null. '50 dairy aur 20 box glass becha' -> intent sale, items [{name 'Dairy', qty 50}, {name 'Glass', qty 20, unit 'box'}], amount null. 'ramesh se 10 bag cement 350 aur 5 pcs rod 200 kharida' -> intent purchase, party 'Ramesh', items [{name 'Cement', qty 10, unit 'bag', unit_rate 350}, {name 'Rod', qty 5, unit 'pcs', unit_rate 200}].",
+  "- A rate stated for one product belongs to that product's entry only. Never copy it onto the others and never add the quantities together. If the user gives one total for the whole bill, put it in amount and still list every product in items[].",
   "- '10 chair 3000 me beche' -> qty 10, amount 3000 (a rupee total), unit_rate null.",
   "- 'ramesh se 20 cement kharida 250 rs per kg' -> purchase, item_name 'Cement', qty 20, unit 'kg', unit_rate 250.",
   "- amount is only a rupee total the user stated (e.g. '1200 ka', '5000 rs ka maal').",
@@ -287,6 +319,9 @@ export async function understandLiveTurn(input: LiveTurnInput, options: { fetchI
         openingStock: d.opening_stock,
         qty: d.qty,
         unitRate: d.unit_rate,
+        items: d.items?.length
+          ? d.items.map((line) => ({ name: cleanFollowUpName(line.name), modelName: line.model_name, qty: line.qty, unit: line.unit, unitRate: line.unit_rate })).filter((line) => line.name)
+          : null,
         voucherKind: d.voucher_kind,
         party: d.party,
         amount: d.amount,

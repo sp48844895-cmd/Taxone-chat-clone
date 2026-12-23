@@ -37,6 +37,38 @@ for (const item of [
   });
 }
 
+// A bill that names two saved products must price both and total them, without asking.
+const twoLine = await prisma.intake.create({
+  data: {
+    workspaceId: ws.id,
+    clientId: client.id,
+    raw: "50 dairy aur 20 box glass becha",
+    parsed: {
+      ...(await import("../../src/lib/desk/nlu")).emptyEntryDraft("50 dairy aur 20 box glass becha"),
+      kind: "sale",
+      party: "Ramesh",
+      amount: null,
+      asking: "mode",
+      items: [
+        { name: "Dairy", qty: 50, unit: "pcs", rate: null, gstRate: null, amount: null },
+        { name: "Glass", qty: 20, unit: "box", rate: null, gstRate: null, amount: null },
+      ],
+    } as never,
+    status: "ASKING",
+    missingField: "mode",
+    expiresAt: new Date(Date.now() + 3600_000),
+  } as never,
+});
+const multi = await collectReplies(() => handleCustomerText(ws.id, client.id, "cash", "wamid-" + stamp + "-multi"));
+const multiDraft = await prisma.intake.findUnique({ where: { id: twoLine.id }, select: { parsed: true } });
+const multiParsed = (multiDraft?.parsed ?? {}) as Record<string, unknown>;
+console.log("--- two saved products in one bill ---");
+for (const r of multi.replies) console.log(r.text + "\n");
+const multiOk = multiParsed.amount === 24000;
+console.log((multiOk ? "PASS" : "FAIL") + "  both lines priced and summed (expected 24000, got " + String(multiParsed.amount) + ")");
+console.log("lines: " + JSON.stringify(multiParsed.items));
+await prisma.intake.update({ where: { id: twoLine.id }, data: { status: "CANCELLED" } });
+
 const message = process.argv[2] ?? "50 dairy seller ko sell kar diya";
 const { replies } = await collectReplies(() => handleCustomerText(ws.id, client.id, message, "wamid-" + stamp));
 const all = replies.map((r) => r.text).join("\n");
@@ -54,4 +86,4 @@ console.log((askedAmount ? "FAIL" : "PASS") + "  priced from saved rates instead
 console.log("draft: amount=" + String(parsed.amount) + " items=" + JSON.stringify(parsed.items) + " asking=" + String(parsed.asking));
 
 await prisma.$disconnect();
-process.exit(askedAmount ? 1 : 0);
+process.exit(askedAmount || !multiOk ? 1 : 0);

@@ -2102,6 +2102,7 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
   const voucherKind = merged.kind;
   if (voucherKind || (voucher && !switching)) {
     if (turn.qty !== null || turn.unitRate !== null || (turn.itemName && voucher)) merged.changed = true;
+    if (turn.items && turn.items.length > 1) merged.changed = true;
     if (turn.purchasePurpose || (voucher && !switching && voucher.asking === "purchasePurpose" && (readPurposeAnswer(body) || purposeFromWords(body, voucher.items?.[0]?.name)))) merged.changed = true;
     if (voucher && !switching && intake && !merged.changed) {
       // Nothing new understood: keep the draft as it is and ask again for whatever is still
@@ -2149,7 +2150,23 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
     const next = applyExtraction(base, extraction, new Date(), items.map((i) => i.name));
     if (!next.kind && base.kind) next.kind = base.kind;
     if (!next.party && base.party) next.party = base.party;
-    if (bill.kind === "priced") {
+    const multiItem = turn.items && turn.items.length > 1 ? turn.items : null;
+    if (multiItem) {
+      // One message naming several products: keep every line. ask() prices whatever the
+      // item master already knows, so only a genuinely new product triggers a question.
+      const lines = multiItem.map((line) => ({
+        name: line.name ?? "",
+        modelName: line.modelName || undefined,
+        qty: line.qty,
+        unit: line.unit || "",
+        rate: line.unitRate,
+        gstRate: null,
+        amount: line.qty && line.unitRate ? Math.round(line.qty * line.unitRate * 100) / 100 : null,
+      }));
+      next.items = lines;
+      const stated = lines.every((l) => (l.amount ?? 0) > 0) ? lines.reduce((sum, l) => sum + (l.amount ?? 0), 0) : null;
+      next.amount = merged.amount ?? (stated !== null ? Math.round(stated * 100) / 100 : null);
+    } else if (bill.kind === "priced") {
       next.items = [bill.line];
       next.amount = bill.amount;
     } else if (bill.kind === "need_rate") {
