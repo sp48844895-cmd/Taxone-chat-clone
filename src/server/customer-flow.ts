@@ -11,6 +11,8 @@ import { isUniqueViolation } from "@/server/errors";
 import { allocateBillsFifo, buildDoubleEntry, explainVoucherInPlainHindi, formatDoubleEntryLines, validateVoucherInvariants, type DoubleEntryResult } from "@/lib/accounting/engine";
 import { isCasualConversationMessage, matchExactControlCommand, routeMessageWithTools } from "@/lib/ai/router";
 import { exactControl, liveAiConfigured, parseButtonAction, understandLiveTurn } from "@/lib/ai/live-turn";
+import { wordQuestion } from "@/lib/ai/ask-wording";
+import { ruleFor } from "@/lib/desk/voucher-rules";
 import { resolveItemHsnAndGst } from "@/lib/accounting/hsn";
 import { applySpecHsnReply, billNeedsHsn, hsnSettled, HSN_BUTTONS, hsnAskText, nextHsnQuestion, specHsnFields } from "@/lib/accounting/hsn-flow";
 import { applyPurchaseConfirmTurn, inPurchaseConfirmFlow, preparePurchaseConfirm, purchaseReadyToSave, resetPurchaseConfirm } from "@/lib/desk/purchase-confirm";
@@ -51,6 +53,7 @@ import {
   readEntryDraft,
   receivedNow,
   totals,
+  type AskField,
   type EntryDraft,
   type Extraction,
 } from "@/lib/desk/nlu";
@@ -663,6 +666,67 @@ async function applySavedItemTax(client: CustomerClient, draft: EntryDraft): Pro
   return next;
 }
 
+/** One line per draft fact that is already settled, so the question never asks for it again. */
+function knownDraftFacts(draft: EntryDraft): string {
+  const item = draft.items?.length === 1 ? draft.items[0]! : null;
+  return [
+    draft.kind ? "type=" + draft.kind : "",
+    draft.party ? "party=" + draft.party : "",
+    item?.name ? "item=" + item.name : "",
+    item?.qty ? "qty=" + item.qty + (item.unit ? " " + item.unit : "") : "",
+    item?.rate ? "rate=" + item.rate : "",
+    draft.amount ? "amount=" + draft.amount : "",
+    draft.gstRate !== null && draft.gstRate !== undefined ? "gst=" + draft.gstRate + "%" : "",
+    draft.hsn ? "hsn=" + draft.hsn : "",
+    draft.mode ? "payment=" + draft.mode : "",
+    draft.purchasePurpose ? "purpose=" + draft.purchasePurpose : "",
+  ]
+    .filter(Boolean)
+    .join(", ");
+}
+
+/**
+ * Hands the chosen question to Claude for wording only. Falls back to the deterministic
+ * sentence whenever live AI is off, the call fails, or the rewrite drops an option.
+ */
+async function naturalQuestionText(client: CustomerClient, draft: EntryDraft, question: { field: AskField; text: string }, preface: string): Promise<string> {
+  if (!liveAiConfigured() || STRUCTURED_ASK_FIELDS.has(question.field)) return question.text;
+  const recent = await prisma.message.findMany({
+    where: { clientId: client.id },
+    select: { direction: true, body: true },
+    orderBy: { createdAt: "desc" },
+    take: 6,
+  });
+  const history = recent
+    .reverse()
+    .map((m) => ({ from: m.direction === "INBOUND" ? ("customer" as const) : ("bot" as const), text: m.body || "" }))
+    .filter((h) => h.text);
+  return wordQuestion({
+    fallback: question.text,
+    field: question.field,
+    guidance: ruleFor(draft.kind)?.guidance ?? "",
+    known: knownDraftFacts(draft),
+    userMessage: preface || draft.raw || "",
+    history,
+  });
+}
+
+/** Questions whose text carries buttons or a numbered option list stay exactly as written. */
+const STRUCTURED_ASK_FIELDS = new Set<AskField>([
+  "hsnUnknown",
+  "hsnCategory",
+  "hsnConfirm",
+  "partyChoice",
+  "purchaseSummary",
+  "purchaseStock",
+  "purchasePayment",
+  "purchaseGstin",
+  "purchaseEdit",
+  "purchaseQty",
+  "purchaseMode",
+  "purchaseGstinEnter",
+]);
+
 /** Asks the next missing thing, finds the customer's existing party, or shows the summary and waits for haan. */
 async function ask(client: CustomerClient, intakeId: string, draft: EntryDraft, preface = "") {
   if (draft.kind === "purchase" && draft.purchasePurpose === undefined) {
@@ -796,7 +860,7 @@ async function ask(client: CustomerClient, intakeId: string, draft: EntryDraft, 
     await botReplyWithButtons(client, fullText, prepared.buttons, { important: false, footer: "Button dabayein" });
     return;
   }
-  const text = question
+  const plainText = question
     ? question.text
     : confirmationText(next, {
         ownGstin: client.gstin ?? "",
@@ -805,6 +869,10 @@ async function ask(client: CustomerClient, intakeId: string, draft: EntryDraft, 
         duplicateWarning,
         doubleEntry: doubleEntryPreview,
       }) + extraWarnings + "\n💡 Dr/Cr samajhne ke liye 'kyun' likhein.";
+  // The rules above decided which field to ask about. Claude only rewords that one
+  // sentence so it reads naturally and reacts to what the user just said. The summary is
+  // never reworded: it carries the amounts the user is about to approve.
+  const text = question ? await naturalQuestionText(client, next, question, preface) : plainText;
   // Some callers pass a preface that already contains the question, which sent the same
   // text twice in one message. Never repeat it.
   const alreadySaid = Boolean(preface.trim()) && preface.includes(text.trim());

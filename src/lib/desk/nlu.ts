@@ -9,6 +9,7 @@ import { normalizePhone } from "@/lib/phone";
 
 import { extractBankName, matchExpenseHead, parseHinglishAmount, parseRelativeHinglishDate } from "@/lib/accounting/hinglish";
 import { isIntraState } from "@/lib/accounting/states";
+import { movesStockKind, needsPartyKind, ruleFor } from "./voucher-rules";
 import { parsePartyCommand } from "./customer-commands";
 import { parseItemLines, parseUnitRate, partyIsItem, settleItems, type DraftItem } from "./items";
 import type { SelfServiceKind } from "./self-service";
@@ -785,7 +786,8 @@ export function nextQuestion(draft: EntryDraft): { field: AskField; text: string
   if (draft.kind === "out") {
     return { field: "kind", text: "Ye purchase bill hai ya payment diya hai? (purchase / payment)" };
   }
-  const billEntry = draft.kind === "sale" || draft.kind === "purchase";
+  const rule = ruleFor(draft.kind);
+  const billEntry = movesStockKind(draft.kind);
   const item = draft.items?.length === 1 ? draft.items[0]! : null;
   if (!draft.amount) {
     if (item?.qty) {
@@ -793,7 +795,7 @@ export function nextQuestion(draft: EntryDraft): { field: AskField; text: string
     }
     return { field: "amount", text: "Amount kitna hai? (jaise 1 lac, 50k, 11800)" };
   }
-  if (!billEntry && !draft.party && draft.kind !== "contra" && draft.kind !== "journal") {
+  if (!billEntry && !draft.party && needsPartyKind(draft.kind)) {
     return { field: "party", text: "Party ka naam kya hai?" };
   }
   const needsHsn = billNeedsHsn(draft.kind) && !hsnSettled({ hsn: draft.hsn || "", hsnConfirmed: Boolean(draft.hsnConfirmed), hsnSkipped: Boolean(draft.hsnSkipped) });
@@ -811,9 +813,9 @@ export function nextQuestion(draft: EntryDraft): { field: AskField; text: string
     if (asked) return asked;
   }
   const hsnReadyForGst = !billNeedsHsn(draft.kind) || Boolean(draft.hsnConfirmed) || Boolean(normalizeHsn(draft.hsn || draft.items?.[0]?.hsn || "") && !draft.hsnSuggested);
-  const needsGst = (draft.kind === "sale" || draft.kind === "purchase" || draft.kind === "credit_note" || draft.kind === "debit_note") && draft.gstRate === null && hsnReadyForGst && !draft.hsnSkipped;
-  const needsMode = (billEntry || draft.kind === "receipt" || draft.kind === "payment") && !draft.mode;
-  const needsPurpose = draft.kind === "purchase" && draft.purchasePurpose === "";
+  const needsGst = Boolean(rule?.taxable) && draft.gstRate === null && hsnReadyForGst && !draft.hsnSkipped;
+  const needsMode = Boolean(rule?.needsMode) && !draft.mode;
+  const needsPurpose = Boolean(rule?.required.includes("purchasePurpose")) && draft.purchasePurpose === "";
   const modeAsk = billEntry ? "payment Cash, Bank (UPI) ya Credit (udhaar) par hua?" : "paisa Cash mein " + (draft.kind === "receipt" ? "aaya" : "diya") + " ya Bank / UPI mein?";
   if (needsPurpose && (needsGst || needsMode)) {
     const parts = [needsGst ? "GST kitna % hai (0, 5, 12, 18 ya 28)" : "", needsMode ? modeAsk.replace(/\?$/, "") : "", PURPOSE_QUESTION.replace(/\?$/, "").replace(/^Ye/, "ye")].filter(Boolean);
@@ -837,7 +839,7 @@ export function nextQuestion(draft: EntryDraft): { field: AskField; text: string
     }
     return { field: "partyMode", text: who + " aur payment kaise hua — Cash, UPI/Bank ya Credit? (skip karna ho to skip likhiye)" };
   }
-  if (!draft.party && draft.kind !== "contra" && draft.kind !== "journal") {
+  if (!draft.party && needsPartyKind(draft.kind)) {
     return { field: "party", text: "Party ka naam kya hai?" };
   }
   if (needsMode) {
