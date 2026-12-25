@@ -8,9 +8,11 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import type { InvoiceModel } from "@/lib/invoice/model";
 
+import { appHref, type AppModule } from "@/lib/app-route";
+
 import { api } from "./api";
 import { InvoiceView } from "./invoice-view";
-import { Page, StatusBadge, inr, kindLabel, shortDate } from "./ui-kit";
+import { DeskHeading, Page, StatusBadge, inr, kindLabel, shortDate } from "./ui-kit";
 
 type Row = {
   id: string;
@@ -56,12 +58,25 @@ type Detail = {
   invoice: InvoiceModel | null;
 };
 
-export function BooksScreen() {
+type BooksScreenProps = {
+  /** Lock the list to one voucher kind (e.g. SALES on the Sales menu). */
+  presetKind?: string;
+  title?: string;
+  subtitle?: string;
+  listModule?: AppModule;
+};
+
+export function BooksScreen({
+  presetKind,
+  title = "All vouchers",
+  subtitle = "Every sale, purchase, payment, and journal from WhatsApp and the desk — filter or open a row for detail.",
+  listModule = "books",
+}: BooksScreenProps = {}) {
   const router = useRouter();
   const voucherId = useSearchParams().get("voucher");
   const [detail, setDetail] = useState<Detail | null>(null);
   const [clientId, setClientId] = useState("");
-  const [kind, setKind] = useState("");
+  const [kind, setKind] = useState(presetKind ?? "");
   const [status, setStatus] = useState("");
   const [source, setSource] = useState("");
   const [from, setFrom] = useState("");
@@ -106,10 +121,14 @@ export function BooksScreen() {
       const removed = voucherId;
       setDetail(null);
       setData((current) => (current ? { ...current, vouchers: current.vouchers.filter((row) => row.id !== removed) } : current));
-      router.push("/books");
+      router.push(listHref());
     } catch (caught) {
       toast.error(caught instanceof Error ? caught.message : "Request failed.");
     }
+  }
+
+  function listHref(extra?: Record<string, string>) {
+    return appHref(listModule, undefined, extra);
   }
 
   if (error) return <Page><p className="text-sm text-destructive">{error}</p></Page>;
@@ -118,7 +137,7 @@ export function BooksScreen() {
     return (
       <div className="mx-auto grid w-full max-w-5xl gap-5 px-4 py-6 md:px-6 print:block print:max-w-none print:p-0">
         <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
-          <Button variant="outline" onClick={() => { setDetail(null); router.push("/books"); }}><ArrowLeft />Back to books</Button>
+          <Button variant="outline" onClick={() => { setDetail(null); router.push(listHref()); }}><ArrowLeft />Back to list</Button>
           <div className="flex flex-wrap gap-2">
             <Button variant="outline" onClick={() => window.print()}><Printer />Print</Button>
             <Button variant="outline" render={<a href={"/api/books/" + voucherId + "/pdf"} target="_blank" rel="noreferrer" />}><FileDown />PDF</Button>
@@ -165,8 +184,13 @@ export function BooksScreen() {
   const exportQuery = [clientId ? "&clientId=" + clientId : "", kind ? "&kind=" + kind : "", status ? "&status=" + status : "", source ? "&source=" + source : "", from ? "&from=" + from : "", to ? "&to=" + to : ""].join("");
   return (
     <Page wide>
+      <DeskHeading title={title} subtitle={subtitle} />
       <section className="flex flex-wrap items-end gap-3 rounded-xl border bg-card p-4">
-        <Field label="Voucher Type"><Select value={kind} onChange={setKind} options={[["", "All Types"], ["SALES", "Sales"], ["PURCHASE", "Purchase"], ["PAYMENT", "Payment"], ["RECEIPT", "Receipt"], ["CONTRA", "Contra"], ["CREDIT_NOTE", "Credit Note"], ["DEBIT_NOTE", "Debit Note"], ["JOURNAL", "Journal"]]} /></Field>
+        {presetKind ? (
+          <p className="text-sm font-medium text-muted-foreground">Showing: {kindLabel(presetKind)} only</p>
+        ) : (
+          <Field label="Voucher Type"><Select value={kind} onChange={setKind} options={[["", "All Types"], ["SALES", "Sales"], ["PURCHASE", "Purchase"], ["PAYMENT", "Payment"], ["RECEIPT", "Receipt"], ["CONTRA", "Contra"], ["CREDIT_NOTE", "Credit Note"], ["DEBIT_NOTE", "Debit Note"], ["JOURNAL", "Journal"]]} /></Field>
+        )}
         {(data?.clients.length ?? 0) > 1 ? <Field label="Client"><Select value={clientId} onChange={setClientId} options={[["", "All clients"], ...(data?.clients ?? []).map((client) => [client.id, client.name] as [string, string])]} /></Field> : null}
         <Field label="Status"><Select value={status} onChange={setStatus} options={[["", "All statuses"], ["DRAFT", "Draft"], ["PUSHED", "Saved"], ["FAILED", "Failed"], ["CANCELLED", "Cancelled"]]} /></Field>
         <Field label="Source"><Select value={source} onChange={setSource} options={[["", "All sources"], ["WHATSAPP", "WhatsApp"], ["EXCEL", "Excel"], ["BANK", "Bank"], ["PASTE", "Chat entry"], ["MANUAL", "Manual"]]} /></Field>
@@ -194,7 +218,7 @@ export function BooksScreen() {
               {data?.vouchers.map((row) => {
                 const tax = (Number(row.cgst) || 0) + (Number(row.sgst) || 0) + (Number(row.igst) || 0);
                 return (
-                  <tr key={row.id} className="cursor-pointer hover:bg-surface-low" onClick={() => router.push("/books?voucher=" + row.id)}>
+                  <tr key={row.id} className="cursor-pointer hover:bg-surface-low" onClick={() => router.push(listHref({ voucher: row.id }))}>
                     <td className="num px-5 py-3 whitespace-nowrap">{shortDate(row.date)}</td>
                     <td className="px-3 py-3">{kindLabel(row.kind)}</td>
                     <td className="px-3 py-3 font-bold">{row.party}{(data?.clients.length ?? 0) > 1 ? <span className="block text-xs font-normal text-muted-foreground">{row.clientName}</span> : null}</td>

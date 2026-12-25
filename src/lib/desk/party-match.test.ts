@@ -36,6 +36,12 @@ test("no match means a new party, several close ones means ask", () => {
   const many = matchParty([...BOOK, party("p4", "Ayush Enterprises Raipur")], { name: "Ayush" });
   assert.equal(many.kind, "choose");
   assert.deepEqual(many.kind === "choose" && many.parties.map((item) => item.id), ["p1", "p4"]);
+  const trio = matchParty(
+    [party("e1", "Ayush Enterprises"), party("a1", "Ayush Agricare"), party("a0", "Ayush")],
+    { name: "Ayush" },
+  );
+  assert.equal(trio.kind, "choose");
+  assert.equal(trio.kind === "choose" && trio.parties.length, 3);
   const choices = [{ id: "p1", name: "Ayush Enterprises Pvt Ltd" }, { id: "p4", name: "Ayush Enterprises Raipur" }];
   assert.equal(pickParty("2", choices), "p4");
   assert.equal(pickParty("naya", choices), "new");

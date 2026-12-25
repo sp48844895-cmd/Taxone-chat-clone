@@ -62,7 +62,7 @@ test("ambiguous purchase asks resale vs fixed asset, bundled with missing GST an
   assert.match(q!.text, /bechne ke liye stock hai ya office\/business use ke liye fixed asset/);
   const only = nextQuestion(purchase({ party: "Ramesh", gstRate: 18, mode: "Credit", purchasePurpose: "" }));
   assert.equal(only?.field, "purchasePurpose");
-  assert.match(only!.text, /^Ye bechne ke liye stock hai ya office\/business use ke liye fixed asset\?/);
+  assert.match(only!.text, /bechne ke liye stock hai ya office\/business use ke liye fixed asset/);
   // Once decided, no purpose question.
   assert.equal(nextQuestion(purchase({ party: "Ramesh", gstRate: 18, mode: "Credit", purchasePurpose: "fixed_asset" })), null);
 });

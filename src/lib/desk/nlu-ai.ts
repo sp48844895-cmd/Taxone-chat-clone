@@ -281,6 +281,16 @@ function reconcile(ai: Extraction, rules: Extraction, draftHasItemQty = false): 
   if (items.length === 1 && items[0]!.amount && (!result.amount || result.amount === items[0]!.qty || result.amount === items[0]!.rate)) {
     result.amount = items[0]!.amount;
   }
+  if (items.length > 1) {
+    let total = 0;
+    let complete = true;
+    for (const item of items) {
+      const amt = item.amount ?? (item.qty && item.rate ? Math.round(item.qty * item.rate * 100) / 100 : null);
+      if (amt === null || amt <= 0) { complete = false; break; }
+      total += amt;
+    }
+    if (complete) result.amount = Math.round(total * 100) / 100;
+  }
   // The rules computed qty x rate for a per-unit rate answer.
   if (rules.amount && draftHasItemQty && result.amount !== rules.amount && ruleItems) {
     result.amount = rules.amount;

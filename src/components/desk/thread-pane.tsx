@@ -22,8 +22,12 @@ import { defaultTemplateValues, formatDayLabel, formatMessageTime, roleLabel, st
 import { renderTemplate } from "@/lib/templates";
 import type { ClientView, MessageView, SessionView, TemplateView } from "@/lib/types";
 
+import { parseAccountingMessage } from "@/lib/desk/parse-accounting-message";
+
 import { api } from "./api";
+import { AccountingMessageCard } from "./accounting-message-card";
 import { ClientPanel } from "./client-panel";
+import { MessageBody } from "./message-body";
 
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 
@@ -120,19 +124,19 @@ export function ThreadPane({
   }
 
   return (
-    <section className="flex min-w-0 flex-1 flex-col bg-background">
-      <header className="flex items-start justify-between gap-3 border-b bg-card px-4 py-3">
+    <section className="inbox-thread">
+      <header className="inbox-thread-head">
         <div className="flex min-w-0 items-start gap-2">
           <Button variant="ghost" size="icon" className="lg:hidden" onClick={onBack} aria-label="Back to clients">
             <ArrowLeft />
           </Button>
           <div className="min-w-0">
-            <h2 className="truncate font-display text-2xl leading-none">{client.name}</h2>
-            <p className="mt-1 truncate text-xs text-muted-foreground">
+            <h2 className="inbox-thread-title">{client.name}</h2>
+            <p className="inbox-thread-sub">
               {client.phoneDisplay}
               {client.gstin ? ` · ${client.gstin}` : " · No GSTIN"}
             </p>
-            <p className="mt-1 text-xs text-foreground/80">
+            <p className="inbox-thread-hint">
               {lastOutbound?.author
                 ? `Last team reply by ${lastOutbound.author.name}`
                 : "No one on the team has replied yet"}
@@ -154,25 +158,25 @@ export function ThreadPane({
         </Sheet>
       </header>
       {windowClosed ? (
-        <p className="border-b bg-amber-50 px-4 py-2 text-xs text-amber-950">
+        <p className="inbox-window-banner">
           The 24-hour WhatsApp reply window is closed. A free-form text will be rejected. Send an approved template.
         </p>
       ) : null}
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4" aria-label={`Conversation with ${client.name}`}>
+      <div className="inbox-messages" aria-label={`Conversation with ${client.name}`}>
         {messages.length === 0 ? (
-          <div className="grid h-full place-items-center text-center">
+          <div className="inbox-empty">
             <div>
-              <p className="font-medium">No messages yet</p>
-              <p className="mt-1 max-w-xs text-sm text-muted-foreground">
+              <p className="inbox-empty-title">No messages yet</p>
+              <p className="inbox-empty-sub">
                 Send a template to open the thread, or simulate an inbound message in mock mode.
               </p>
             </div>
           </div>
         ) : (
-          <div className="mx-auto flex max-w-3xl flex-col gap-4">
+          <div className="inbox-messages-inner">
             {groups.map((group) => (
-              <div key={group.label} className="flex flex-col gap-3">
-                <p className="text-center text-[11px] tracking-wide text-muted-foreground uppercase">{group.label}</p>
+              <div key={group.label} className="flex flex-col gap-2">
+                <p className="inbox-day-label">{group.label}</p>
                 {group.messages.map((message) => (
                   <Bubble key={message.id} message={message} />
                 ))}
@@ -184,7 +188,7 @@ export function ThreadPane({
       </div>
       {session.user.role === "ADMIN" || session.user.role === "SUPER_ADMIN" ? null : (
         <form
-          className="border-t bg-card p-3"
+          className="inbox-composer"
           onSubmit={(event) => {
             event.preventDefault();
             void sendText();
@@ -243,24 +247,29 @@ export function ThreadPane({
 function Bubble({ message }: { message: MessageView }) {
   const outbound = message.direction === "OUTBOUND";
   const label = statusLabel(message.status);
+  const accounting =
+    !message.media && message.type !== "TEMPLATE" ? parseAccountingMessage(message.body) : null;
+  const rowClass = `inbox-msg-row ${outbound ? "inbox-msg-row--out" : "inbox-msg-row--in"}${accounting ? " inbox-msg-row--card" : ""}`;
+
   return (
-    <div className={`flex ${outbound ? "justify-end" : "justify-start"}`}>
-      <div className={`max-w-[85%] ${outbound ? "items-end" : "items-start"} flex flex-col`}>
-        {outbound && message.author ? (
-          <p className="mb-1 text-[11px] text-muted-foreground">
-            {message.author.name} · {roleLabel(message.author.role)}
-          </p>
-        ) : null}
-        {outbound && !message.author ? <p className="mb-1 text-[11px] text-muted-foreground">Practiq</p> : null}
+    <div className={rowClass}>
+      {outbound && message.author ? (
+        <p className="inbox-msg-sender">
+          {message.author.name} · {roleLabel(message.author.role)}
+        </p>
+      ) : null}
+      {outbound && !message.author ? <p className="inbox-msg-sender">Easy Tally · System</p> : null}
+      {!outbound ? <p className="inbox-msg-sender">Customer</p> : null}
+      {accounting ? (
+        <AccountingMessageCard text={message.body} outbound={outbound} />
+      ) : (
         <div
-          className={`rounded-2xl px-3 py-2 text-sm shadow-sm ${
-            outbound ? "rounded-tr-md bg-bubble-out" : "rounded-tl-md bg-bubble-in ring-1 ring-foreground/10"
-          } ${message.status === "FAILED" ? "ring-1 ring-destructive" : ""}`}
+          className={`inbox-bubble ${outbound ? "inbox-bubble--out" : "inbox-bubble--in"}${message.status === "FAILED" ? " inbox-bubble--failed" : ""}`}
         >
           {message.type === "TEMPLATE" && message.templateName ? (
             <p className="mb-1 text-[10px] tracking-wide text-muted-foreground uppercase">Template · {message.templateName}</p>
           ) : null}
-          <p className="whitespace-pre-wrap">{message.body}</p>
+          <MessageBody text={message.body} buttonReply={message.buttonReply} />
           {message.media ? (
             <div className="mt-2 flex items-center gap-2 rounded-lg bg-background/80 px-2 py-2">
               <FileSpreadsheet className="size-4 text-primary" />
@@ -280,11 +289,11 @@ function Bubble({ message }: { message: MessageView }) {
           ) : null}
           {message.error ? <p className="mt-1 text-xs text-destructive">{message.error}</p> : null}
         </div>
-        <p className="mt-1 text-[11px] text-muted-foreground">
-          {formatMessageTime(message.createdAt)}
-          {label ? ` · ${label}` : ""}
-        </p>
-      </div>
+      )}
+      <p className="inbox-msg-meta">
+        {formatMessageTime(message.createdAt)}
+        {label ? ` · ${label}` : ""}
+      </p>
     </div>
   );
 }

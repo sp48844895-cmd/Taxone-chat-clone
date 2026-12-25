@@ -273,12 +273,17 @@ export function readMultiLineAddItems(text: string): { category: string; specs: 
 }
 
 export function readStockCommand(text: string, items: StockItemLite[], now: Date): StockCommand | null {
+  const { readMultiStockAdds } = require("./multi-add") as typeof import("./multi-add");
+  const multi = readMultiStockAdds(text);
+  if (multi && multi.specs.length >= 2) {
+    return { kind: "add_item_batch", category: multi.category, specs: multi.specs };
+  }
   const batch = readMultiLineAddItems(text);
   if (batch && batch.specs.length >= 1 && (batch.specs.length > 1 || /\n/.test(text.trim()))) {
     return { kind: "add_item_batch", category: batch.category, specs: batch.specs };
   }
   const value = text.trim().replace(/\s+/g, " ");
-  if (!value || value.length > 300) return null;
+  if (!value || value.length > 1200) return null;
   const lower = value.toLowerCase();
   if (/^(undo stock|stock undo)$/.test(lower)) return { kind: "undo" };
   const created = readAddIntent(value);

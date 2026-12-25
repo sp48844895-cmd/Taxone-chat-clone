@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { api } from "@/components/desk/api";
+import { booksHref } from "@/lib/app-route";
 import { Page, StatCard, StatusBadge, inr, kindLabel, shortDate } from "@/components/desk/ui-kit";
 import { balanceLabel } from "@/lib/desk/party-ledger";
 import { ArrowDownLeft, ArrowUpRight, Receipt, ShoppingCart, Wallet } from "lucide-react";
@@ -114,7 +115,7 @@ export default function LedgerView() {
                 <tr key={row.id} className="hover:bg-surface-low">
                   <td className="num px-5 py-3 whitespace-nowrap">{shortDate(row.date)}</td>
                   <td className="px-3 py-3">{kindLabel(row.kind)}</td>
-                  <td className="px-3 py-3 font-mono text-[13px]"><Link href={"/books?voucher=" + row.id} className="text-primary hover:underline">{row.number || "Open"}</Link></td>
+                  <td className="px-3 py-3 font-mono text-[13px]"><Link href={booksHref({ voucher: row.id })} className="text-primary hover:underline">{row.number || "Open"}</Link></td>
                   <td className="num px-3 py-3 text-right font-mono text-[13px]">{row.debit ? inr(row.debit, 2) : "—"}</td>
                   <td className="num px-3 py-3 text-right font-mono text-[13px]">{row.credit ? inr(row.credit, 2) : "—"}</td>
                   <td className="num px-3 py-3 text-right font-mono text-[13px] text-muted-foreground">{row.gst ? inr(row.gst, 2) : "—"}</td>

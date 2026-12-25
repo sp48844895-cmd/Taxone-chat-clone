@@ -1,0 +1,20 @@
+[Unit]
+StartLimitIntervalSec=0
+Description=Practiq + Easy Tally (Next.js + JSON API)
+After=network.target docker.service
+Wants=docker.service
+
+[Service]
+Type=simple
+User=ec2-user
+WorkingDirectory=/var/www/taxone
+EnvironmentFile=/var/www/taxone/.env
+Environment=PATH=/opt/node22/bin:/usr/local/bin:/usr/bin:/bin
+Environment=NODE_OPTIONS=--max-old-space-size=480
+ExecStart=/bin/bash /var/www/taxone/scripts/start-with-easy-tally.sh
+MemoryMax=750M
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

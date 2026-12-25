@@ -15,6 +15,7 @@ import { bankText, outstandingText, summaryText } from "@/lib/desk/report-text";
 import { checkGstin } from "@/lib/identity";
 import { postingKey } from "@/lib/books/helpers";
 import { deliverDocument } from "@/lib/whatsapp/send";
+import { botMessage } from "@/lib/whatsapp/bot-messages";
 import { botReply, isCollectingReplies, localizeForChat , botReplyWithButtons } from "@/server/bot-reply";
 import { applyVoucherStock, offerNewItems, voucherLines } from "@/server/stock";
 
@@ -351,7 +352,16 @@ export async function postIntake(
   const itemSummary = options.items?.length
     ? "\nItems: " + options.items.slice(0, 5).map((it) => it.name + (it.modelName ? " (" + it.modelName + ")" : "") + (it.qty ? " " + it.qty + (it.unit ? " " + it.unit : "") : "") + (it.rate ? " × " + rupees(it.rate) : "")).join(", ")
     : "";
-  const savedMsg = "✅ " + label + " save ho gaya: " + draft.party + ", ₹" + Number(draft.amount || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 }) + ", " + voucher.voucherNumber + "." + itemSummary + settledNote + " PDF chahiye to button dabayein ya 'pdf bhejo' likhiye." + flowNote + stock.note + alertNote + ask;
+  const savedMsg = botMessage(
+    "✅ *" + label + " save ho gaya*",
+    "Party: " + draft.party,
+    "Amount: ₹" + Number(draft.amount || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 }),
+    "No.: " + voucher.voucherNumber + itemSummary.replace(/^\n/, ""),
+    settledNote.trim() || null,
+    flowNote.trim() || null,
+    stock.note?.trim() || null,
+    alertNote.trim() || null,
+  ) + ask + "\n\n_PDF ke liye button dabayein ya 'pdf bhejo' likhiye._";
   await botReplyWithButtons(client, savedMsg, [{ id: "send_pdf:" + voucher.id, title: "📄 PDF Bhejo" }], { important: true });
   return "saved";
 }

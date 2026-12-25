@@ -1,0 +1,598 @@
+/* Easy Tally WhatsApp Inbox — dense three-column layout */
+
+body.easy-tally-active .inbox-screen {
+  --inbox-list-w: 20rem;
+  --inbox-panel-w: 19rem;
+  --inbox-surface: var(--surface-container, #1c1815);
+  --inbox-elevated: var(--card, #1c1815);
+  --inbox-line: var(--border, #3a312a);
+  height: 100%;
+  min-height: 0;
+  background: var(--background);
+}
+
+body.easy-tally-active .app-layout.inbox-module .sidebar-nav {
+  gap: 0.15rem;
+}
+
+body.easy-tally-active .app-layout.inbox-module .nav-btn {
+  padding: 0.45rem 0.65rem;
+  font-size: 0.8125rem;
+}
+
+body.easy-tally-active .inbox-col-list {
+  width: 100%;
+  min-height: 0;
+  border-right: 1px solid var(--inbox-line);
+  background: var(--inbox-elevated);
+}
+
+@media (min-width: 1024px) {
+  body.easy-tally-active .inbox-col-list {
+    width: var(--inbox-list-w);
+    flex-shrink: 0;
+  }
+}
+
+body.easy-tally-active .inbox-col-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  background: var(--background);
+}
+
+body.easy-tally-active .inbox-col-panel {
+  display: none;
+  width: var(--inbox-panel-w);
+  flex-shrink: 0;
+  min-height: 0;
+  border-left: 1px solid var(--inbox-line);
+  background: var(--inbox-elevated);
+}
+
+@media (min-width: 1280px) {
+  body.easy-tally-active .inbox-col-panel {
+    display: block;
+  }
+}
+
+/* —— Conversation list —— */
+body.easy-tally-active .inbox-list {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+body.easy-tally-active .inbox-list-head {
+  padding: 0.875rem 1rem 0.75rem;
+  border-bottom: 1px solid var(--inbox-line);
+}
+
+body.easy-tally-active .inbox-list-title {
+  font-family: var(--font-display);
+  font-size: 1.25rem;
+  letter-spacing: -0.03em;
+  line-height: 1.2;
+  margin: 0;
+}
+
+body.easy-tally-active .inbox-list-sub {
+  margin-top: 0.125rem;
+  font-size: 0.6875rem;
+  color: var(--muted-foreground);
+}
+
+body.easy-tally-active .inbox-search-wrap {
+  position: relative;
+  margin-top: 0.625rem;
+}
+
+body.easy-tally-active .inbox-search-wrap svg {
+  pointer-events: none;
+  position: absolute;
+  left: 0.625rem;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 1rem;
+  height: 1rem;
+  color: var(--muted-foreground);
+}
+
+body.easy-tally-active .inbox-search {
+  padding-left: 2rem;
+  height: 2.25rem;
+  font-size: 0.8125rem;
+  background: var(--background);
+  border-color: var(--inbox-line);
+}
+
+body.easy-tally-active .inbox-filters {
+  display: flex;
+  gap: 0.375rem;
+  margin-top: 0.625rem;
+  flex-wrap: wrap;
+}
+
+body.easy-tally-active .inbox-filter {
+  border: 1px solid transparent;
+  border-radius: 999px;
+  padding: 0.25rem 0.625rem;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  background: var(--secondary);
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+
+body.easy-tally-active .inbox-filter:hover {
+  border-color: var(--inbox-line);
+  color: var(--foreground);
+}
+
+body.easy-tally-active .inbox-filter[aria-pressed="true"] {
+  background: var(--primary);
+  color: var(--primary-foreground);
+  border-color: var(--primary);
+}
+
+body.easy-tally-active .inbox-filter-count {
+  opacity: 0.85;
+  margin-left: 0.2rem;
+}
+
+body.easy-tally-active .inbox-rows {
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+}
+
+body.easy-tally-active .inbox-row {
+  display: flex;
+  width: 100%;
+  gap: 0.625rem;
+  padding: 0.625rem 1rem;
+  text-align: left;
+  border: none;
+  border-bottom: 1px solid color-mix(in srgb, var(--inbox-line) 65%, transparent);
+  background: transparent;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+
+body.easy-tally-active .inbox-row:hover {
+  background: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+body.easy-tally-active .inbox-row--selected {
+  background: color-mix(in srgb, var(--primary) 22%, var(--inbox-elevated));
+  box-shadow: inset 3px 0 0 var(--primary);
+}
+
+body.easy-tally-active .inbox-row-avatar {
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: 999px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  color: var(--primary-foreground);
+  background: linear-gradient(145deg, var(--primary) 0%, var(--primary-container) 100%);
+}
+
+body.easy-tally-active .inbox-row-body {
+  min-width: 0;
+  flex: 1;
+}
+
+body.easy-tally-active .inbox-row-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+body.easy-tally-active .inbox-row-name {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+body.easy-tally-active .inbox-row-name--unread {
+  font-weight: 650;
+}
+
+body.easy-tally-active .inbox-row-time {
+  font-size: 0.625rem;
+  color: var(--muted-foreground);
+  flex-shrink: 0;
+}
+
+body.easy-tally-active .inbox-row-preview {
+  margin-top: 0.125rem;
+  font-size: 0.6875rem;
+  color: var(--muted-foreground);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+body.easy-tally-active .inbox-row-meta {
+  margin-top: 0.25rem;
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+body.easy-tally-active .inbox-row-gst {
+  font-family: ui-monospace, monospace;
+  font-size: 0.5625rem;
+  letter-spacing: 0.04em;
+  color: var(--muted-foreground);
+}
+
+body.easy-tally-active .inbox-unread-badge {
+  margin-left: auto;
+  min-width: 1.125rem;
+  height: 1.125rem;
+  padding: 0 0.35rem;
+  border-radius: 999px;
+  font-size: 0.5625rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+
+/* —— Thread —— */
+body.easy-tally-active .inbox-thread {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  min-height: 0;
+}
+
+body.easy-tally-active .inbox-thread-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  border-bottom: 1px solid var(--inbox-line);
+  background: var(--inbox-elevated);
+}
+
+body.easy-tally-active .inbox-thread-title {
+  font-family: var(--font-display);
+  font-size: 1.125rem;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+body.easy-tally-active .inbox-thread-sub,
+body.easy-tally-active .inbox-thread-hint {
+  margin-top: 0.2rem;
+  font-size: 0.6875rem;
+  color: var(--muted-foreground);
+}
+
+body.easy-tally-active .inbox-thread-hint {
+  color: color-mix(in srgb, var(--foreground) 75%, var(--muted-foreground));
+}
+
+body.easy-tally-active .inbox-window-banner {
+  border-bottom: 1px solid var(--warning-container);
+  background: var(--warning-container);
+  color: var(--on-warning-container);
+  padding: 0.5rem 1rem;
+  font-size: 0.6875rem;
+}
+
+body.easy-tally-active .inbox-messages {
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+  padding: 0.75rem 1rem 1rem;
+}
+
+body.easy-tally-active .inbox-messages-inner {
+  max-width: 42rem;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+body.easy-tally-active .inbox-day-label {
+  text-align: center;
+  font-size: 0.625rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+}
+
+body.easy-tally-active .inbox-msg-row {
+  display: flex;
+  flex-direction: column;
+}
+
+body.easy-tally-active .inbox-msg-row--out {
+  align-items: flex-end;
+}
+
+body.easy-tally-active .inbox-msg-row--in {
+  align-items: flex-start;
+}
+
+body.easy-tally-active .inbox-msg-row--card {
+  align-items: stretch;
+  max-width: 100%;
+}
+
+body.easy-tally-active .inbox-msg-sender {
+  margin-bottom: 0.25rem;
+  font-size: 0.625rem;
+  color: var(--muted-foreground);
+}
+
+body.easy-tally-active .inbox-bubble {
+  max-width: min(92%, 28rem);
+  border-radius: 1rem;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  box-shadow: 0 1px 2px color-mix(in srgb, #000 25%, transparent);
+}
+
+body.easy-tally-active .inbox-bubble--out {
+  border-top-right-radius: 0.35rem;
+  background: var(--bubble-out);
+  border: 1px solid color-mix(in srgb, var(--inbox-line) 80%, transparent);
+}
+
+body.easy-tally-active .inbox-bubble--in {
+  border-top-left-radius: 0.35rem;
+  background: var(--bubble-in);
+  border: 1px solid var(--inbox-line);
+}
+
+body.easy-tally-active .inbox-bubble--failed {
+  border-color: var(--destructive);
+}
+
+body.easy-tally-active .inbox-msg-meta {
+  margin-top: 0.2rem;
+  font-size: 0.625rem;
+  color: var(--muted-foreground);
+}
+
+body.easy-tally-active .inbox-composer {
+  border-top: 1px solid var(--inbox-line);
+  background: var(--inbox-elevated);
+  padding: 0.625rem 0.75rem;
+}
+
+body.easy-tally-active .inbox-composer textarea {
+  min-height: 3.25rem;
+  font-size: 0.8125rem;
+  background: var(--background);
+}
+
+body.easy-tally-active .inbox-empty {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  padding: 1.5rem;
+  text-align: center;
+}
+
+body.easy-tally-active .inbox-empty-title {
+  font-weight: 600;
+  font-size: 0.9375rem;
+}
+
+body.easy-tally-active .inbox-empty-sub {
+  margin-top: 0.35rem;
+  max-width: 16rem;
+  font-size: 0.8125rem;
+  color: var(--muted-foreground);
+}
+
+/* —— Accounting cards in thread —— */
+body.easy-tally-active .inbox-acct-card {
+  width: 100%;
+  max-width: 26rem;
+  margin: 0 auto;
+  border-radius: 0.75rem;
+  border: 1px solid var(--inbox-line);
+  background: color-mix(in srgb, var(--inbox-elevated) 92%, var(--background));
+  padding: 0.75rem 0.875rem;
+  display: grid;
+  gap: 0.5rem;
+}
+
+body.easy-tally-active .inbox-msg-row--out .inbox-acct-card {
+  margin-left: auto;
+  margin-right: 0;
+}
+
+body.easy-tally-active .inbox-msg-row--in .inbox-acct-card {
+  margin-right: auto;
+  margin-left: 0;
+}
+
+body.easy-tally-active .inbox-acct-card--saved {
+  border-color: color-mix(in srgb, var(--whatsapp) 35%, var(--inbox-line));
+  background: color-mix(in srgb, var(--whatsapp-container) 35%, var(--inbox-elevated));
+}
+
+body.easy-tally-active .inbox-acct-card--confirm {
+  border-color: color-mix(in srgb, var(--primary) 40%, var(--inbox-line));
+}
+
+body.easy-tally-active .inbox-acct-head {
+  display: flex;
+  gap: 0.5rem;
+  align-items: flex-start;
+}
+
+body.easy-tally-active .inbox-acct-icon {
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: 0.5rem;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--primary) 18%, transparent);
+  flex-shrink: 0;
+}
+
+body.easy-tally-active .inbox-acct-title {
+  font-size: 0.8125rem;
+  font-weight: 650;
+  margin: 0;
+}
+
+body.easy-tally-active .inbox-acct-sub {
+  font-size: 0.6875rem;
+  color: var(--muted-foreground);
+  margin: 0.1rem 0 0;
+}
+
+body.easy-tally-active .inbox-acct-meta {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.2rem 0.75rem;
+  margin: 0;
+  font-size: 0.75rem;
+}
+
+body.easy-tally-active .inbox-acct-meta dt {
+  color: var(--muted-foreground);
+  font-weight: 500;
+}
+
+body.easy-tally-active .inbox-acct-meta dd {
+  margin: 0;
+  font-weight: 500;
+}
+
+body.easy-tally-active .inbox-acct-amount {
+  font-variant-numeric: tabular-nums;
+  color: var(--accent-foreground);
+}
+
+body.easy-tally-active .inbox-acct-items {
+  margin: 0;
+  padding-left: 1rem;
+  font-size: 0.75rem;
+  color: color-mix(in srgb, var(--foreground) 90%, var(--muted-foreground));
+}
+
+body.easy-tally-active .inbox-acct-stock,
+body.easy-tally-active .inbox-acct-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.35rem;
+  font-size: 0.6875rem;
+  color: var(--muted-foreground);
+  margin: 0;
+}
+
+body.easy-tally-active .inbox-acct-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  padding-top: 0.25rem;
+}
+
+body.easy-tally-active .inbox-acct-btn {
+  height: 1.875rem;
+  font-size: 0.6875rem;
+}
+
+body.easy-tally-active .inbox-acct-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.6875rem;
+  color: var(--muted-foreground);
+}
+
+body.easy-tally-active .inbox-acct-details summary {
+  cursor: pointer;
+  font-size: 0.6875rem;
+  color: var(--primary);
+}
+
+body.easy-tally-active .inbox-acct-details-body {
+  margin-top: 0.35rem;
+  font-size: 0.75rem;
+}
+
+/* —— Client panel —— */
+body.easy-tally-active .inbox-panel {
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+}
+
+body.easy-tally-active .inbox-panel-card {
+  border: 1px solid var(--inbox-line);
+  border-radius: 0.625rem;
+  padding: 0.625rem 0.75rem;
+  background: color-mix(in srgb, var(--background) 40%, var(--inbox-elevated));
+}
+
+body.easy-tally-active .inbox-panel-label {
+  font-size: 0.625rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+  margin: 0 0 0.35rem;
+  font-weight: 600;
+}
+
+body.easy-tally-active .inbox-panel-value {
+  font-size: 0.8125rem;
+  margin: 0;
+}
+
+body.easy-tally-active .inbox-panel-mono {
+  font-family: ui-monospace, monospace;
+  font-size: 0.6875rem;
+  color: var(--muted-foreground);
+  margin-top: 0.25rem;
+}
+
+body.easy-tally-active .inbox-panel-list {
+  margin: 0.35rem 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.75rem;
+}
+
+body.easy-tally-active .inbox-panel-list li + li {
+  margin-top: 0.35rem;
+}
+
+body.easy-tally-active .inbox-panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  margin-top: 0.5rem;
+}

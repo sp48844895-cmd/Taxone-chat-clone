@@ -19,7 +19,26 @@ npm run db:seed
 npm run dev
 ```
 
-Open [http://127.0.0.1:4317](http://127.0.0.1:4317).
+Open [http://127.0.0.1:4317](http://127.0.0.1:4317). After login you land on **GST Billing** — the full [Easy Tally](https://easytally.in) app embedded at `/gst-billing` (same UI and features as `new tally design /Free-GST-Billing-Software/`).
+
+### Easy Tally (GST billing) embedded
+
+The billing UI is the upstream Vite app, built into `public/easy-tally/`. Data is stored as JSON via the Easy Tally Express server (not Practiq Postgres yet).
+
+```bash
+# Sync from design folder (when you update the reference app)
+npm run easy-tally:sync
+
+# Build static assets for Next to serve
+npm run easy-tally:build
+
+# JSON API (run in a second terminal while developing)
+npm run easy-tally:api
+```
+
+Set `EASY_TALLY_API_URL` if the API is not on `http://127.0.0.1:47371`. Next proxies browser calls from `/easy-tally-api/*` to that server.
+
+Production: run `easy-tally:build` before packaging the release, include `public/easy-tally/` in the deploy tarball, and run `npm run easy-tally:api` (or `scripts/deploy/taxone-easy-tally-api.service`) beside the main `taxone` service.
 
 Seeded firm **Sharma & Associates**. These passwords are in the repo on purpose so the demo starts without a signup email. Do not use them on a public server.
 

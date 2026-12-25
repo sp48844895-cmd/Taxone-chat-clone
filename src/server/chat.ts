@@ -15,6 +15,7 @@ import { isValidGstin, normalizeGstin } from "@/lib/gstin";
 import { formatPhone, isPlaceholderName, normalizePhone } from "@/lib/phone";
 import { missingTemplateKeys, orderedTemplateValues, renderTemplate } from "@/lib/templates";
 import { parseTemplateParams } from "@/lib/validators";
+import { humanizeMessageBody, isMachineButtonBody } from "@/lib/whatsapp/message-display";
 import { shouldApplyStatus, type InboundMessage, type StatusUpdate } from "@/lib/whatsapp/parse";
 import { deliverTemplate, deliverText, WhatsAppApiError, whatsappMode } from "@/lib/whatsapp/send";
 import { SERVICE_WINDOW_MS } from "@/lib/whatsapp/window";
@@ -99,12 +100,15 @@ export function serializeMessage(message: MessageWithAuthor, workspaceId: string
         stored: Boolean(message.file),
       }
     : null;
+  const rawBody = message.body;
+  const buttonReply = message.direction === MessageDirection.INBOUND && isMachineButtonBody(rawBody);
   return {
     id: message.id,
     clientId: message.clientId,
     direction: message.direction,
     type: message.type,
-    body: message.body,
+    body: humanizeMessageBody(rawBody),
+    buttonReply: buttonReply || undefined,
     templateName: message.templateName,
     status: message.status,
     error: message.error,
@@ -118,7 +122,7 @@ export function serializeMessage(message: MessageWithAuthor, workspaceId: string
 
 function previewBody(message: Pick<Message, "body" | "type" | "mediaFilename">): string {
   if (message.body.trim()) {
-    return message.body.trim();
+    return humanizeMessageBody(message.body.trim());
   }
   return message.mediaFilename || message.type.toLowerCase();
 }
@@ -607,6 +611,9 @@ export async function storeInbound(workspaceId: string, inbound: InboundMessage)
   const statementLike = looksLikeStatement(media?.filename ?? null);
   // On a customer's own account a photo, PDF or sheet is a bill to read, not a register or bank statement.
   const readAsEntry = customerAccount && !statementLike && (inbound.content.kind === "image" || inbound.content.kind === "document");
+  const inboundTextBody = inbound.content.kind === "text" ? inbound.content.body : "";
+  const inboundHandlerBody =
+    inbound.content.kind === "text" && inbound.content.buttonPayload ? inbound.content.buttonPayload : inboundTextBody;
   try {
     const message = await prisma.message.create({
       data: {
@@ -614,7 +621,7 @@ export async function storeInbound(workspaceId: string, inbound: InboundMessage)
         clientId: client.id,
         direction: MessageDirection.INBOUND,
         type: contentType(inbound.content.kind),
-        body: inbound.content.body,
+        body: inboundTextBody,
         waMessageId: inbound.waMessageId,
         mediaId: media?.id,
         mediaMime: media?.mime,
@@ -711,9 +718,9 @@ export async function storeInbound(workspaceId: string, inbound: InboundMessage)
   if (inbound.content.kind === "text") {
     try {
       if (customerAccount) {
-        await handleCustomerText(workspaceId, client.id, inbound.content.body, inbound.waMessageId);
+        await handleCustomerText(workspaceId, client.id, inboundHandlerBody, inbound.waMessageId);
       } else {
-        await handleClientText(workspaceId, client.id, inbound.content.body);
+        await handleClientText(workspaceId, client.id, inboundHandlerBody);
       }
     } catch (error) {
       console.error("Client text was stored but the desk reply failed");

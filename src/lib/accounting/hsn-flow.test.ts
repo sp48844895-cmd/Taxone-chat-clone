@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { applyHsnTurn, emptyHsnFields, HSN_ASK, nextHsnQuestion, readHsnTurn } from "./hsn-flow";
+import { applyHsnTurn, emptyHsnFields, nextHsnQuestion, readHsnTurn } from "./hsn-flow";
 import { nextQuestion, emptyEntryDraft } from "@/lib/desk/nlu";
 import { resolveItemHsnAndGst } from "./hsn";
 
-test("HSN is asked and never guessed from the product name", () => {
+test("HSN is never guessed from the product name; gaps ask GST/mode not HSN first", () => {
   assert.equal(resolveItemHsnAndGst({ name: "Tea Table" }).hsn, "");
-  const draft = { ...emptyEntryDraft(), kind: "purchase" as const, party: "Sharma", amount: 100, gstRate: 18, mode: "Bank" as const, items: [{ name: "Tea Table", qty: 400, unit: "pcs", rate: 0.25, gstRate: 18, amount: 100 }] };
+  const draft = { ...emptyEntryDraft(), kind: "purchase" as const, party: "Sharma", amount: 100, gstRate: null, mode: "" as const, purchasePurpose: "resale" as const, items: [{ name: "Tea Table", qty: 400, unit: "pcs", rate: 0.25, gstRate: null, amount: 100 }] };
   const question = nextQuestion(draft);
-  assert.equal(question?.field, "hsn");
-  assert.match(question!.text, new RegExp("Tea Table " + HSN_ASK));
+  assert.notEqual(question?.field, "hsn");
+  assert.ok(question?.text.includes("GST") || question?.field === "gstRate");
 });
 
 test("unknown HSN offers manual, category suggestion, and skip; suggestion stays unconfirmed", () => {

@@ -46,6 +46,19 @@ import {
 import { clientScope, type Viewer } from "@/server/access";
 import { applySpecHsnReply, HSN_BUTTONS, hsnAskText, nextHsnQuestion, specHsnFields } from "@/lib/accounting/hsn-flow";
 import { stockDraftStep } from "@/lib/stock/intake-step";
+import {
+  batchAllDone,
+  canSaveBatchItem,
+  hsnPromptForItem,
+  newBatchItem,
+  parseStockBatchButton,
+  refreshBatchItem,
+  stockBatchButtons,
+  stockBatchCardText,
+  type StockBatchItem,
+  type StockMultiBatchAction,
+} from "@/lib/stock/stock-batch";
+import { BOT_SAVE_PROMPT } from "@/lib/whatsapp/bot-messages";
 import { botReply, botReplyWithButtons } from "@/server/bot-reply";
 import { ChatError } from "@/server/errors";
 
@@ -56,6 +69,7 @@ type NewLine = { name: string; qty: number; unit: string; rate: number | null; g
 export type StockAction =
   | { op: "add_item"; spec: ItemSpec }
   | { op: "add_item_batch"; category: string; specs: ItemSpec[] }
+  | StockMultiBatchAction
   | { op: "move"; itemId: string; name: string; dir: "IN" | "OUT"; qty: number; rate: number | null; reason: string; date: string }
   | { op: "adjust"; itemId: string; name: string; target: number; reason: string; date: string }
   | { op: "set"; itemId: string; name: string; field: ItemField; value: string | number | string[]; per?: string }
@@ -65,7 +79,7 @@ export type StockAction =
 export type StockIntake = { v: "stock"; stock: true; action: StockAction };
 
 const INTAKE_MS = 2 * 60 * 60 * 1000;
-const ASK_SAVE = "\n\nSave karun? *haan* / *cancel*";
+const ASK_SAVE = "\n\n" + BOT_SAVE_PROMPT;
 
 export function isStockIntake(parsed: unknown): parsed is StockIntake {
   return Boolean(parsed && typeof parsed === "object" && (parsed as { stock?: unknown }).stock === true && (parsed as { action?: unknown }).action);
@@ -258,19 +272,24 @@ export async function offerNewItems(client: Target, voucher: { id: string; kind:
 
 // ---------- WhatsApp ----------
 
-async function startStockIntake(client: Target, action: StockAction, raw: string) {
+function isMultiBatchAction(action: StockAction): action is StockMultiBatchAction {
+  return action.op === "add_item_multi";
+}
+
+async function startStockIntake(client: Target, action: StockAction, raw: string): Promise<string> {
   await prisma.intake.updateMany({ where: { clientId: client.id, status: { in: ["CONFIRM", "ASKING"] } }, data: { status: "CANCELLED" } });
   const parsed: StockIntake = { v: "stock", stock: true, action };
-  await prisma.intake.create({
+  const created = await prisma.intake.create({
     data: {
       workspaceId: client.workspaceId,
       clientId: client.id,
-      raw: raw.slice(0, 500),
+      raw: raw.slice(0, 2000),
       parsed: JSON.parse(JSON.stringify(parsed)),
-      status: "CONFIRM",
+      status: isMultiBatchAction(action) ? "ASKING" : "CONFIRM",
       expiresAt: new Date(Date.now() + INTAKE_MS),
     },
   });
+  return created.id;
 }
 
 async function ask(client: Target, action: StockAction, text: string, raw: string) {
@@ -511,10 +530,150 @@ async function offerItemBatch(client: Target, category: string, specs: ItemSpec[
     await botReply(client, "Ye items pehle se stock me hain.", false);
     return;
   }
-  const note = skipped ? `\n\n(${skipped} naam pehle se list me — unhe chhod diya.)` : "";
   const cat = category && fresh.every((spec) => !spec.category) ? category : category;
   const withCat = fresh.map((spec) => (cat && !spec.category ? { ...spec, category: cat } : spec));
-  await ask(client, { op: "add_item_batch", category: cat, specs: withCat }, batchSummaryText(cat, withCat) + note, raw);
+  if (withCat.length >= 2) {
+    const note = skipped ? `\n_(${skipped} pehle se list me — chhod diye.)_` : "";
+    await offerItemMultiBatch(client, cat, withCat, raw, note);
+    return;
+  }
+  if (skipped) await botReply(client, "(" + skipped + " naam pehle se list me.)", false);
+  await offerItem(client, withCat[0]!, rows, raw);
+}
+
+async function persistMultiBatch(intakeId: string, action: StockMultiBatchAction) {
+  const done = batchAllDone(action.items);
+  await prisma.intake.update({
+    where: { id: intakeId },
+    data: {
+      parsed: JSON.parse(JSON.stringify({ v: "stock", stock: true, action })),
+      status: done ? "POSTED" : "ASKING",
+      expiresAt: new Date(Date.now() + INTAKE_MS),
+    },
+  });
+}
+
+async function sendStockBatchCard(client: Target, intakeId: string, action: StockMultiBatchAction, item: StockBatchItem, index: number) {
+  const refreshed = refreshBatchItem(item);
+  const total = action.items.length;
+  const canSave = refreshed.status === "ready" && canSaveBatchItem(refreshed.spec);
+  const text = stockBatchCardText(refreshed.spec, { index: index + 1, total, canSave });
+  await botReplyWithButtons(client, text, stockBatchButtons(intakeId, refreshed.id, canSave), {
+    important: false,
+    footer: canSave ? "Save / Edit / Cancel" : "Pehle HSN, phir Save",
+  });
+}
+
+async function offerItemMultiBatch(client: Target, category: string, specs: ItemSpec[], raw: string, note = "") {
+  const items = specs.map((spec) => newBatchItem(spec));
+  const action: StockMultiBatchAction = { op: "add_item_multi", category, items };
+  const intakeId = await startStockIntake(client, action, raw);
+  await botReply(
+    client,
+    "📦 *" + items.length + " products* — har ek ka alag card neeche hai." + note + "\n\nHSN/SAC ke bina koi item save nahi hoga. Ek item ka HSN missing ho to doosre phir bhi save kar sakte ho.",
+    false,
+  );
+  for (let i = 0; i < action.items.length; i += 1) {
+    const row = action.items[i]!;
+    if (row.status === "saved" || row.status === "cancelled") continue;
+    await sendStockBatchCard(client, intakeId, action, row, i);
+  }
+  const firstHsn = action.items.find((item) => item.status === "needs_hsn" && !canSaveBatchItem(item.spec));
+  if (firstHsn) {
+    action.focusId = firstHsn.id;
+    await persistMultiBatch(intakeId, action);
+    await botReply(client, hsnPromptForItem(firstHsn.spec.name), false);
+  }
+}
+
+async function applyBatchItemEdit(spec: ItemSpec, body: string): Promise<ItemSpec | null> {
+  const edit = readSpecEdit(body);
+  if (edit) return applySpecEdit(spec, edit);
+  const hsnTurn = applySpecHsnReply(spec, body);
+  if (hsnTurn) return hsnTurn.spec;
+  if (/^\d{4,8}$/.test(body.trim())) {
+    return { ...spec, hsn: body.trim(), hsnConfirmed: true };
+  }
+  const again = readFreeItem(body);
+  if (again && again.name && nameScore(again.name, spec.name) >= 0.6) {
+    const merged = { ...spec };
+    for (const key of ["unit", "salePrice", "purchasePrice", "opening", "hsn", "gstRate"] as const) {
+      if (again[key] !== null && again[key] !== "") (merged as Record<string, unknown>)[key] = again[key];
+    }
+    if (merged.hsn) merged.hsnConfirmed = true;
+    return merged;
+  }
+  return null;
+}
+
+async function handleStockMultiBatch(
+  client: Target,
+  intake: { id: string; parsed: unknown },
+  pending: StockIntake,
+  body: string,
+): Promise<"handled" | "unclear" | "unrelated"> {
+  if (!isMultiBatchAction(pending.action)) return "unrelated";
+  const btn = parseStockBatchButton(body);
+  if (btn && btn.intakeId === intake.id) {
+    let action = pending.action;
+    const item = action.items.find((row) => row.id === btn.itemId);
+    if (!item || item.status === "saved" || item.status === "cancelled") return "handled";
+    if (btn.kind === "cancel") {
+      action = { ...action, items: action.items.map((row) => (row.id === btn.itemId ? { ...row, status: "cancelled" as const } : row)) };
+      await persistMultiBatch(intake.id, action);
+      await botReply(client, "❌ *" + item.spec.name + "* cancel — stock me save nahi hoga.", false);
+      if (batchAllDone(action.items)) await botReply(client, "Sab items ho gaye (save / cancel). Naya message bhej sakte ho.", false);
+      return "handled";
+    }
+    if (btn.kind === "edit") {
+      await botReply(
+        client,
+        "✏️ *" + item.spec.name + "* badalne ke liye likhiye:\n`qty 50 pcs` · `purchase 400` · `sale 500` · `hsn 9401` · `gst 18`",
+        false,
+      );
+      action.focusId = item.id;
+      await persistMultiBatch(intake.id, action);
+      return "handled";
+    }
+    if (btn.kind === "save") {
+      if (!canSaveBatchItem(item.spec)) {
+        action.focusId = item.id;
+        await persistMultiBatch(intake.id, action);
+        await botReply(client, hsnPromptForItem(item.spec.name), false);
+        return "handled";
+      }
+      const msg = await applyAction(client, { op: "add_item", spec: item.spec });
+      action = {
+        ...action,
+        items: action.items.map((row) => (row.id === btn.itemId ? { ...refreshBatchItem(row), status: "saved" as const } : row)),
+      };
+      await persistMultiBatch(intake.id, action);
+      await botReply(client, msg, false);
+      if (batchAllDone(action.items)) await botReply(client, "✅ Batch poora — sab items process ho gaye.", false);
+      return "handled";
+    }
+  }
+
+  let action = pending.action;
+  const targetId = action.focusId ?? action.items.find((row) => row.status === "needs_hsn")?.id;
+  if (!targetId) return "unclear";
+  const item = action.items.find((row) => row.id === targetId);
+  if (!item || item.status === "saved" || item.status === "cancelled") return "unclear";
+  const nextSpec = await applyBatchItemEdit(item.spec, body);
+  if (!nextSpec) return "unclear";
+  const nextItem = refreshBatchItem({ ...item, spec: nextSpec });
+  action = {
+    ...action,
+    items: action.items.map((row) => (row.id === targetId ? nextItem : row)),
+    focusId: nextItem.status === "needs_hsn" ? nextItem.id : undefined,
+  };
+  await persistMultiBatch(intake.id, action);
+  const idx = action.items.findIndex((row) => row.id === targetId);
+  await sendStockBatchCard(client, intake.id, action, nextItem, idx);
+  if (nextItem.status === "needs_hsn" && !canSaveBatchItem(nextSpec)) {
+    await botReply(client, hsnPromptForItem(nextSpec.name), false);
+  }
+  return "handled";
 }
 
 async function offerItem(client: Target, spec: ItemSpec, rows: StockRow[], raw: string) {
@@ -547,6 +706,8 @@ function draftLine(action: StockAction): string {
       return action.spec.name ? specText(action.spec) : "📦 Naya item (naam abhi nahi diya)";
     case "add_item_batch":
       return batchSummaryText(action.category, action.specs);
+    case "add_item_multi":
+      return action.items.filter((row) => row.status !== "cancelled").map((row) => row.spec.name).join(", ");
     case "move":
       return "📦 " + action.name + ": " + (action.dir === "IN" ? "+" : "−") + action.qty + (action.reason ? " (" + action.reason + ")" : "");
     case "adjust":
@@ -717,6 +878,10 @@ async function showPending(client: Target, action: StockAction, preface: string)
  */
 export async function handleStockIntake(client: Target, intake: { id: string; parsed: unknown }, body: string, fetchImpl?: FetchLike): Promise<"handled" | "unrelated" | "unclear"> {
   const pending = intake.parsed as StockIntake;
+  if (isMultiBatchAction(pending.action)) {
+    const multi = await handleStockMultiBatch(client, intake, pending, body);
+    if (multi !== "unrelated") return multi;
+  }
   if (isNegativeCancel(body)) {
     await prisma.intake.update({ where: { id: intake.id }, data: { status: "CANCELLED" } });
     await botReply(client, pending.action.op === "create_items" ? "Theek hai, items stock me nahi jode. Bill save hai." : "Theek hai, cancel kar diya. Kuch save nahi hua.", false);
@@ -874,6 +1039,8 @@ async function applyAction(client: Target, action: StockAction): Promise<string>
   switch (action.op) {
     case "add_item_batch":
       return "Batch save is handled from the waiting draft, not applyAction.";
+    case "add_item_multi":
+      return "Multi batch save is per-item via buttons.";
     case "add_item": {
       const spec = action.spec;
       const clash = await prisma.stockItem.findFirst({ where: { clientId: client.id, name: { equals: spec.name, mode: "insensitive" } } });

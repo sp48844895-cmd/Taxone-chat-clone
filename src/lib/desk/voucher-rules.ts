@@ -1,3 +1,5 @@
+import { sumPricedLines } from "./items";
+
 import type { EntryDraft, EntryKind } from "./nlu";
 
 /**
@@ -48,21 +50,21 @@ export type SettledKind = Exclude<EntryKind, "" | "in" | "out">;
 export const VOUCHER_RULES: Record<SettledKind, VoucherRule> = {
   sale: {
     label: "Sale",
-    required: ["party", "amount", "hsn", "gstRate", "mode"],
+    required: ["party", "amount", "gstRate", "mode"],
     itemDetail: ["item", "qty", "unit", "rate"],
     movesStock: true,
     taxable: true,
     needsMode: true,
-    guidance: "Maal customer ko gaya. Customer ka naam, item, quantity, unit, per-unit rate, HSN, GST% aur payment cash/bank/udhaar — ye sab chahiye.",
+    guidance: "Maal customer ko gaya. Customer, amount ya item+qty+rate, GST% aur cash/bank/udhaar chahiye. HSN confirm card par optional — product naam se mat guess karo.",
   },
   purchase: {
     label: "Purchase",
-    required: ["party", "amount", "purchasePurpose", "hsn", "gstRate", "mode"],
+    required: ["party", "amount", "purchasePurpose", "gstRate", "mode"],
     itemDetail: ["item", "qty", "unit", "rate"],
     movesStock: true,
     taxable: true,
     needsMode: true,
-    guidance: "Maal supplier se aaya. Supplier ka naam, item, quantity, unit, rate, HSN, GST% aur payment ke alawa ye bhi chahiye ki maal bechne ke liye hai (stock) ya business use ke liye (fixed asset).",
+    guidance: "Maal supplier se aaya. Supplier, amount, stock vs office use, GST% aur payment chahiye. HSN baad mein add ho sakta hai.",
   },
   receipt: {
     label: "Receipt",
@@ -102,7 +104,7 @@ export const VOUCHER_RULES: Record<SettledKind, VoucherRule> = {
   },
   credit_note: {
     label: "Credit Note",
-    required: ["party", "amount", "hsn", "gstRate"],
+    required: ["party", "amount", "gstRate"],
     itemDetail: [],
     movesStock: false,
     taxable: true,
@@ -111,7 +113,7 @@ export const VOUCHER_RULES: Record<SettledKind, VoucherRule> = {
   },
   debit_note: {
     label: "Debit Note",
-    required: ["party", "amount", "hsn", "gstRate"],
+    required: ["party", "amount", "gstRate"],
     itemDetail: [],
     movesStock: false,
     taxable: true,
@@ -123,8 +125,8 @@ export const VOUCHER_RULES: Record<SettledKind, VoucherRule> = {
 /** A new stock item is not a voucher, but it follows the same idea: state the rule once. */
 export const STOCK_ITEM_RULE = {
   label: "Naya stock item",
-  required: ["item", "unit", "qty", "rate", "hsn"] as RuleField[],
-  guidance: "Naya product banate waqt naam, unit, opening quantity, rate aur HSN chahiye. HSN se GST% khud aa jaata hai.",
+  required: ["item", "unit", "qty", "rate"] as RuleField[],
+  guidance: "Naya product: naam, unit, opening qty aur rate chahiye. HSN item master par baad mein add kar sakte ho.",
 };
 
 export function ruleFor(kind: EntryKind): VoucherRule | null {
@@ -155,32 +157,38 @@ export function needsPartyKind(kind: EntryKind): boolean {
 export function missingFields(draft: EntryDraft, settledHsn: boolean): RuleField[] {
   const rule = ruleFor(draft.kind);
   if (!rule) return [];
-  const item = draft.items?.length === 1 ? draft.items[0]! : null;
+  const lines = draft.items ?? [];
+  const multi = lines.length > 1;
+  const item = lines.length === 1 ? lines[0]! : null;
   const missing: RuleField[] = [];
+  const pricedTotal = multi ? sumPricedLines(lines) : null;
   // Item detail only matters once the entry actually names a product.
-  const fields = item?.name ? [...rule.required, ...rule.itemDetail] : rule.required;
+  const fields = (item?.name || multi) ? [...rule.required, ...rule.itemDetail] : rule.required;
   for (const field of fields) {
     switch (field) {
       case "party":
         if (!draft.party) missing.push(field);
         break;
       case "amount":
-        if (!draft.amount) missing.push(field);
+        if (!draft.amount && pricedTotal === null) missing.push(field);
         break;
       case "item":
-        if (!item?.name) missing.push(field);
+        if (multi && lines.some((line) => !line.name?.trim())) missing.push(field);
+        else if (!multi && !item?.name) missing.push(field);
         break;
       case "qty":
-        if (item && !item.qty) missing.push(field);
+        if (multi && lines.some((line) => line.name && !line.qty)) missing.push(field);
+        else if (item && !item.qty) missing.push(field);
         break;
       case "unit":
-        if (item?.qty && !item.unit) missing.push(field);
+        if (multi && lines.some((line) => line.qty && !line.unit)) missing.push(field);
+        else if (item?.qty && !item.unit) missing.push(field);
         break;
       case "rate":
-        if (!draft.amount && item?.qty && !item.rate) missing.push(field);
+        if (multi && pricedTotal === null && lines.some((line) => line.qty && !line.rate && !((line.amount ?? 0) > 0))) missing.push(field);
+        else if (!draft.amount && item?.qty && !item.rate) missing.push(field);
         break;
       case "hsn":
-        if (!settledHsn) missing.push(field);
         break;
       case "gstRate":
         if (draft.gstRate === null && !draft.hsnSkipped) missing.push(field);

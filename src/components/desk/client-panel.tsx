@@ -4,6 +4,8 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { formatListTime, roleLabel } from "@/lib/format";
 import type { ClientView, MessageView, TeamMember } from "@/lib/types";
@@ -57,21 +59,39 @@ export function ClientPanel({
     }
   }
 
+  async function saveLanguage() {
+    setPending(true);
+    try {
+      const result = await api<{ client: ClientView }>(`/api/clients/${client.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ summaryLanguage }),
+      });
+      onSaved(result.client);
+      toast.success("Language settings saved.");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not save settings.");
+    } finally {
+      setPending(false);
+    }
+  }
+
   return (
-    <aside className="flex h-full min-h-0 w-full flex-col gap-4 overflow-y-auto p-4 xl:w-80 xl:border-l xl:bg-card">
-      <div>
-        <p className="text-xs tracking-wide text-muted-foreground uppercase">Client</p>
-        <p className="mt-1 text-sm">{client.phoneDisplay}</p>
-        <p className="mt-1 font-mono text-xs">{client.gstin ?? "No GSTIN on file"}</p>
-      </div>
-      <div>
-        <p className="text-xs tracking-wide text-muted-foreground uppercase">Who replied</p>
+    <aside className="inbox-panel">
+      <section className="inbox-panel-card">
+        <p className="inbox-panel-label">Client</p>
+        <p className="inbox-panel-value">{client.name}</p>
+        <p className="inbox-panel-value mt-1">{client.phoneDisplay}</p>
+        <p className="inbox-panel-mono">{client.gstin ?? "No GSTIN on file"}</p>
+      </section>
+
+      <section className="inbox-panel-card">
+        <p className="inbox-panel-label">Who replied</p>
         {replies.length === 0 ? (
-          <p className="mt-2 text-sm text-muted-foreground">No team reply on this thread yet.</p>
+          <p className="inbox-panel-value text-muted-foreground">No team reply on this thread yet.</p>
         ) : (
-          <ul className="mt-2 space-y-2">
+          <ul className="inbox-panel-list">
             {replies.map((message) => (
-              <li key={message.id} className="text-sm">
+              <li key={message.id}>
                 <span className="font-medium">{message.author?.name}</span>
                 <span className="text-muted-foreground">
                   {" "}
@@ -81,59 +101,60 @@ export function ClientPanel({
             ))}
           </ul>
         )}
-      </div>
-      <div className="grid gap-2">
-        <p className="text-xs tracking-wide text-muted-foreground uppercase">WhatsApp language</p>
-        <label className="grid gap-1 text-sm">
-          WhatsApp summary
-          <select
-            className="h-9 rounded-lg border bg-background px-2"
+      </section>
+
+      <section className="inbox-panel-card">
+        <p className="inbox-panel-label">WhatsApp language</p>
+        <div className="grid gap-2">
+          <Label htmlFor={`lang-${client.id}`} className="text-xs font-normal text-muted-foreground">
+            Summary &amp; bot replies
+          </Label>
+          <Select
             value={summaryLanguage}
-            onChange={(event) => setSummaryLanguage(event.target.value === "ENGLISH" ? "ENGLISH" : event.target.value === "HINDI" ? "HINDI" : "HINGLISH")}
+            onValueChange={(value) => {
+              if (value === "ENGLISH" || value === "HINDI" || value === "HINGLISH") {
+                setSummaryLanguage(value);
+              }
+            }}
           >
-            <option value="HINGLISH">Hinglish</option>
-            <option value="HINDI">Hindi</option>
-            <option value="ENGLISH">English</option>
-          </select>
-        </label>
-        <p className="text-xs text-muted-foreground">
-          Language used for WhatsApp replies and summaries. Hinglish is the default.
-        </p>
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={pending}
-          onClick={() => {
-            setPending(true);
-            void api<{ client: ClientView }>("/api/clients/" + client.id, {
-              method: "PATCH",
-              body: JSON.stringify({ summaryLanguage }),
-            }).then(
-              (result) => {
-                onSaved(result.client);
-                toast.success("Language settings saved.");
-              },
-              (caught: unknown) => toast.error(caught instanceof Error ? caught.message : "Could not save settings."),
-            ).finally(() => setPending(false));
-          }}
-        >
-          Save language
-        </Button>
-      </div>
-      <div className="grid gap-2">
-        <label htmlFor={`notes-${client.id}`} className="text-xs tracking-wide text-muted-foreground uppercase">
+            <SelectTrigger id={`lang-${client.id}`} className="h-9 w-full text-sm">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="HINGLISH">Hinglish</SelectItem>
+              <SelectItem value="HINDI">Hindi</SelectItem>
+              <SelectItem value="ENGLISH">English</SelectItem>
+            </SelectContent>
+          </Select>
+          <p className="text-[11px] text-muted-foreground">Hinglish is the default for most shops.</p>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={pending || summaryLanguage === client.summaryLanguage}
+            onClick={() => void saveLanguage()}
+          >
+            Save language
+          </Button>
+        </div>
+      </section>
+
+      <section className="inbox-panel-card">
+        <Label htmlFor={`notes-${client.id}`} className="inbox-panel-label">
           Notes
-        </label>
-        <Textarea id={`notes-${client.id}`} value={notes} onChange={(event) => setNotes(event.target.value)} className="min-h-28" />
-        <Button size="sm" variant="outline" disabled={pending || notes === client.notes} onClick={() => void saveNotes()}>
-          {pending ? "Saving…" : "Save notes"}
-        </Button>
-      </div>
-      <div>
-        <p className="text-xs tracking-wide text-muted-foreground uppercase">Assigned staff</p>
+        </Label>
+        <Textarea id={`notes-${client.id}`} value={notes} onChange={(event) => setNotes(event.target.value)} className="mt-1 min-h-24 text-sm" />
+        <div className="inbox-panel-actions">
+          <Button size="sm" variant="outline" disabled={pending || notes === client.notes} onClick={() => void saveNotes()}>
+            {pending ? "Saving…" : "Save notes"}
+          </Button>
+        </div>
+      </section>
+
+      <section className="inbox-panel-card">
+        <p className="inbox-panel-label">Assigned staff</p>
         {session.user.role === "ADMIN" || session.user.role === "SUPER_ADMIN" ? (
           <form
-            className="mt-2 grid gap-2"
+            className="mt-1 grid gap-2"
             onSubmit={(event) => {
               event.preventDefault();
               void api(`/api/clients/${client.id}/assignments`, {
@@ -150,22 +171,25 @@ export function ClientPanel({
               <label key={member.id} className="flex items-center gap-2 text-sm">
                 <input
                   type="checkbox"
+                  className="accent-[var(--primary)]"
                   checked={assigned.includes(member.id)}
                   onChange={(event) => {
-                    setAssigned((current) => event.target.checked
-                      ? [...current, member.id]
-                      : current.filter((id) => id !== member.id));
+                    setAssigned((current) =>
+                      event.target.checked ? [...current, member.id] : current.filter((id) => id !== member.id),
+                    );
                   }}
                 />
                 {member.name}
               </label>
             ))}
-            <Button type="submit" size="sm" variant="outline">Save assignments</Button>
+            <Button type="submit" size="sm" variant="outline">
+              Save assignments
+            </Button>
           </form>
         ) : (
-          <p className="mt-2 text-sm">{client.assignees.map((person) => person.name).join(", ") || "Assigned to you"}</p>
+          <p className="inbox-panel-value">{client.assignees.map((person) => person.name).join(", ") || "Assigned to you"}</p>
         )}
-      </div>
+      </section>
     </aside>
   );
 }

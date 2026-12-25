@@ -110,7 +110,8 @@ export function purchaseSummaryText(draft: EntryDraft): string {
   const t = totals(draft);
   const gstReady = !draft.hsnSkipped && (Boolean(draft.hsnConfirmed) || Boolean(draft.hsn));
   const lines = [
-    "*Purchase Entry Summary*",
+    "🧾 *Purchase — check karein*",
+    "",
     "Type: Purchase",
     "Party: " + (draft.party || "—"),
   ];
@@ -120,9 +121,9 @@ export function purchaseSummaryText(draft: EntryDraft): string {
   if (gstReady && (draft.gstRate ?? 0) > 0) {
     lines.push("Taxable: " + inr(t.taxable));
     lines.push("GST " + draft.gstRate + "%: " + inr(t.gst));
-    lines.push("Total: " + inr(t.total));
+    lines.push("*Total: " + inr(t.total) + "*");
   } else {
-    lines.push("Amount: " + inr(t.total));
+    lines.push("*Amount: " + inr(t.total) + "*");
     if (draft.hsnSkipped) lines.push("GST: HSN confirm hone ke baad final hoga");
   }
   lines.push("Payment: " + (draft.mode || "Credit"));
@@ -135,12 +136,19 @@ export function purchaseStockText(draft: EntryDraft): string {
   const unit = item?.unit || "pcs";
   const name = item?.name || "item";
   if (draft.purchasePurpose === "fixed_asset") {
-    return ["*Stock Update*", name + " office/business use ke liye hai.", "Ye bechne wale stock mein nahi jayega."].join("\n");
+    return [
+      "📦 *Stock update*",
+      "",
+      "Item: " + name,
+      "Fixed asset / office use — sale wale stock me nahi jayega.",
+    ].join("\n");
   }
   return [
-    "*Stock Update*",
-    "Stock will increase by " + (qty || "—") + " " + unit + " for " + name + ".",
-    "Ye stock sale ke liye available rahega.",
+    "📦 *Stock update*",
+    "",
+    "Item: " + name,
+    "Qty: +" + (qty || "—") + " " + unit,
+    "Ye maal sale ke liye stock me add hoga.",
   ].join("\n");
 }
 
@@ -148,14 +156,31 @@ export function purchasePaymentText(draft: EntryDraft): string {
   const t = totals(draft);
   const mode = draft.skipPaymentEntry ? "Credit" : draft.mode || "Credit";
   if (mode === "Credit") {
-    return ["*Payment / Bank Impact*", inr(t.total) + " abhi Cash/Bank se nahi jayega.", "Payment mode: Credit (udhaar)", "Amount: " + inr(t.total)].join("\n");
+    return [
+      "💳 *Payment / bank*",
+      "",
+      "Amount: " + inr(t.total),
+      "Mode: Credit (udhaar)",
+      "Abhi Cash/Bank se payment nahi jayegi.",
+    ].join("\n");
   }
   const from = mode === "Bank" ? "Bank" : "Cash";
-  return ["*Payment / Bank Impact*", inr(t.total) + " will be paid from " + from + ".", "Payment mode: " + mode, "Amount: " + inr(t.total)].join("\n");
+  return [
+    "💳 *Payment / bank*",
+    "",
+    "Amount: " + inr(t.total),
+    "Mode: " + mode,
+    "Payment " + from + " se jayegi.",
+  ].join("\n");
 }
 
 export function purchaseGstinText(): string {
-  return ["*GSTIN / ITC*", "Do you have the supplier GSTIN for this purchase?"].join("\n");
+  return [
+    "🧾 *GSTIN / ITC*",
+    "",
+    "Supplier ka GSTIN hai is purchase par?",
+    "ITC ke liye bill par GSTIN hona chahiye.",
+  ].join("\n");
 }
 
 export function purchaseStageButtons(stage: PurchaseStage, intakeId: string): PurchaseButton[] {
@@ -209,13 +234,13 @@ export function purchaseStageText(draft: EntryDraft, stage: PurchaseStage): stri
     case "gstin":
       return purchaseGstinText();
     case "edit":
-      return "Kya badalna hai? Jaise: party, item, qty, rate, date, GST.";
+      return ["✏️ *Purchase edit*", "", "Kya badalna hai likhiye:", "• party · item · qty · rate · date · GST"].join("\n");
     case "qty":
-      return "Nayi quantity likhiye, jaise: 400 pcs.";
+      return ["📦 *Quantity*", "", "Nayi quantity likhiye, jaise: *400 pcs*"].join("\n");
     case "mode":
-      return "Payment kaise hoga — Cash, Bank (UPI), ya Credit?";
+      return ["💳 *Payment mode*", "", "Cash · Bank (UPI/NEFT) · Credit (udhaar)?"].join("\n");
     case "gstinEnter":
-      return "Supplier ka GSTIN likhiye.";
+      return ["🧾 *GSTIN*", "", "Supplier ka 15-character GSTIN likhiye."].join("\n");
     case "ready":
     case "":
       return "";

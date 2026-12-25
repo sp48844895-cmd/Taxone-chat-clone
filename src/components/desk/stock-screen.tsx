@@ -7,6 +7,8 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { cn } from "cn";
 
+import { booksHref } from "@/lib/app-route";
+
 import { api } from "./api";
 import { Field, Modal, Select } from "./money-screen";
 import { qtyWithPack } from "@/lib/stock/units";
@@ -436,7 +438,7 @@ function ItemDrawer({ id, onClose, onChanged }: { id: string; onClose: () => voi
                     <td className="max-w-[200px] px-3 py-2">
                       <span className="block font-bold">{row.label}</span>
                       <span className="block truncate text-xs text-muted-foreground">
-                        {row.voucher ? <a className="underline" href={"/books?voucher=" + row.voucher.id}>{row.voucher.number} · {row.voucher.party}</a> : row.reason}
+                        {row.voucher ? <a className="underline" href={booksHref({ voucher: row.voucher.id })}>{row.voucher.number} · {row.voucher.party}</a> : row.reason}
                         {row.source === "WHATSAPP" ? " · WhatsApp" : ""}
                       </span>
                     </td>

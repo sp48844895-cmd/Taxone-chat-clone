@@ -22,11 +22,39 @@ tar xzf "$REL" -C "$STAGE"
 cd "$APP"
 rm -rf .next
 rsync -a "$STAGE/" "$APP/"
+if [[ -f "$APP/easy-tally/package.json" ]]; then
+  echo "== easy-tally API deps"
+  (cd "$APP/easy-tally" && npm ci --omit=dev)
+fi
+if ! grep -q '^EASY_TALLY_API_URL=' "$APP/.env" 2>/dev/null; then
+  echo 'EASY_TALLY_API_URL="http://127.0.0.1:47371"' | sudo tee -a "$APP/.env" >/dev/null
+fi
+if ! grep -q '^ET_PUBLIC_ORIGIN=' "$APP/.env" 2>/dev/null; then
+  origin=$(grep '^APP_URL=' "$APP/.env" 2>/dev/null | cut -d= -f2- | tr -d '"' | tr -d "'")
+  if [[ -n "$origin" ]]; then
+    echo "ET_PUBLIC_ORIGIN=$origin" | sudo tee -a "$APP/.env" >/dev/null
+  fi
+fi
+if [[ -f "$APP/scripts/deploy/taxone.service" ]]; then
+  echo "== systemd taxone (Next + Easy Tally API)"
+  sudo cp "$APP/scripts/deploy/taxone.service" /etc/systemd/system/taxone.service
+  sudo systemctl daemon-reload
+fi
 rm -rf .next/server/route-cache
 mkdir -p .next/node_modules/@prisma
 ln -sf ../../../node_modules/@prisma/client .next/node_modules/@prisma/client-2c3a283f134fdcb6
 npx prisma generate
 npx prisma migrate deploy
+if [[ -d "$APP/public/easy-tally" ]]; then
+  echo "== easy-tally static present"
+else
+  echo "WARN: public/easy-tally missing — run npm run easy-tally:build before packaging"
+fi
+if systemctl list-unit-files taxone-easy-tally-api.service >/dev/null 2>&1; then
+  sudo systemctl restart taxone-easy-tally-api || true
+  sleep 2
+  systemctl is-active taxone-easy-tally-api || true
+fi
 sudo systemctl restart taxone
 sleep 8
 systemctl is-active taxone

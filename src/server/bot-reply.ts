@@ -3,6 +3,7 @@ import "server-only";
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import { prisma } from "@/lib/db";
+import { formatInteractiveThreadBody } from "@/lib/whatsapp/reply-format";
 import { deliverInteractiveButtons, deliverText, WhatsAppApiError, type QuickReplyButton } from "@/lib/whatsapp/send";
 import { detectLanguage, langFromStored, langToStored, localize, type Lang } from "@/lib/desk/language";
 
@@ -64,13 +65,14 @@ export async function botReplyWithButtons(
     store.push({ text, important: options.important ?? true });
     return;
   }
+  const threadBody = formatInteractiveThreadBody(text, buttons, options.footer);
   const message = await prisma.message.create({
     data: {
       workspaceId: client.workspaceId,
       clientId: client.id,
       direction: "OUTBOUND",
       type: "TEXT",
-      body: text,
+      body: threadBody,
       status: "QUEUED",
     },
   });

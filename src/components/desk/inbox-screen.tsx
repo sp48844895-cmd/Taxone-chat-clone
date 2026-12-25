@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 
+import { inboxHref } from "@/lib/app-route";
 import type { ClientView, MessageView } from "@/lib/types";
 
 import { api } from "./api";
@@ -74,20 +75,11 @@ export function InboxScreen() {
     if (!window.matchMedia("(min-width: 1024px)").matches) {
       return;
     }
-    const params = new URLSearchParams(searchParams.toString());
-    params.set("c", clients[0].id);
-    router.replace(`/inbox?${params.toString()}`, { scroll: false });
-  }, [selectedId, clients, router, searchParams]);
+    router.replace(inboxHref(clients[0].id), { scroll: false });
+  }, [selectedId, clients, router]);
 
   function selectClient(id: string | null) {
-    const params = new URLSearchParams(searchParams.toString());
-    if (id) {
-      params.set("c", id);
-    } else {
-      params.delete("c");
-    }
-    const queryString = params.toString();
-    router.replace(queryString ? `/inbox?${queryString}` : "/inbox", { scroll: false });
+    router.replace(inboxHref(id), { scroll: false });
   }
 
   const visible = useMemo(() => {
@@ -108,8 +100,8 @@ export function InboxScreen() {
   }
 
   return (
-    <div className="flex h-full min-h-0">
-      <div className={`min-h-0 w-full border-r lg:block lg:w-80 lg:shrink-0 ${selectedId ? "hidden" : "block"}`}>
+    <div className="inbox-screen flex h-full min-h-0">
+      <div className={`inbox-col-list ${selectedId ? "hidden lg:block" : "block"}`}>
           {!ready ? (
             <div className="space-y-3 p-4">
               <div className="h-8 w-24 animate-pulse rounded bg-muted" />
@@ -136,7 +128,7 @@ export function InboxScreen() {
             />
           )}
       </div>
-      <div className={`min-w-0 flex-1 ${selectedId ? "flex" : "hidden lg:flex"}`}>
+      <div className={`inbox-col-main ${selectedId ? "flex" : "hidden lg:flex"}`}>
           {selected ? (
             <>
               <ThreadPane
@@ -153,16 +145,16 @@ export function InboxScreen() {
                 }}
                 onNotesSaved={replaceClient}
               />
-              <div className="hidden xl:block">
+              <div className="inbox-col-panel">
                 <ClientPanel key={selected.id} client={selected} messages={threadReady} onSaved={replaceClient} />
               </div>
             </>
           ) : (
-            <div className="grid flex-1 place-items-center px-6 text-center">
+            <div className="inbox-empty flex-1">
               <div>
-                <p className="font-display text-3xl">Pick a client</p>
-                <p className="mt-2 max-w-sm text-sm text-muted-foreground">
-                  The thread shows the history and which person on the team sent each reply.
+                <p className="inbox-empty-title font-display text-xl">Pick a conversation</p>
+                <p className="inbox-empty-sub max-w-sm">
+                  Review WhatsApp sales, confirmations, and team replies in one place.
                 </p>
               </div>
             </div>

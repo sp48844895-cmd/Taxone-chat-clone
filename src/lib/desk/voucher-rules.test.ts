@@ -70,7 +70,7 @@ test("missingFields reports what the rule still wants, in rule order", () => {
   const missing = missingFields(bare, false);
   assert.ok(missing.includes("party"));
   assert.ok(missing.includes("amount"));
-  assert.ok(missing.includes("hsn"));
+  assert.ok(!missing.includes("hsn"), "HSN is optional until user opens HSN flow or confirm card");
   assert.ok(missing.includes("mode"));
   assert.ok(missing.indexOf("party") < missing.indexOf("mode"), "party is worth asking before payment mode");
 
@@ -92,8 +92,8 @@ test("quantity, unit and rate are asked only once a product is named", () => {
   assert.ok(missing.includes("rate"), "a counted product needs a per-unit rate");
 });
 
-test("a new stock item states its own rule: unit, quantity, rate and HSN", () => {
-  assert.deepEqual(STOCK_ITEM_RULE.required, ["item", "unit", "qty", "rate", "hsn"]);
+test("a new stock item states its own rule: unit, quantity and rate (HSN optional)", () => {
+  assert.deepEqual(STOCK_ITEM_RULE.required, ["item", "unit", "qty", "rate"]);
 });
 
 test("a sale with everything stated asks nothing", () => {
@@ -106,6 +106,31 @@ test("a sale with everything stated asks nothing", () => {
     hsn: "6091",
     hsnConfirmed: true,
     items: [{ name: "Chair", qty: 50, unit: "pcs", rate: 350, gstRate: 18, amount: 17500 }],
+  });
+  assert.equal(nextQuestion(complete), null);
+});
+
+test("a multi-item sale needs every line priced before it can save", () => {
+  const partial = draftOf({
+    kind: "sale",
+    party: "Ramesh",
+    gstRate: 18,
+    mode: "Credit",
+    items: [
+      { name: "Dairy", qty: 50, unit: "pcs", rate: 80, gstRate: null, amount: 4000 },
+      { name: "Glass", qty: 20, unit: "box", rate: null, gstRate: null, amount: null },
+    ],
+  });
+  const missing = missingFields(partial, true);
+  assert.ok(missing.includes("rate") || missing.includes("amount"));
+
+  const complete = draftOf({
+    ...partial,
+    amount: 24000,
+    items: [
+      { name: "Dairy", qty: 50, unit: "pcs", rate: 80, gstRate: null, amount: 4000 },
+      { name: "Glass", qty: 20, unit: "box", rate: 1000, gstRate: null, amount: 20000 },
+    ],
   });
   assert.equal(nextQuestion(complete), null);
 });

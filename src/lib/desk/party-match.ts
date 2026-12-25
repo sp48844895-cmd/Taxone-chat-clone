@@ -52,6 +52,22 @@ function editDistance(a: string, b: string): number {
   return row[b.length]!;
 }
 
+/** Typed name is a prefix of a longer ledger name (e.g. "Ayush" → "Ayush Enterprises"). */
+function isPrefixOfLongerName(typed: string[], ledger: string[]): boolean {
+  return typed.length > 0 && typed.length < ledger.length && typed.every((word, index) => ledger[index] === word);
+}
+
+/** Whether the message party string matches this ledger row (exact, prefix, or fuzzy typo). */
+function nameMatchesLedger(tokens: string[], partyName: string): boolean {
+  const ledger = partyTokens(partyName);
+  if (!tokens.length || !ledger.length) return false;
+  const key = tokens.join(" ");
+  if (partyKey(partyName) === key) return true;
+  if (isPrefixOfLongerName(ledger, tokens)) return false;
+  if (isPrefixOfLongerName(tokens, ledger)) return true;
+  return isClose(tokens, ledger);
+}
+
 /** "ayush" vs "ayush enterprises", or a one-letter typo in a longer name. */
 function isClose(a: string[], b: string[]): boolean {
   if (!a.length || !b.length) return false;
@@ -84,14 +100,15 @@ export function matchParty(parties: PartyRecord[], wanted: { name: string; gstin
   }
   const tokens = partyTokens(wanted.name);
   if (!tokens.length) return { kind: "new" };
-  const key = tokens.join(" ");
-  const same = parties.filter((party) => partyKey(party.name) === key);
-  if (same.length === 1) return { kind: "existing", party: same[0]!, by: "name" };
-  if (same.length > 1) return { kind: "choose", parties: same };
-  const close = parties.filter((party) => isClose(tokens, partyTokens(party.name)));
-  // A name that only looks like an existing party is not swapped in silently: ask which one.
-  if (close.length === 1) return { kind: "choose", parties: close };
-  if (close.length > 1) return { kind: "choose", parties: close.slice(0, 5) };
+  const ranked = parties
+    .filter((party) => nameMatchesLedger(tokens, party.name))
+    .sort((a, b) => partyKey(a.name).length - partyKey(b.name).length);
+  if (ranked.length === 1) {
+    const only = ranked[0]!;
+    if (partyKey(only.name) === tokens.join(" ")) return { kind: "existing", party: only, by: "name" };
+    return { kind: "choose", parties: ranked };
+  }
+  if (ranked.length > 1) return { kind: "choose", parties: ranked.slice(0, 8) };
   return { kind: "new" };
 }
 

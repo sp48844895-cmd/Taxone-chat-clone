@@ -28,28 +28,31 @@ export type LedgerEntry = {
 const GSTIN_PATTERN = /\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b/i;
 const DATE_PATTERN = /\b(\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4})\b/;
 
-export const HELP_TEXT = [
-  "Namaste! Main aapka Taxone Books accounting assistant hoon. Entries aise bhejo:",
-  "",
-  "• Sale: Ramesh Traders ko 10000 ka maal becha 18% GST udhaar",
-  "• Purchase: ABC Suppliers se 5000 ka maal kharida bill 1042 12% GST",
-  "• Receipt: Ramesh ne 5k UPI se diye (bill-wise FIFO adjust)",
-  "• Payment: ABC Suppliers ko 8000 NEFT kiya · Bijli bill 2400 cash",
-  "• Contra: Bank se 10000 nikale · Cash 20000 HDFC bank me jama kiya",
-  "• Credit / Debit Note: Ramesh ne 2000 ka maal wapas kiya credit note",
-  "• Party add: client add Mohan Stores 9876543210 GSTIN 23ABCDE1234F1Z5",
-  "• Reports: aaj ka hisab (Day Book) · cash kitna hai · bank balance · Ramesh ka kitna baki hai",
-  "• More reports: kisse kitna lena hai · kisko kitna dena hai · profit kitna hua · balance sheet · GST kitna bharna hai",
-  "• Extras: aaj ka summary · Ramesh ko payment reminder bhejo · last entry cancel karo · pdf bhejo",
-  "",
-  "Koi bhi entry aapke 'haan' bolne ke baad hi save hogi. Chalti entry rokni ho to cancel likho.",
-].join("\n");
+import { BOT_HELP_INTRO, BOT_SAVE_PROMPT, BOT_UNSURE, botBullets, botMessage } from "@/lib/whatsapp/bot-messages";
 
-export const UNCLEAR_TEXT = [
-  "Maaf kijiye, yeh samajh nahi aaya, isliye kuch save nahi kiya.",
-  "Entry aise bhejo: sale to Ramesh Traders rs 11800 inv 101 18% cash",
-  "Saare tarike dekhne ke liye help likho.",
-].join("\n");
+export const HELP_TEXT = botMessage(
+  BOT_HELP_INTRO,
+  botBullets("*Voucher entries:*", [
+    "Sale: Ramesh Traders ko 10000 ka maal becha 18% GST udhaar",
+    "Purchase: ABC se 5000 ka maal bill 1042 12% GST",
+    "Receipt / Payment: Ramesh ne 5k UPI · ABC ko 8000 NEFT",
+    "Contra: bank se cash nikala · cash bank me jama",
+    "Credit / Debit note: maal wapas / allowance",
+  ]),
+  botBullets("*Kharcha / income:*", [
+    "chai 50 · petrol 500 · salary 15000",
+    "maal becha 2000 (income tracker — agar on ho)",
+  ]),
+  botBullets("*Stock:*", [
+    "item add Cement 250 rs 100 bag · stock list · low stock",
+  ]),
+  botBullets("*Reports:*", [
+    "cash balance · receivables · payables · aaj ka hisab · profit",
+  ]),
+  BOT_SAVE_PROMPT.replace("*✅ Save:* haan likhiye", "*✅ Save:* koi bhi entry *haan* ke baad hi save hogi"),
+);
+
+export const UNCLEAR_TEXT = BOT_UNSURE;
 
 export function todayInIndia(now: Date = new Date()): string {
   return new Date(now.getTime() + 330 * 60 * 1000).toISOString().slice(0, 10);

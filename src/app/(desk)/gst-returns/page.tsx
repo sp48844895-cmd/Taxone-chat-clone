@@ -1,7 +1,5 @@
-import { BookOpen } from "lucide-react";
-
-import { TallyStubScreen } from "@/components/desk/tally-stub-screen";
+import { redirectToEasyTally } from "@/lib/easy-tally-redirect";
 
 export default function GstReturnsPage() {
-  return <TallyStubScreen icon={<BookOpen size={22} />} title="GST Returns" subtitle="GSTR-1, GSTR-3B and filing checklist" />;
+  redirectToEasyTally("filing");
 }

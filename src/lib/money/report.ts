@@ -1,3 +1,5 @@
+import { BOT_SAVE_PROMPT } from "@/lib/whatsapp/bot-messages";
+
 import { detailsText } from "./details";
 import { dmy, type MoneyDraft, type MoneyRange, type MoneyView } from "./parse";
 import type { MoneyType } from "./categories";
@@ -168,7 +170,7 @@ const TYPE_WORD: Record<MoneyType, string> = { INCOME: "💰 Income (aamdani)", 
 export function draftText(draft: MoneyDraft, options: { preface?: string; guessed?: boolean; typeUnsure?: boolean } = {}): string {
   const lines = [
     options.preface ? options.preface : "",
-    "*Check kar lijiye:*",
+    draft.type === "EXPENSE" ? "💸 *Kharcha — check karein*" : "💰 *Income — check karein*",
     "Type: " + TYPE_WORD[draft.type],
     "Amount: " + rupees(draft.amount),
     "Category: " + draft.category + (options.guessed ? " (andaza, badal sakte ho)" : ""),
@@ -176,18 +178,25 @@ export function draftText(draft: MoneyDraft, options: { preface?: string; guesse
     "Mode: " + draft.mode + (detailsText(draft.mode, draft) ? " (" + detailsText(draft.mode, draft) + ")" : ""),
     draft.party ? "Party: " + draft.party : "",
     "",
-    "Save karne ke liye *haan* likhiye.",
-    "Badalna ho to likhiye, jaise: category Travel · amount 450 · upi · kal" + (options.typeUnsure ? " · income hai" : "") + ". Chhodne ke liye cancel.",
+    BOT_SAVE_PROMPT + (options.typeUnsure ? "\n_Type unsure ho to likhiye: ye income hai / ye kharcha hai_" : ""),
   ];
   return lines.filter((line, index) => line !== "" || index === 8).join("\n").trim();
 }
 
 export function savedText(draft: MoneyDraft, todayTotal?: { type: MoneyType; amount: number }): string {
+  const title = (draft.type === "INCOME" ? "Income" : "Kharcha") + " save ho gaya";
   const lines = [
-    "✅ " + (draft.type === "INCOME" ? "Income" : "Kharcha") + " save ho gaya: " + rupees(draft.amount) + " · " + draft.category + " · " + draft.mode + (detailsText(draft.mode, draft) ? " (" + detailsText(draft.mode, draft) + ")" : "") + " · " + dmy(draft.date) + (draft.party ? " · " + draft.party : ""),
-  ];
-  if (todayTotal) lines.push((todayTotal.type === "INCOME" ? "Aaj ki total income: " : "Aaj ka total kharcha: ") + rupees(todayTotal.amount));
-  lines.push("Galat ho to *undo* likhiye, ya badliye: last entry amount 450 / last entry category Travel");
+    "✅ *" + title + "*",
+    "Amount: " + rupees(draft.amount),
+    "Category: " + draft.category,
+    "Date: " + dmy(draft.date),
+    "Mode: " + draft.mode + (detailsText(draft.mode, draft) ? " (" + detailsText(draft.mode, draft) + ")" : ""),
+    draft.party ? "Party: " + draft.party : "",
+  ].filter(Boolean);
+  if (todayTotal) {
+    lines.push((todayTotal.type === "INCOME" ? "Aaj ki total income: " : "Aaj ka total kharcha: ") + rupees(todayTotal.amount));
+  }
+  lines.push("", "_Galat ho to *undo* · badlne ke liye: last entry amount 450_");
   return lines.join("\n");
 }
 
@@ -196,7 +205,7 @@ export function rowText(row: MoneyRow): string {
 }
 
 export const MONEY_HELP = [
-  "*Income / Kharcha:*",
+  "💸 *Income / Kharcha (WhatsApp)*",
   "• chai 50 · chai pe 50 gaye · bijli ka bill 1500 bhara · dukaan ka kiraya diya 8000",
   "• maal becha 2000 · galle me 3000 aaye · Ramesh ne 500 diye · 500 mile",
   "• Draft badalna: nahi 60 tha · ye income hai · category chai nashta · party Suresh · kal ka hai",

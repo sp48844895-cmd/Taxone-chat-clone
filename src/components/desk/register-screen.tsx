@@ -28,7 +28,7 @@ export function RegisterScreen() {
         method: "POST",
         body: JSON.stringify({ firmName, name, email, password }),
       });
-      router.replace("/inbox");
+      router.replace("/app?m=inbox");
       router.refresh();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Could not create the firm.");

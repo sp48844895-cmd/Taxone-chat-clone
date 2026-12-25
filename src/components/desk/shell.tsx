@@ -2,6 +2,7 @@
 
 import "@/styles/easy-tally-admin.css";
 import "@/styles/desk-theme-bridge.css";
+import "@/styles/inbox-screen.css";
 
 import {
   BarChart3,
@@ -28,6 +29,7 @@ import {
   Settings,
   ShoppingCart,
   Sun,
+  TrendingUp,
   UserCheck,
   Users,
   Wallet,
@@ -40,6 +42,8 @@ import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { initials, roleLabel } from "@/lib/format";
 import { cn } from "cn";
 import type { SessionView } from "@/lib/types";
+
+import { APP_PATH, appHref, type AppModule } from "@/lib/app-route";
 
 import { api } from "./api";
 
@@ -63,24 +67,41 @@ type NavDef = {
   match?: (pathname: string, search: URLSearchParams) => boolean;
 };
 
-const TALLY_NAV: NavDef[] = [
-  { id: "dashboard", href: "/dashboard", label: "Dashboard", icon: Home },
-  {
-    id: "new",
-    href: "/books?new=invoice",
-    label: "New Invoice",
-    icon: Plus,
-    match: (pathname, search) => pathname.startsWith("/books") && search.get("new") != null,
-  },
-  { id: "clients", href: "/clients", label: "Clients", icon: Users },
-  { id: "inventory", href: "/stock", label: "Products", icon: Package },
-  { id: "expenses", href: "/income-expense", label: "Expenses", icon: Wallet },
-  { id: "purchases", href: "/parties", label: "Purchases", icon: ShoppingCart },
-  { id: "recurring", href: "/recurring", label: "Recurring", icon: RefreshCw },
-  { id: "receipts", href: "/receipts", label: "Receipts", icon: Receipt },
-  { id: "reports", href: "/registers", label: "Reports", icon: BarChart3 },
-  { id: "filing", href: "/gst-returns", label: "GST Returns", icon: BookOpen },
-  { id: "incometax", href: "/income-tax", label: "Income Tax", icon: Calculator },
+function gstNav(view: string, item: Omit<NavDef, "href" | "match">): NavDef {
+  return {
+    ...item,
+    href: appHref("gst", view === "dashboard" ? "dashboard" : view),
+    match: (_pathname, search) =>
+      search.get("m") === "gst" &&
+      (view === "dashboard" ? !search.get("v") || search.get("v") === "dashboard" : search.get("v") === view),
+  };
+}
+
+function deskNav(module: AppModule, item: Omit<NavDef, "href" | "match">): NavDef {
+  return {
+    ...item,
+    href: appHref(module),
+    match: (_pathname, search) => search.get("m") === module,
+  };
+}
+
+/** One app route (`/app`) — each item shows only its own data. */
+const CORE_NAV: NavDef[] = [
+  deskNav("inbox", { id: "inbox", label: "WhatsApp Inbox", icon: Inbox }),
+  gstNav("dashboard", { id: "dashboard", label: "Dashboard", icon: Home }),
+  deskNav("sales", { id: "sales", label: "Sales", icon: TrendingUp }),
+  gstNav("new", { id: "new", label: "New Invoice", icon: Plus }),
+  deskNav("purchases", { id: "purchases", label: "Purchase Entry", icon: ShoppingCart }),
+  deskNav("expenses", { id: "expenses", label: "Expenses", icon: Wallet }),
+  deskNav("clients", { id: "clients", label: "Clients", icon: Users }),
+  deskNav("products", { id: "products", label: "Products", icon: Package }),
+  deskNav("books", { id: "books", label: "All vouchers", icon: BookOpen }),
+  gstNav("recurring", { id: "recurring", label: "Recurring", icon: RefreshCw }),
+  gstNav("receipts", { id: "receipts", label: "Receipts", icon: Receipt }),
+  gstNav("reports", { id: "reports", label: "Reports", icon: BarChart3 }),
+  gstNav("filing", { id: "filing", label: "GST Returns", icon: BookOpen }),
+  gstNav("incometax", { id: "incometax", label: "Income Tax", icon: Calculator }),
+  deskNav("ai", { id: "aiusage", label: "AI Usage", icon: Coins }),
   {
     id: "guide",
     href: "https://docs.easytally.in/",
@@ -90,25 +111,19 @@ const TALLY_NAV: NavDef[] = [
   },
 ];
 
-const PRACTIQ_NAV: NavDef[] = [
-  { id: "inbox", href: "/inbox", label: "WhatsApp Inbox", icon: Inbox },
-  { id: "books", href: "/books", label: "Books", icon: BookOpen, match: (pathname, search) => pathname.startsWith("/books") && search.get("new") == null },
-  { id: "aiusage", href: "/ai-usage", label: "AI Usage", icon: Coins },
-];
-
 const PLATFORM_NAV: NavDef[] = [
-  { id: "approvals", href: "/approvals", label: "Approvals", icon: UserCheck },
-  { id: "customers", href: "/customers", label: "Customers", icon: Building2 },
-  { id: "whatsapp", href: "/whatsapp", label: "WhatsApp Settings", icon: MessageCircle },
+  deskNav("approvals", { id: "approvals", label: "Approvals", icon: UserCheck }),
+  deskNav("customers", { id: "customers", label: "Customers", icon: Building2 }),
+  deskNav("whatsapp", { id: "whatsapp", label: "WhatsApp Settings", icon: MessageCircle }),
 ];
 
 function navFor(session: SessionView, pending: number): NavDef[] {
   const role = session.user.role;
   if (role === "CLIENT") {
-    return [{ id: "portal", href: "/portal", label: "My Books", icon: BookOpen }];
+    return [deskNav("portal", { id: "portal", label: "My Books", icon: BookOpen })];
   }
 
-  const items = [...TALLY_NAV, ...PRACTIQ_NAV];
+  const items = [...CORE_NAV];
   if (role === "SUPER_ADMIN") {
     const platform = PLATFORM_NAV.map((item) =>
       item.id === "approvals" && pending > 0 ? { ...item, badge: pending } : item,
@@ -116,15 +131,16 @@ function navFor(session: SessionView, pending: number): NavDef[] {
     return [...platform, ...items];
   }
   if (role === "ADMIN" && session.workspace.customer) {
-    return [...items, { id: "settings", href: "/settings", label: "Settings", icon: Settings }];
+    return [...items, deskNav("settings", { id: "settings", label: "Team settings", icon: Settings })];
   }
   return items;
 }
 
 function isActive(item: NavDef, pathname: string, search: URLSearchParams): boolean {
-  if (item.match) return item.match(pathname, search);
   if (item.external) return false;
-  return pathname === item.href || pathname.startsWith(item.href.split("?")[0] + "/") || pathname === item.href.split("?")[0];
+  if (pathname !== APP_PATH) return false;
+  if (item.match) return item.match(pathname, search);
+  return false;
 }
 
 function applyDeskTheme(dark: boolean) {
@@ -245,14 +261,27 @@ export function Shell({ children }: { children: React.ReactNode }) {
 
   const navItems = navFor(session, pending);
   const businessName = session.workspace.name || "My Business";
-  const supportActive = pathname.startsWith("/support");
-  const controlActive = pathname.startsWith("/control-panel");
-  const settingsActive = pathname === "/settings" || pathname.startsWith("/settings/");
+  const module = searchParams.get("m");
+  const view = searchParams.get("v");
+  const onGst = pathname === APP_PATH && module === "gst";
+  const supportActive = onGst && view === "support";
+  const controlActive = onGst && view === "controlpanel";
+  const gstSettingsActive = onGst && view === "settings";
+  const teamSettingsActive = pathname === APP_PATH && module === "settings";
+  const settingsActive = gstSettingsActive || teamSettingsActive;
+  const contentFlush =
+    module === "inbox" || module === "gst" || module === "purchases" || module === "expenses" || module === "products";
   const serverStatus = session.whatsapp.mode === "live" ? "online" : "checking";
 
   return (
     <SessionContext.Provider value={session}>
-      <div className={`app-layout${sidebarAutoHide ? " sidebar-autohide" : ""}`}>
+      <div
+        className={cn(
+          "app-layout",
+          sidebarAutoHide && "sidebar-autohide",
+          module === "inbox" && "inbox-module",
+        )}
+      >
         <div className="mobile-topbar">
           <button type="button" className="mobile-topbar-btn" onClick={() => setNavOpen(true)} aria-label="Open menu" aria-expanded={navOpen}>
             <Menu size={22} />
@@ -294,7 +323,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
                 <span className="profile-switcher-name">{businessName}</span>
                 <ChevronDown size={13} style={{ marginLeft: "auto", opacity: 0.35 }} />
               </button>
-              <Link href="/settings" className="profile-switcher-edit" title="Edit business profile" onClick={() => setShowProfileMenu(false)}>
+              <Link href={appHref("gst", "settings")} className="profile-switcher-edit" title="Business profile (GST)" onClick={() => setShowProfileMenu(false)}>
                 <Pencil size={13} />
               </Link>
             </div>
@@ -303,7 +332,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
                 <button type="button" className="profile-switcher-item active">
                   {businessName}
                 </button>
-                <button type="button" className="profile-switcher-item profile-switcher-manage" onClick={() => router.push("/settings")}>
+                <button type="button" className="profile-switcher-item profile-switcher-manage" onClick={() => router.push(appHref("gst", "settings"))}>
                   Manage profiles…
                 </button>
               </div>
@@ -364,13 +393,13 @@ export function Shell({ children }: { children: React.ReactNode }) {
                 {dark ? <Sun size={18} /> : <Moon size={18} />}
                 {dark ? "Light Mode" : "Dark Mode"}
               </button>
-              <Link href="/support" className={`nav-btn nav-btn-support${supportActive ? " nav-btn-support-active" : ""}`} title="Support">
+              <Link href={appHref("gst", "support")} className={`nav-btn nav-btn-support${supportActive ? " nav-btn-support-active" : ""}`} title="Support">
                 <Heart size={18} /> Support &amp; About
               </Link>
-              <Link href="/control-panel" className={`nav-btn${controlActive ? " nav-btn-active" : ""}`} title="Backup &amp; control">
+              <Link href={appHref("gst", "controlpanel")} className={`nav-btn${controlActive ? " nav-btn-active" : ""}`} title="Backup &amp; control">
                 <HardDrive size={18} /> Control Panel
               </Link>
-              <Link href="/settings" className={`nav-btn${settingsActive ? " nav-btn-active" : ""}`}>
+              <Link href={appHref("gst", "settings")} className={`nav-btn${gstSettingsActive ? " nav-btn-active" : ""}`}>
                 <Settings size={18} /> Settings
               </Link>
               <button type="button" className="nav-btn" onClick={() => void logout()} title="Sign out">
@@ -386,7 +415,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           </nav>
         </aside>
 
-        <div className={cn("main-content", pathname.startsWith("/inbox") && "main-content-flush")}>{children}</div>
+        <div className={cn("main-content", contentFlush && "main-content-flush")}>{children}</div>
       </div>
     </SessionContext.Provider>
   );

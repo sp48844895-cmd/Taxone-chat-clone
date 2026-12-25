@@ -42,6 +42,100 @@ function withAmount(item: DraftItem): DraftItem {
   return item;
 }
 
+/** Sum line amounts when every priced line has qty and rate/amount. */
+export function sumPricedLines(items: DraftItem[] | undefined): number | null {
+  if (!items?.length) return null;
+  let total = 0;
+  for (const line of items) {
+    const amt = line.amount ?? (line.qty && line.rate ? round2(line.qty * line.rate) : null);
+    if (amt === null || amt <= 0) return null;
+    total += amt;
+  }
+  return round2(total);
+}
+
+function attachPerItemRates(text: string, items: DraftItem[]): void {
+  if (items.length < 2) return;
+  const cur = "(?:rs\\.?|₹|inr|rupees?|rupaye?|/-)";
+  for (const item of items) {
+    if (item.rate !== null && item.rate !== undefined) {
+      withAmount(item);
+      continue;
+    }
+    if (!item.qty || !item.name) continue;
+    const firstWord = item.name.split(/\s+/)[0]!;
+    const pos = text.toLowerCase().indexOf(firstWord.toLowerCase());
+    const slice = (pos >= 0 ? text.slice(pos, pos + 160) : text).replace(/\s+/g, " ");
+    const unit = item.unit.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const patterns = [
+      new RegExp(item.qty + "\\s*" + unit + "\\s+[\\p{L}\\p{N} .&'-]{0,40}?(\\d+(?:\\.\\d+)?)\\s*" + cur, "iu"),
+      new RegExp(item.qty + "\\s*" + unit + "(?:\\s+[\\p{L}][\\p{L}\\p{N} .&'-]*)?\\s+(\\d+(?:\\.\\d+)?)\\s*(?:" + cur + "|$)", "iu"),
+      new RegExp(item.qty + "\\s*" + unit + "[^\\d]{0,24}@" + cur + "?(\\d+(?:\\.\\d+)?)", "iu"),
+      new RegExp("@" + cur + "?(\\d+(?:\\.\\d+)?)\\s*(?:/\\s*" + unit + ")?", "iu"),
+    ];
+    for (const pattern of patterns) {
+      const m = slice.match(pattern);
+      if (m?.[1]) {
+        const rate = Number(m[1]);
+        if (rate > 0 && rate !== item.qty) {
+          item.rate = rate;
+          withAmount(item);
+          break;
+        }
+      }
+    }
+  }
+}
+
+function parseItemLinesFromSegment(segment: string): DraftItem[] {
+  const value = " " + segment.replace(/,/g, "").replace(/\s+/g, " ") + " ";
+  const items: DraftItem[] = [];
+  const qtyFirst = new RegExp("(\\d+(?:\\.\\d+)?)\\s*(" + UNIT_WORDS + ")\\b\\.?\\s+(?:of\\s+)?([\\p{L}][\\p{L}\\p{N} .&'-]*)", "giu");
+  for (const m of value.matchAll(qtyFirst)) {
+    const unitWord = m[2]!.toLowerCase();
+    if (MONEY_UNITS.test(unitWord)) continue;
+    const name = cleanItemWords(m[3]!.split(" "));
+    if (!name || name.length < 2) continue;
+    items.push(withAmount({ name: titleCase(name), qty: Number(m[1]), unit: unitOf(unitWord) || unitWord, rate: null, gstRate: null, amount: null }));
+  }
+  if (!items.length) {
+    const nameFirst = new RegExp("([\\p{L}][\\p{L} .&'-]*?)\\s+(\\d+(?:\\.\\d+)?)\\s*(" + UNIT_WORDS + ")\\b", "giu");
+    for (const m of value.matchAll(nameFirst)) {
+      const words = m[1]!.trim().split(" ");
+      const kept: string[] = [];
+      for (let i = words.length - 1; i >= 0 && kept.length < 3; i -= 1) {
+        const bare = words[i]!.replace(/[^\p{L}\p{N}.&'-]/gu, "");
+        if (!bare || STOP.has(bare.toLowerCase()) || /^(stock|item|add)$/i.test(bare)) break;
+        kept.unshift(bare);
+      }
+      const name = kept.join(" ");
+      if (!name || name.length < 2) continue;
+      items.push(withAmount({ name: titleCase(name), qty: Number(m[2]), unit: unitOf(m[3]!) || m[3]!.toLowerCase(), rate: null, gstRate: null, amount: null }));
+    }
+  }
+  const rate = parseUnitRate(segment);
+  if (rate && items.length === 1 && items[0]!.rate === null) {
+    items[0]!.rate = rate.rate;
+    if (rate.unit && !items[0]!.unit) items[0]!.unit = rate.unit;
+    withAmount(items[0]!);
+  }
+  if (items.length === 1 && items[0]!.rate === null && items[0]!.qty && items[0]!.unit) {
+    const u = items[0]!.unit.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const tail = segment.replace(/\s+/g, " ").trim();
+    const m =
+      tail.match(new RegExp(items[0]!.qty + "\\s*" + u + "(?:\\s+[\\p{L}][\\p{L}\\p{N} .&'-]*)?\\s+(\\d+(?:\\.\\d+)?)\\s*(?:rs|₹|/-)?\\s*$", "iu")) ??
+      tail.match(new RegExp("(\\d+(?:\\.\\d+)?)\\s*(?:rs|₹|/-)\\s*$", "i"));
+    if (m?.[1]) {
+      const r = Number(m[1]);
+      if (r > 0 && r !== items[0]!.qty) {
+        items[0]!.rate = r;
+        withAmount(items[0]!);
+      }
+    }
+  }
+  return items;
+}
+
 /** "per kg 50", "50 rs per kg", "@ 50/kg", "50/kg", "rate 50", "kg ka 50". */
 export function parseUnitRate(text: string): { rate: number; unit: string } | null {
   const lower = " " + text.toLowerCase().replace(/,/g, "") + " ";
@@ -71,38 +165,11 @@ export function parseUnitRate(text: string): { rate: number; unit: string } | nu
  * The noun next to a quantity and unit is a stock item, never a party.
  */
 export function parseItemLines(text: string): DraftItem[] {
-  const value = " " + text.replace(/,/g, "").replace(/\s+/g, " ") + " ";
+  const segments = text.split(/\s*,\s*|\s+(?:aur|and)\s+/i).map((s) => s.trim()).filter((s) => s.length >= 3);
+  const parts = segments.length > 1 ? segments : [text];
   const items: DraftItem[] = [];
-  const spans: [number, number][] = [];
-  const qtyFirst = new RegExp("(\\d+(?:\\.\\d+)?)\\s*(" + UNIT_WORDS + ")\\b\\.?\\s+(?:of\\s+)?([\\p{L}][\\p{L}\\p{N} .&'-]*)", "giu");
-  for (const m of value.matchAll(qtyFirst)) {
-    const unitWord = m[2]!.toLowerCase();
-    if (MONEY_UNITS.test(unitWord)) continue;
-    const name = cleanItemWords(m[3]!.split(" "));
-    if (!name || name.length < 2) continue;
-    items.push(withAmount({ name: titleCase(name), qty: Number(m[1]), unit: unitOf(unitWord) || unitWord, rate: null, gstRate: null, amount: null }));
-    spans.push([m.index ?? 0, (m.index ?? 0) + m[0].length]);
-  }
-  if (!items.length) {
-    const nameFirst = new RegExp("([\\p{L}][\\p{L} .&'-]*?)\\s+(\\d+(?:\\.\\d+)?)\\s*(" + UNIT_WORDS + ")\\b", "giu");
-    for (const m of value.matchAll(nameFirst)) {
-      const words = m[1]!.trim().split(" ");
-      const kept: string[] = [];
-      for (let i = words.length - 1; i >= 0 && kept.length < 3; i -= 1) {
-        const bare = words[i]!.replace(/[^\p{L}\p{N}.&'-]/gu, "");
-        if (!bare || STOP.has(bare.toLowerCase()) || /^(stock|item|add)$/i.test(bare)) break;
-        kept.unshift(bare);
-      }
-      const name = kept.join(" ");
-      if (!name || name.length < 2) continue;
-      items.push(withAmount({ name: titleCase(name), qty: Number(m[2]), unit: unitOf(m[3]!) || m[3]!.toLowerCase(), rate: null, gstRate: null, amount: null }));
-    }
-  }
-  const rate = parseUnitRate(text);
-  if (rate && items.length === 1 && items[0]!.rate === null) {
-    items[0]!.rate = rate.rate;
-    withAmount(items[0]!);
-  }
+  for (const seg of parts) items.push(...parseItemLinesFromSegment(seg));
+  attachPerItemRates(text, items);
   return items;
 }
 
@@ -143,8 +210,13 @@ export function settleItems(draft: EntryDraft, knownItems: string[] = []): Entry
     next.partyFor = "";
   }
   const items = next.items ?? [];
-  if (items.length === 1 && items[0]!.qty && items[0]!.rate && !next.amount) {
-    next.amount = round2(items[0]!.qty * items[0]!.rate);
+  const sum = sumPricedLines(items);
+  if (sum !== null && items.length > 1) next.amount = sum;
+  else if (!next.amount) {
+    if (sum !== null) next.amount = sum;
+    else if (items.length === 1 && items[0]!.qty && items[0]!.rate) {
+      next.amount = round2(items[0]!.qty * items[0]!.rate);
+    }
   }
   if ((next.kind === "sale" || next.kind === "purchase") && !next.party && (next.mode === "Cash" || next.mode === "Bank")) {
     next.party = "Cash";

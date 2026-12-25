@@ -16,6 +16,11 @@
 # next.js
 /.next/
 /out/
+/public/easy-tally/
+
+# embedded Easy Tally (source synced to easy-tally/)
+/easy-tally/node_modules/
+/easy-tally/dist/
 
 # production
 /build

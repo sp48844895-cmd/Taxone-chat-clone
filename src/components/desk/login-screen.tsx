@@ -50,7 +50,7 @@ function LoginForm() {
         body: JSON.stringify({ email: nextEmail, password: nextPassword }),
       });
       const next = searchParams.get("next");
-      router.replace(next && next.startsWith("/") && !next.startsWith("//") ? next : "/dashboard");
+      router.replace(next && next.startsWith("/") && !next.startsWith("//") ? next : "/app?m=inbox");
       router.refresh();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Could not sign in.");

@@ -21,6 +21,7 @@ import { api } from "@/components/desk/api";
 import { useSession } from "@/components/desk/shell";
 import { DeskHeading, Page, Panel, StatCard, StatsGrid, StatusBadge, inr, kindLabel, shortDate } from "@/components/desk/ui-kit";
 import { Button } from "@/components/ui/button";
+import { appHref, booksHref, inboxHref } from "@/lib/app-route";
 
 type Platform = {
   month: string;
@@ -148,7 +149,7 @@ function WorkspaceView({ data, firm }: { data: Workspace; firm: string }) {
         <Panel
           title="Recent WhatsApp entries"
           subtitle="Latest vouchers in your books"
-          action={<Link href="/books" className="text-sm font-bold text-primary hover:underline">View all books →</Link>}
+          action={<Link href={appHref("books")} className="text-sm font-bold text-primary hover:underline">View all books →</Link>}
         >
           <div className="table-scroll">
             <table className="data-table">
@@ -167,7 +168,7 @@ function WorkspaceView({ data, firm }: { data: Workspace; firm: string }) {
                     <td className="num whitespace-nowrap">{shortDate(row.voucherDate)}</td>
                     <td>{kindLabel(row.kind)}</td>
                     <td style={{ fontWeight: 600 }}>
-                      <Link href={"/books?voucher=" + row.id} className="hover:underline">
+                      <Link href={booksHref({ voucher: row.id })} className="hover:underline">
                         {row.partyLedger}
                       </Link>
                     </td>
@@ -198,7 +199,7 @@ function WorkspaceView({ data, firm }: { data: Workspace; firm: string }) {
             <div><dt className="text-[11px] font-bold tracking-[0.3px] uppercase opacity-80">Payment / Receipt</dt><dd className="mt-1 rounded-lg bg-card/70 px-3 py-2 text-foreground">“Sharma Steel ko 50k diya UPI”</dd></div>
           </dl>
           <p className="mt-3 text-xs">The bot always shows a summary first and saves only when you reply “haan”.{data.openEntries ? " " + data.openEntries + " entry waiting for your reply." : ""}</p>
-          <Button render={<Link href="/inbox" />} className="mt-4 w-full bg-whatsapp text-white hover:bg-whatsapp/90">Open WhatsApp Inbox</Button>
+          <Button render={<Link href={inboxHref()} />} className="mt-4 w-full bg-whatsapp text-white hover:bg-whatsapp/90">Open WhatsApp Inbox</Button>
         </aside>
       </section>
     </Page>

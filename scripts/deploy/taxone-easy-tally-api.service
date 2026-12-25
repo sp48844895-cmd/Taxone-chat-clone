@@ -1,0 +1,16 @@
+[Unit]
+Description=TaxOne Easy Tally JSON API
+After=network.target
+
+[Service]
+Type=simple
+User=ec2-user
+WorkingDirectory=/var/www/taxone/easy-tally
+Environment=ET_DATA_DIR=/var/www/taxone/easy-tally/data
+Environment=NODE_ENV=production
+ExecStart=/opt/node22/bin/node server.js
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

@@ -28,6 +28,37 @@ test("a tap on a reply button is read as its title", () => {
   const parsed = parseWebhook(payload);
   assert.equal(parsed.messages.length, 1);
   assert.equal(parsed.messages[0]!.content.body, "haan");
+  const haan = parsed.messages[0]!.content;
+  assert.equal(haan.kind, "text");
+  if (haan.kind === "text") assert.equal(haan.buttonPayload, undefined);
+});
+
+test("purchase confirm taps keep payload separate from display title", () => {
+  const payload = {
+    object: "whatsapp_business_account",
+    entry: [{
+      changes: [{
+        value: {
+          messages: [{
+            from: "919999900001",
+            id: "wamid.in.4",
+            timestamp: "1797412745",
+            type: "interactive",
+            interactive: {
+              type: "button_reply",
+              button_reply: { id: "confirm_stock:intake1234", title: "Confirm Stock Update" },
+            },
+          }],
+        },
+      }],
+    }],
+  };
+  const parsed = parseWebhook(payload);
+  const content = parsed.messages[0]!.content;
+  assert.equal(content.kind, "text");
+  if (content.kind !== "text") return;
+  assert.equal(content.body, "Confirm Stock Update");
+  assert.equal(content.buttonPayload, "confirm_stock:intake1234");
 });
 
 test("names are kept exactly as typed", () => {

@@ -6,7 +6,7 @@ export type InboundMedia = {
 };
 
 export type InboundContent =
-  | { kind: "text"; body: string }
+  | { kind: "text"; body: string; /** WhatsApp button id when body is the visible title */ buttonPayload?: string }
   | { kind: "image"; body: string; media: InboundMedia }
   | { kind: "document"; body: string; media: InboundMedia }
   | { kind: "audio"; body: string; media: InboundMedia }
@@ -158,13 +158,16 @@ function parseContent(message: Record<string, unknown>): InboundContent | null {
       return body ? { kind: "text", body } : null;
     }
     case "interactive": {
-      // A tap on a reply button or list row: use its title as the message text.
       const interactive = isRecord(message.interactive) ? message.interactive : null;
       const reply = interactive && isRecord(interactive.button_reply) ? interactive.button_reply : interactive && isRecord(interactive.list_reply) ? interactive.list_reply : null;
       const id = reply && typeof reply.id === "string" ? reply.id.trim() : "";
       const title = reply && typeof reply.title === "string" ? reply.title.trim() : "";
-      const useId = /^(btn_|hsn_|confirm_|cancel_|why_|send_pdf:|edit_|skip_|change_|enter_|no_gst)/.test(id);
-      return { kind: "text", body: (useId ? id : title || id) || "Interactive reply" };
+      const display = title || id || "Interactive reply";
+      const buttonPayload =
+        title && id && id !== title && (/^(btn_|hsn_|opt_)/.test(id) || (/:/.test(id) && /^(confirm_|cancel_|why_|send_pdf|edit_|skip_|change_|enter_|no_gst)/.test(id)))
+          ? id
+          : undefined;
+      return { kind: "text", body: display, buttonPayload };
     }
     case "location":
       return { kind: "text", body: "Location shared" };

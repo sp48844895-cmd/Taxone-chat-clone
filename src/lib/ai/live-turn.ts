@@ -45,10 +45,11 @@ export type ButtonAction =
   | { kind: "skip_pay"; id: string }
   | { kind: "enter_gstin"; id: string }
   | { kind: "skip_gstin"; id: string }
-  | { kind: "no_gst_bill"; id: string };
+  | { kind: "no_gst_bill"; id: string }
+  | { kind: "edit_draft"; id: string };
 
 const BUTTON_KINDS = new Set<ButtonAction["kind"]>([
-  "confirm_draft", "why_draft", "cancel_draft", "send_pdf",
+  "confirm_draft", "why_draft", "cancel_draft", "edit_draft", "send_pdf",
   "confirm_purchase", "edit_purchase", "confirm_stock", "edit_qty", "skip_stock",
   "confirm_pay", "change_pay", "skip_pay", "enter_gstin", "skip_gstin", "no_gst_bill",
 ]);
@@ -56,7 +57,7 @@ const BUTTON_KINDS = new Set<ButtonAction["kind"]>([
 /** Parses per-message interactive button payloads like confirm_draft:<id> or send_pdf:<voucherId>. */
 export function parseButtonAction(body: string): ButtonAction | null {
   const raw = body.trim();
-  const m = /^(confirm_draft|why_draft|cancel_draft|send_pdf|confirm_purchase|edit_purchase|confirm_stock|edit_qty|skip_stock|confirm_pay|change_pay|skip_pay|enter_gstin|skip_gstin|no_gst_bill):([A-Za-z0-9_-]{4,64})$/.exec(raw);
+  const m = /^(confirm_draft|why_draft|cancel_draft|edit_draft|send_pdf|confirm_purchase|edit_purchase|confirm_stock|edit_qty|skip_stock|confirm_pay|change_pay|skip_pay|enter_gstin|skip_gstin|no_gst_bill):([A-Za-z0-9_-]{4,64})$/.exec(raw);
   if (!m?.[1] || !m?.[2] || !BUTTON_KINDS.has(m[1] as ButtonAction["kind"])) return null;
   return { kind: m[1] as ButtonAction["kind"], id: m[2] };
 }

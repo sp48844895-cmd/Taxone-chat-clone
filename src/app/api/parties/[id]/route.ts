@@ -57,3 +57,18 @@ export async function PUT(request: Request, context: { params: Promise<{ id: str
     return NextResponse.json({ party: updated });
   });
 }
+
+export async function DELETE(_request: Request, context: { params: Promise<{ id: string }> }) {
+  return handle(async () => {
+    const auth = await requireAuth();
+    if (!auth.ok) return auth.response;
+    const { id } = await context.params;
+    const party = await prisma.party.findFirst({
+      where: { id, workspaceId: auth.ctx.workspace.id, client: clientScope(auth.ctx.workspace.id, viewerFrom(auth.ctx)) },
+      select: { id: true },
+    });
+    if (!party) throw new ChatError("Party not found.", 404);
+    await prisma.party.delete({ where: { id: party.id } });
+    return NextResponse.json({ ok: true });
+  });
+}
