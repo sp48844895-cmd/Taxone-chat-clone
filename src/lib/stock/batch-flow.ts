@@ -212,7 +212,7 @@ function applyFocusText(action: StockMultiBatchAction, item: StockBatchItem, bod
   }
 
   if (/^\d{4,8}$/.test(body) && (state === "awaiting_hsn_choice" || state === "awaiting_hsn_code" || state === "awaiting_hsn_confirmation")) {
-    const spec = { ...item.spec, hsn: body, hsnConfirmed: true, hsnSkipped: false, hsnPhase: "" };
+    const spec = { ...item.spec, hsn: body, hsnConfirmed: true, hsnSkipped: false, hsnPhase: "" as const };
     if (canSaveBatchItem(spec)) return saveWithSpec(action, item, spec);
     const next = patchItem(action, item.id, { spec, hsnState: "ready_to_save", status: "ready" });
     return {
@@ -267,7 +267,7 @@ function applyFocusText(action: StockMultiBatchAction, item: StockBatchItem, bod
 
   if (state === "awaiting_hsn_confirmation") {
     if (isAffirmativeConfirm(body) && item.spec.hsnSuggested) {
-      const spec = { ...item.spec, hsn: item.spec.hsnSuggested, hsnConfirmed: true, hsnSkipped: false, hsnPhase: "" };
+      const spec = { ...item.spec, hsn: item.spec.hsnSuggested, hsnConfirmed: true, hsnSkipped: false, hsnPhase: "" as const };
       if (canSaveBatchItem(spec)) return saveWithSpec(action, item, spec);
     }
     if (isNegativeCancel(body)) {
