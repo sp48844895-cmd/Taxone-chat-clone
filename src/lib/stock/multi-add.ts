@@ -101,9 +101,9 @@ export function readHinglishStockClause(line: string): ItemSpec | null {
   let spec = applySpecEdit(emptySpec(), natural ?? {});
   if (head.qty !== null && spec.opening == null) spec = { ...spec, opening: head.qty };
   if (head.unit && !spec.unit) spec = { ...spec, unit: head.unit };
-  if (!spec.name && head.namePart) {
-    const name = cleanItemName(head.namePart.split(/\s+(?:per|@|\d)/i)[0] ?? head.namePart);
-    if (name.length >= 2 && !isFillerItemName(name)) spec = { ...spec, name };
+  const rawToken = (head.namePart.split(/\s+(?:per|@|\d)/i)[0] ?? head.namePart).trim();
+  if (rawToken.length >= 2 && !isFillerItemName(rawToken)) {
+    spec.name = cleanItemName(rawToken);
   }
   if (totals.hsn) spec = { ...spec, hsn: totals.hsn, hsnConfirmed: true };
   if (totals.gstRate !== null) spec = { ...spec, gstRate: totals.gstRate };

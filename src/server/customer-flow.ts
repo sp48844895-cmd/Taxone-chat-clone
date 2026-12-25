@@ -75,7 +75,9 @@ import { readCasualMessage } from "@/lib/money/ai";
 import { aiEnabled, aiSettingsFromEnv, type FetchLike } from "@/lib/desk/nlu-ai";
 import { allCategories } from "@/lib/money/categories";
 import { STOCK_HELP } from "@/lib/stock/report";
-import { handleStockIntake, handleStockText, isStockIntake, startItemFromAi } from "@/server/stock";
+import { handleStockIntake, handleStockText, isStockIntake, isStockMultiBatchIntake, startItemFromAi } from "@/server/stock";
+import { readMultiStockAdds } from "@/lib/stock/multi-add";
+import { parseStockBatchButton } from "@/lib/stock/stock-batch";
 import { isFillerItemName, readStockCommand } from "@/lib/stock/parse";
 import {
   applyPendingEdit,
@@ -156,6 +158,19 @@ export async function handleCustomerText(
     return;
   }
   const userRole: WhatsAppRoleValue = await resolveWhatsAppRole(client.workspaceId, client.phone);
+  const earlyIntake = await openIntake(client.id);
+  if (earlyIntake && isStockMultiBatchIntake(earlyIntake.parsed)) {
+    const outcome = await handleStockIntake(client, earlyIntake, body);
+    if (outcome !== "unrelated") return;
+  }
+  if (parseStockBatchButton(body) && earlyIntake && isStockIntake(earlyIntake.parsed)) {
+    await handleStockIntake(client, earlyIntake, body);
+    return;
+  }
+  const multiStockMsg = readMultiStockAdds(body);
+  if (multiStockMsg && multiStockMsg.specs.length >= 2) {
+    if (await handleStockText(client, body)) return;
+  }
   if (liveAiConfigured() && !parseRoleCommand(body)) {
     const userRoleLive = await resolveWhatsAppRole(client.workspaceId, client.phone);
     if (await handleLiveAiTurn(client, body, waMessageId, userRoleLive, Boolean(options.isVoiceTranscript))) return;
@@ -177,7 +192,7 @@ export async function handleCustomerText(
     await botReply(client, "✅ Role update ho gaya: *" + saved.phone + "* → *" + saved.role + "*", false);
     return;
   }
-  let intake = await openIntake(client.id);
+  let intake = earlyIntake ?? (await openIntake(client.id));
 
   const cancelConfirm = intake ? readCancelConfirm(intake.parsed) : null;
   if (intake && cancelConfirm) {
@@ -1801,6 +1816,10 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
     }
     if (btn.kind === "confirm_draft") {
       if (targetStock) {
+        if (targetStock.action.op === "add_item_multi") {
+          await handleStockIntake(client, targetIntake, "haan");
+          return true;
+        }
         if (targetStock.action.op === "add_item" && targetStock.action.spec && stockDraftStep(targetStock.action.spec, Boolean(targetStock.rateSkipped)) !== "confirm") {
           await showStockDraft(client, targetStock.action.spec, "Pehle ye details chahiye.", Boolean(targetStock.rateSkipped), targetIntake.id);
           return true;
@@ -1835,7 +1854,17 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
   const stock = intake && isStockIntake(intake.parsed) ? (intake.parsed as StockDraftView) : null;
   const voucher = intake && !stock && !cancelConfirm ? readEntryDraft(intake.parsed) : null;
   const money = Boolean(intake && isMoneyIntake(intake.parsed));
+  const stockMultiOpen = Boolean(stock && stock.action.op === "add_item_multi");
   const control = exactControl(body);
+
+  if (intake && stock?.action.op === "add_item_multi") {
+    await handleStockIntake(client, intake, body);
+    return true;
+  }
+  if (readMultiStockAdds(body)?.specs.length && readMultiStockAdds(body)!.specs.length >= 2) {
+    await handleStockText(client, body);
+    return true;
+  }
 
   if (cancelConfirm && control === "yes") return false;
 
@@ -1871,6 +1900,10 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
   }
   if (control === "yes" && intake) {
     if (stock) {
+      if (stock.action.op === "add_item_multi") {
+        await handleStockIntake(client, intake, body);
+        return true;
+      }
       if (stock.action.op === "add_item" && stock.action.spec && stockDraftStep(stock.action.spec, Boolean(stock.rateSkipped)) !== "confirm") {
         await showStockDraft(client, stock.action.spec, "Pehle ye details chahiye.", Boolean(stock.rateSkipped));
         return true;
@@ -1943,6 +1976,11 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
   const turn = result.turn;
   const reply = turn.reply?.trim() || "";
   const noFields = !turn.itemName && turn.rate === null && turn.openingStock === null && !turn.party && turn.amount === null && !turn.voucherKind && turn.gstRate === null && !turn.mode;
+  const multiParsed = readMultiStockAdds(body);
+  if (multiParsed && multiParsed.specs.length >= 2) {
+    await handleStockText(client, body);
+    return true;
+  }
 
   if (turn.action === "cancel") {
     if (intake) await prisma.intake.update({ where: { id: intake.id }, data: { status: "CANCELLED" } });
@@ -1951,12 +1989,32 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
   }
 
   if (turn.action === "confirm") {
+    if (stock?.action.op === "add_item_multi" && intake) {
+      await handleStockIntake(client, intake, body);
+      return true;
+    }
     if (intake && (stock || voucher || money)) await botReply(client, (reply ? reply + "\n\n" : "") + "Save karne ke liye *haan* likhiye, ya *cancel*.", false);
     else await botReply(client, reply || "Abhi koi draft pending nahi hai.", false);
     return true;
   }
 
-  if (turn.intent === "stock_add" && !turn.itemName && turn.rate === null && turn.openingStock === null && !(stock && stock.action.op === "add_item") ) {
+  if (readMultiStockAdds(body)?.specs.length && readMultiStockAdds(body)!.specs.length >= 2) {
+    await handleStockText(client, body);
+    return true;
+  }
+
+  if (
+    turn.intent === "stock_add" &&
+    !turn.itemName &&
+    turn.rate === null &&
+    turn.openingStock === null &&
+    !(stock && (stock.action.op === "add_item" || stock.action.op === "add_item_multi"))
+  ) {
+    if (stockMultiOpen || (readMultiStockAdds(body)?.specs.length ?? 0) >= 2) {
+      if (stockMultiOpen && intake) await handleStockIntake(client, intake, body);
+      else await handleStockText(client, body);
+      return true;
+    }
     await writeStockDraft(client, null, emptyStockSpec(), body, "ASKING");
     await botReply(client, reply || "📦 *Naya Item Add Karein*\n\nItem ka naam batao — saath mein rate aur stock bhi likh sakte ho.\n_Example: Cement 250 rs 100 bag_", false);
     return true;
@@ -2137,7 +2195,7 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
   }
 
   const stockDraftOpen = Boolean(stock && stock.action.op === "add_item" && stock.action.spec);
-  const wantsStock = turn.intent === "stock_add" || (stockDraftOpen && !switching && !turn.voucherKind && !turn.party);
+  const wantsStock = !stockMultiOpen && (turn.intent === "stock_add" || (stockDraftOpen && !switching && !turn.voucherKind && !turn.party));
   if (wantsStock) {
     const editingExisting = stockDraftOpen && !switching;
     const base: ItemSpec = editingExisting ? { ...stock!.action.spec! } : emptyStockSpec();

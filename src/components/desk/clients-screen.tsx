@@ -3,16 +3,8 @@
 import "@/styles/clients-screen.css";
 
 import { useRouter, useSearchParams } from "next/navigation";
-import {
-  ArrowDownLeft,
-  ArrowUpRight,
-  Loader2,
-  MoreHorizontal,
-  Search,
-  ShoppingBag,
-  UserRound,
-  Users,
-} from "lucide-react";
+import { Loader2, MoreHorizontal, Search, Users } from "lucide-react";
+import type { ReactNode } from "react";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
@@ -114,12 +106,6 @@ function PartySubline({ row }: { row: UnifiedPartyRow }) {
   const parts: string[] = [];
   if (row.phoneDisplay) parts.push(row.phoneDisplay);
   if (row.bookName !== row.name) parts.push(`Desk · ${row.bookName}`);
-  return (
-    <motionPartySub row={row} parts={parts} />
-  );
-}
-
-function motionPartySub({ row, parts }: { row: UnifiedPartyRow; parts: string[] }) {
   return (
     <div className="clients-party-sub">
       {parts.length > 0 ? <span>{parts.join(" · ")}</span> : null}
@@ -546,10 +532,10 @@ export function ClientsScreen() {
 
 function SummaryCard({ label, value, tone }: { label: string; value: string; tone?: "receivable" | "payable" }) {
   return (
-    <podium className={`clients-summary-card ${tone ? `clients-summary-card--${tone}` : ""}`}>
+    <article className={`clients-summary-card ${tone ? `clients-summary-card--${tone}` : ""}`}>
       <p className="clients-summary-card__label">{label}</p>
       <p className={`clients-summary-card__value ${tone ? "clients-summary-card__value--money" : ""}`}>{value}</p>
-    </podium>
+    </article>
   );
 }
 
@@ -564,7 +550,7 @@ function FilterChip({
   label: string;
   value: string;
   onChange: (value: string) => void;
-  children: React.ReactNode;
+  children: ReactNode;
 }) {
   return (
     <div className="clients-filter-chip">
