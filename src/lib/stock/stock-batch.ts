@@ -65,8 +65,9 @@ export function stockBatchCardText(spec: ItemSpec, meta: { index: number; total:
     "📦 *Stock (" + meta.index + "/" + meta.total + "): " + spec.name + "*",
     "Qty: *" + qtyText(spec.opening ?? 0, pack) + "*",
   ];
-  if (spec.hsn) lines.push("HSN/SAC: *" + spec.hsn + "*" + (spec.hsnConfirmed ? "" : " _(confirm pending)_"));
-  else lines.push("HSN/SAC: *abhi nahi* — save se pehle chahiye");
+  if (spec.hsnSkipped) lines.push("HSN/SAC: *skip* — GST/invoice tab tak final nahi");
+  else if (spec.hsn) lines.push("HSN/SAC: *" + spec.hsn + "*" + (spec.hsnConfirmed ? "" : " _(confirm pending)_"));
+  else lines.push("HSN/SAC: *abhi nahi* — *Save Stock* dabayein, HSN add ya skip karein");
   if (spec.purchasePrice !== null) {
     lines.push("Purchase: " + rupees(spec.purchasePrice) + (spec.opening ? "/" + (pack.ratePer === "pack" && pack.packUnit ? pack.packUnit : spec.unit || "pcs") : ""));
     const pt = purchaseLineTotal(spec);
@@ -80,9 +81,9 @@ export function stockBatchCardText(spec: ItemSpec, meta: { index: number; total:
   if (spec.gstRate !== null) lines.push("GST: *" + spec.gstRate + "%*");
   if (spec.category) lines.push("Category: " + spec.category);
   lines.push("");
-  if (!canSave) {
-    lines.push("_*" + spec.name + "* ke liye HSN/SAC code likhiye — jaise `hsn 9401` ya seedha 8-digit code._");
-    lines.push("_Baaki items alag save ho sakte hain._");
+  if (!canSave && !spec.hsnSkipped) {
+    lines.push("_*" + spec.name + "* — *Save Stock* par HSN likhiye, category bata sakte ho, ya *Skip HSN & Save*._");
+    lines.push("_Doosre batch items par asar nahi padega._");
   } else {
     lines.push("_Badalna ho to *Edit* ya likhiye: `rate 300` · `qty 50` · `hsn 9401`_");
     lines.push("_✅ Save Stock sirf is item ke liye._");
@@ -93,11 +94,15 @@ export function stockBatchCardText(spec: ItemSpec, meta: { index: number; total:
 export type StockBatchButton = { id: string; title: string };
 
 export function stockBatchButtons(intakeId: string, itemId: string, canSave: boolean): StockBatchButton[] {
-  const buttons: StockBatchButton[] = [];
-  if (canSave) buttons.push({ id: "save_stock:" + intakeId + ":" + itemId, title: "Save Stock" });
-  buttons.push({ id: "edit_stock:" + intakeId + ":" + itemId, title: "Edit" });
-  buttons.push({ id: "cancel_stock:" + intakeId + ":" + itemId, title: "Cancel" });
-  return buttons.slice(0, 3);
+  // Keep Save visible even while a required HSN is missing. WhatsApp reply
+  // buttons do not support a disabled state, and the save handler already
+  // safely turns this into an HSN prompt instead of persisting the item.
+  void canSave;
+  return [
+    { id: "save_stock:" + intakeId + ":" + itemId, title: "Save Stock" },
+    { id: "edit_stock:" + intakeId + ":" + itemId, title: "Edit" },
+    { id: "cancel_stock:" + intakeId + ":" + itemId, title: "Cancel" },
+  ];
 }
 
 export function parseStockBatchButton(
@@ -112,6 +117,25 @@ export function parseStockBatchButton(
 
 export function hsnPromptForItem(name: string): string {
   return "*" + name + "* ke liye HSN / SAC code bataiye (4–8 digit).\n_Example: `9401` ya `hsn 9401`_";
+}
+
+/** WhatsApp reply buttons shown after Save Stock when HSN/SAC is still missing. */
+export function batchHsnChoiceButtons(): StockBatchButton[] {
+  return [
+    { id: "hsn_manual", title: "HSN likhein" },
+    { id: "hsn_category", title: "Category bataun" },
+    { id: "hsn_skip", title: "Skip HSN & Save" },
+  ];
+}
+
+export function batchSavedWithoutHsnMessage(name: string): string {
+  return (
+    "✅ *" +
+    name +
+    "* stock save ho gaya — *HSN abhi nahi hai*.\n" +
+    "GST aur tax invoice tab tak final nahi jab tak HSN add na ho.\n" +
+    "Baad mein item edit karke HSN/SAC add kar sakte ho."
+  );
 }
 
 export function batchAllDone(items: StockBatchItem[]): boolean {

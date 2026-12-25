@@ -49,9 +49,10 @@ import { stockDraftStep } from "@/lib/stock/intake-step";
 import {
   batchAllDone,
   canSaveBatchItem,
-  hsnPromptForItem,
   newBatchItem,
   parseStockBatchButton,
+  batchHsnChoiceButtons,
+  batchSavedWithoutHsnMessage,
   refreshBatchItem,
   stockBatchButtons,
   stockBatchCardText,
@@ -65,6 +66,17 @@ import { ChatError } from "@/server/errors";
 type Target = { id: string; workspaceId: string; phone: string; name: string };
 
 type NewLine = { name: string; qty: number; unit: string; rate: number | null; gstRate: number | null; unitGiven?: string };
+
+async function askBatchHsn(client: Target, name: string) {
+  await botReplyWithButtons(
+    client,
+    "*" +
+      name +
+      "* — save karne ke liye HSN/SAC chahiye.\n\nNeeche se option choose karein, ya seedha HSN code likh kar bhejiye.\n_GST aur invoice tab tak final nahi jab tak HSN confirm na ho — skip par bhi item save ho sakta hai._",
+    batchHsnChoiceButtons(),
+    { important: false, footer: "HSN likhein · Category · Skip HSN & Save" },
+  );
+}
 
 export type StockAction =
   | { op: "add_item"; spec: ItemSpec }
@@ -564,7 +576,7 @@ async function sendStockBatchCard(client: Target, intakeId: string, action: Stoc
   const text = stockBatchCardText(refreshed.spec, { index: index + 1, total, canSave });
   await botReplyWithButtons(client, text, stockBatchButtons(intakeId, refreshed.id, canSave), {
     important: false,
-    footer: canSave ? "Save / Edit / Cancel" : "Pehle HSN, phir Save",
+    footer: "Save Stock · Edit · Cancel",
   });
 }
 
@@ -574,7 +586,11 @@ async function offerItemMultiBatch(client: Target, category: string, specs: Item
   const intakeId = await startStockIntake(client, action, raw);
   await botReply(
     client,
-    "📦 *" + items.length + " products* — har ek ka alag card neeche hai." + note + "\n\nHSN/SAC ke bina koi item save nahi hoga. Ek item ka HSN missing ho to doosre phir bhi save kar sakte ho.",
+    "📦 *" +
+      items.length +
+      " products* — har ek ka alag card neeche hai." +
+      note +
+      "\n\nHar card par *Save Stock*, *Edit*, *Cancel* hain. HSN missing ho to Save par options milenge (HSN / Category / Skip HSN & Save). Ek item ka kaam doosre ko affect nahi karta.",
     false,
   );
   for (let i = 0; i < action.items.length; i += 1) {
@@ -586,7 +602,7 @@ async function offerItemMultiBatch(client: Target, category: string, specs: Item
   if (firstHsn) {
     action.focusId = firstHsn.id;
     await persistMultiBatch(intakeId, action);
-    await botReply(client, hsnPromptForItem(firstHsn.spec.name), false);
+    await askBatchHsn(client, firstHsn.spec.name);
   }
 }
 
@@ -610,24 +626,38 @@ function applyBatchItemEdit(spec: ItemSpec, body: string): ItemSpec | null {
   return null;
 }
 
+async function commitBatchItemSave(
+  client: Target,
+  intakeId: string,
+  action: StockMultiBatchAction,
+  itemId: string,
+  spec: ItemSpec,
+): Promise<StockMultiBatchAction> {
+  await applyAction(client, { op: "add_item", spec });
+  const saved = action.items.map((row) =>
+    row.id === itemId ? { ...refreshBatchItem({ ...row, spec }), status: "saved" as const } : row,
+  );
+  const next = { ...action, items: saved, focusId: undefined };
+  await persistMultiBatch(intakeId, next);
+  const msg = spec.hsnSkipped ? batchSavedWithoutHsnMessage(spec.name) : "✅ *" + spec.name + "* stock save ho gaya.";
+  await botReply(client, msg, false);
+  if (batchAllDone(next.items)) await botReply(client, "✅ Batch poora — sab items process ho gaye.", false);
+  return next;
+}
+
 async function saveReadyBatchItems(client: Target, intakeId: string, pending: StockIntake): Promise<"handled"> {
   let action = pending.action as StockMultiBatchAction;
   const open = action.items.filter((row) => row.status !== "saved" && row.status !== "cancelled");
   const ready = open.filter((row) => canSaveBatchItem(row.spec));
   for (const row of ready) {
-    await applyAction(client, { op: "add_item", spec: row.spec });
-    await botReply(client, "✅ *" + row.spec.name + "* stock save ho gaya.", false);
-    action = {
-      ...action,
-      items: action.items.map((item) => (item.id === row.id ? { ...refreshBatchItem(item), status: "saved" as const } : item)),
-    };
+    action = await commitBatchItemSave(client, intakeId, action, row.id, row.spec);
   }
   const stillOpen = action.items.filter((row) => row.status !== "saved" && row.status !== "cancelled");
   const needField = stillOpen.find((row) => !canSaveBatchItem(row.spec));
   if (needField) {
     action = { ...action, focusId: needField.id };
     await persistMultiBatch(intakeId, action);
-    await botReply(client, hsnPromptForItem(needField.spec.name), false);
+    await askBatchHsn(client, needField.spec.name);
     const idx = action.items.findIndex((row) => row.id === needField.id);
     await sendStockBatchCard(client, intakeId, action, needField, idx);
     return "handled";
@@ -676,24 +706,52 @@ async function handleStockMultiBatch(
     }
     if (btn.kind === "save") {
       if (!canSaveBatchItem(item.spec)) {
-        action.focusId = item.id;
+        const withPhase = { ...item.spec, hsnPhase: item.spec.hsnPhase || "options" };
+        action = {
+          ...action,
+          focusId: item.id,
+          items: action.items.map((row) => (row.id === btn.itemId ? { ...row, spec: withPhase } : row)),
+        };
         await persistMultiBatch(intake.id, action);
-        await botReply(client, hsnPromptForItem(item.spec.name), false);
+        await askBatchHsn(client, item.spec.name);
         return "handled";
       }
-      await applyAction(client, { op: "add_item", spec: item.spec });
-      action = {
-        ...action,
-        items: action.items.map((row) => (row.id === btn.itemId ? { ...refreshBatchItem(row), status: "saved" as const } : row)),
-      };
-      await persistMultiBatch(intake.id, action);
-      await botReply(client, "✅ *" + item.spec.name + "* stock save ho gaya.", false);
-      if (batchAllDone(action.items)) await botReply(client, "✅ Batch poora — sab items process ho gaye.", false);
+      await commitBatchItemSave(client, intake.id, action, btn.itemId, item.spec);
       return "handled";
     }
   }
 
   let action = pending.action;
+  const hsnChoice = body.trim();
+  if (/^hsn_(manual|category|skip)$/.test(hsnChoice)) {
+    const targetId = action.focusId ?? action.items.find((row) => row.status !== "saved" && row.status !== "cancelled")?.id;
+    const item = targetId ? action.items.find((row) => row.id === targetId) : undefined;
+    if (item && item.status !== "saved" && item.status !== "cancelled") {
+      const hsnTurn = applySpecHsnReply({ ...item.spec, hsnPhase: item.spec.hsnPhase || "options" }, hsnChoice);
+      if (hsnTurn) {
+        const nextItem = refreshBatchItem({ ...item, spec: hsnTurn.spec });
+        if (hsnTurn.spec.hsnSkipped && canSaveBatchItem(hsnTurn.spec)) {
+          await commitBatchItemSave(client, intake.id, action, targetId!, hsnTurn.spec);
+          return "handled";
+        }
+        action = {
+          ...action,
+          items: action.items.map((row) => (row.id === targetId ? nextItem : row)),
+          focusId: targetId,
+        };
+        await persistMultiBatch(intake.id, action);
+        if (hsnTurn.buttons) {
+          await botReplyWithButtons(client, hsnTurn.reply, batchHsnChoiceButtons(), {
+            important: false,
+            footer: "HSN likhein · Category · Skip HSN & Save",
+          });
+        } else {
+          await botReply(client, hsnTurn.reply, false);
+        }
+        return "handled";
+      }
+    }
+  }
   const targetId = action.focusId ?? action.items.find((row) => row.status === "needs_hsn")?.id;
   if (!targetId) return "unclear";
   const item = action.items.find((row) => row.id === targetId);
@@ -706,11 +764,15 @@ async function handleStockMultiBatch(
     items: action.items.map((row) => (row.id === targetId ? nextItem : row)),
     focusId: nextItem.status === "needs_hsn" ? nextItem.id : undefined,
   };
+  if (nextSpec.hsnSkipped && canSaveBatchItem(nextSpec)) {
+    await commitBatchItemSave(client, intake.id, action, targetId, nextSpec);
+    return "handled";
+  }
   await persistMultiBatch(intake.id, action);
   const idx = action.items.findIndex((row) => row.id === targetId);
   await sendStockBatchCard(client, intake.id, action, nextItem, idx);
   if (nextItem.status === "needs_hsn" && !canSaveBatchItem(nextSpec)) {
-    await botReply(client, hsnPromptForItem(nextSpec.name), false);
+    await askBatchHsn(client, nextSpec.name);
   }
   return "handled";
 }
@@ -922,13 +984,12 @@ export async function handleStockIntake(client: Target, intake: { id: string; pa
     if (multi === "unclear") {
       const action = pending.action as StockMultiBatchAction;
       const need = action.items.find((row) => row.status !== "saved" && row.status !== "cancelled" && !canSaveBatchItem(row.spec));
-      await botReply(
-        client,
-        need
-          ? hsnPromptForItem(need.spec.name) + "\n\n_Ya item card par *Save Stock* / *Edit* use karein — naya item shuru karne ke liye pehle is batch ko poora karein._"
-          : "Har item par *Save Stock* dabayein, ya missing detail likhiye (jaise `hsn 9401`).",
-        false,
-      );
+      if (need) {
+        await botReply(client, "_Pehle is batch ko poora karein — naya item alag se mat shuru karein._", false);
+        await askBatchHsn(client, need.spec.name);
+      } else {
+        await botReply(client, "Har item par *Save Stock* dabayein, ya missing detail likhiye (jaise `hsn 9401`).", false);
+      }
       return "handled";
     }
     return multi;

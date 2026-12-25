@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { canSaveBatchItem, purchaseLineTotal, saleLineTotal } from "./stock-batch";
+import { applySpecHsnReply } from "@/lib/accounting/hsn-flow";
+import { batchHsnChoiceButtons, canSaveBatchItem, purchaseLineTotal, saleLineTotal, stockBatchButtons } from "./stock-batch";
 import { readHinglishStockClause, readMultiStockAdds, splitStockProductClauses } from "./multi-add";
 import { readStockCommand } from "./parse";
 
@@ -45,4 +46,21 @@ test("HSN blocks single batch item save until provided", () => {
   assert.equal(canSaveBatchItem(spec), false);
   const withHsn = { ...spec, hsn: "9401", hsnConfirmed: true };
   assert.equal(canSaveBatchItem(withHsn), true);
+  assert.equal(canSaveBatchItem({ ...spec, hsnSkipped: true }), true);
+});
+
+test("batch cards keep Save Stock visible when HSN is required", () => {
+  const buttons = stockBatchButtons("intake123", "item123", false);
+  assert.deepEqual(buttons.map((button) => button.title), ["Save Stock", "Edit", "Cancel"]);
+});
+
+test("Save without HSN: hsn_skip settles only that item for save", () => {
+  const spec = readHinglishStockClause("cooler 5 pcs purchase pada 500 sale 600")!;
+  assert.ok(spec);
+  assert.equal(canSaveBatchItem(spec), false);
+  const skipped = applySpecHsnReply({ ...spec, hsnPhase: "options" }, "hsn_skip");
+  assert.ok(skipped);
+  assert.equal(skipped.spec.hsnSkipped, true);
+  assert.equal(canSaveBatchItem(skipped.spec), true);
+  assert.equal(batchHsnChoiceButtons().length, 3);
 });
