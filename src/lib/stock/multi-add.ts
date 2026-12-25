@@ -2,6 +2,7 @@ import { cleanItemName } from "./match";
 import { readNaturalItem } from "./natural";
 import { applySpecEdit, isFillerItemName, readAddIntent, readMultiLineAddItems, type ItemSpec } from "./parse";
 import { looseUnit } from "./natural";
+import { explicitItemCategory, sanitizeStockCategory } from "./stock-batch";
 
 const RUPEE = "(?:rs\\.?|₹|rupees?|rupes|rupaye?|rupay|rupiya)";
 
@@ -105,6 +106,7 @@ export function readHinglishStockClause(line: string): ItemSpec | null {
   if (rawToken.length >= 2 && !isFillerItemName(rawToken)) {
     spec.name = cleanItemName(rawToken);
   }
+  spec.category = explicitItemCategory(line) || sanitizeStockCategory(spec.category || "");
   if (totals.hsn) spec = { ...spec, hsn: totals.hsn, hsnConfirmed: true };
   if (totals.gstRate !== null) spec = { ...spec, gstRate: totals.gstRate };
   const qty = spec.opening ?? 0;
@@ -121,10 +123,18 @@ export function readHinglishStockClause(line: string): ItemSpec | null {
   return spec;
 }
 
+function scrubBatchCategory(batch: { category: string; specs: ItemSpec[] }): { category: string; specs: ItemSpec[] } {
+  const names = batch.specs.map((spec) => spec.name);
+  return {
+    category: sanitizeStockCategory(batch.category, names),
+    specs: batch.specs.map((spec) => ({ ...spec, category: sanitizeStockCategory(spec.category || "", names) })),
+  };
+}
+
 /** All stock products in one message (newline or inline Hinglish lists). */
 export function readMultiStockAdds(text: string): { category: string; specs: ItemSpec[] } | null {
   const multiline = readMultiLineAddItems(text);
-  if (multiline && multiline.specs.length >= 2) return multiline;
+  if (multiline && multiline.specs.length >= 2) return scrubBatchCategory(multiline);
   const clauses = splitStockProductClauses(text);
   if (clauses.length < 2) return null;
   const specs: ItemSpec[] = [];
@@ -134,6 +144,7 @@ export function readMultiStockAdds(text: string): { category: string; specs: Ite
   }
   if (specs.length < 2) return null;
   const intro = readAddIntent(text.replace(/\s+/g, " "));
-  const category = intro.add && intro.rest ? cleanItemName(intro.rest) : "";
-  return { category, specs };
+  const names = specs.map((spec) => spec.name);
+  const category = intro.add && intro.rest ? sanitizeStockCategory(cleanItemName(intro.rest), names) : "";
+  return scrubBatchCategory({ category, specs });
 }

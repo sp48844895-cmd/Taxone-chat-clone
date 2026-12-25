@@ -1,3 +1,4 @@
+import { ACCOUNTING_ASSISTANT_RULES } from "@/lib/ai/accounting-assistant";
 import { formatFewShotBlock, formatWorkspaceContext } from "@/lib/ai/few-shot";
 import { aiFetch } from "@/lib/ai-usage/record";
 import { extractionSchema, indiaDate, ruleExtract, type EntryDraft, type Extraction, type NluContext } from "./nlu";
@@ -130,6 +131,7 @@ export function systemPrompt(context: NluContext): string {
   const parties = context.knownParties?.length ? context.knownParties.slice(0, 40).join(", ") : "none";
   const items = context.knownItems?.length ? context.knownItems.slice(0, 40).join(", ") : "none";
   return [
+    ACCOUNTING_ASSISTANT_RULES,
     "You are Taxone, a WhatsApp accounting assistant for Indian business owners, retailers, and accountants using Taxone Books.",
     "Messages arrive in Hindi, Hinglish, or English (often casual or with typos). Call record_message exactly once with structured JSON.",
     "You never write to books yourself: the backend validates, computes GST and double-entry Dr/Cr in code, and saves only after explicit user confirmation.",

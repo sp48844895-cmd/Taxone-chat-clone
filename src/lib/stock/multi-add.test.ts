@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { applySpecHsnReply } from "@/lib/accounting/hsn-flow";
-import { batchHsnChoiceButtons, canSaveBatchItem, purchaseLineTotal, saleLineTotal, stockBatchButtons } from "./stock-batch";
+import { canSaveBatchItem, purchaseLineTotal, saleLineTotal, stockBatchButtons } from "./stock-batch";
 import { readHinglishStockClause, readMultiStockAdds, splitStockProductClauses } from "./multi-add";
 import { readStockCommand } from "./parse";
 
@@ -54,13 +53,9 @@ test("batch cards keep Save Stock visible when HSN is required", () => {
   assert.deepEqual(buttons.map((button) => button.title), ["Save Stock", "Edit", "Cancel"]);
 });
 
-test("Save without HSN: hsn_skip settles only that item for save", () => {
-  const spec = readHinglishStockClause("cooler 5 pcs purchase pada 500 sale 600")!;
-  assert.ok(spec);
-  assert.equal(canSaveBatchItem(spec), false);
-  const skipped = applySpecHsnReply({ ...spec, hsnPhase: "options" }, "hsn_skip");
-  assert.ok(skipped);
-  assert.equal(skipped.spec.hsnSkipped, true);
-  assert.equal(canSaveBatchItem(skipped.spec), true);
-  assert.equal(batchHsnChoiceButtons().length, 3);
+test("multi-stock sentence leftover is not a category", () => {
+  const batch = readMultiStockAdds(USER_MSG);
+  assert.ok(batch);
+  assert.equal(batch!.category, "");
+  for (const spec of batch!.specs) assert.equal(spec.category, "");
 });

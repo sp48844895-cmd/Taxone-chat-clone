@@ -1,3 +1,5 @@
+import { GOLD_ASSISTANT_EXAMPLES } from "./accounting-assistant";
+
 export type FewShotFlow = "voucher" | "stock" | "money" | "report" | "confirm";
 
 export type FewShotExample = {
@@ -243,6 +245,8 @@ export const FEW_SHOT_EXAMPLES: readonly FewShotExample[] = [
     input: "rehne do mat banao",
     output: { action: "cancel" },
   },
+
+  ...GOLD_ASSISTANT_EXAMPLES,
 ];
 
 export function getFewShotExamples(flows: FewShotFlow | FewShotFlow[]): FewShotExample[] {

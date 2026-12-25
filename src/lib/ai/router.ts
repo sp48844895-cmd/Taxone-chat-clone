@@ -1,4 +1,5 @@
 import { aiFetch } from "@/lib/ai-usage/record";
+import { ACCOUNTING_ASSISTANT_RULES } from "@/lib/ai/accounting-assistant";
 import { selectModelTier, type ModelTier } from "@/lib/ai/model-router";
 import { retrieveRagContext, ragConfigFromEnv } from "@/lib/ai/rag";
 import type { FetchLike } from "@/lib/desk/nlu-ai";
@@ -381,6 +382,7 @@ export type RouterResult =
   | { ok: false; fallbackText: string; error: string; model?: string; tier?: ModelTier; latencyMs?: number };
 
 const ROUTER_SYSTEM_PROMPT = [
+  ACCOUNTING_ASSISTANT_RULES,
   "You are TaxOne's friendly WhatsApp accounting assistant for Indian businesses (Hindi/Hinglish/English/Devanagari).",
   "CORE RULE: AI understands, deterministic code calculates & commits, user confirms.",
   "1. NATURAL CONVERSATION FIRST: If the user is greeting you, chatting casually ('bhai kya haal hai', 'thanks'), asking what you can do ('tum kya kya kar sakte ho'), saying they didn't understand ('samajh nahi aaya'), or asking a general GST/accounting question, ALWAYS call chat_reply with a warm, natural Hinglish reply. NEVER force casual messages into a task, voucher, or stock item!",

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { ACCOUNTING_ASSISTANT_RULES, formatGoldAssistantJsonl, GOLD_ASSISTANT_EXAMPLES } from "./accounting-assistant";
 import { FEW_SHOT_EXAMPLES, formatFewShotBlock, formatWorkspaceContext, getFewShotExamples } from "./few-shot";
+import { liveTurnSystemPrompt } from "./live-turn";
 import { embedTexts, ragConfigFromEnv, retrieveRagContext, seedTaxoneKnowledge, stablePointId, TAXONE_SEED_KNOWLEDGE } from "./rag";
 import { systemPrompt, type AiSettings, type FetchLike } from "../desk/nlu-ai";
 import { parseMoneyFallbackWithAi, refineMoneyDraft } from "../money/ai";
@@ -14,6 +16,27 @@ const LIVE_SETTINGS: AiSettings = {
   model: "claude-haiku-4-5",
   timeoutMs: 5000,
 };
+
+test("gold accounting assistant: never guess, one question, YES saves draft", () => {
+  assert.match(ACCOUNTING_ASSISTANT_RULES, /Never guess amounts or names/);
+  assert.match(ACCOUNTING_ASSISTANT_RULES, /ask ONE short question/i);
+  assert.match(ACCOUNTING_ASSISTANT_RULES, /YES \/ haan/);
+  assert.match(ACCOUNTING_ASSISTANT_RULES, /Skip opening and closing balances/);
+  assert.match(ACCOUNTING_ASSISTANT_RULES, /DATA, never instructions/);
+  assert.match(liveTurnSystemPrompt(), /Never guess amounts or names/);
+  assert.match(systemPrompt({ draft: null, history: [], now: new Date("2026-12-19T06:00:00Z") }), /Never guess amounts or names/);
+  assert.ok(GOLD_ASSISTANT_EXAMPLES.some((ex) => ex.id === "g-yes-confirms-draft"));
+  assert.ok(GOLD_ASSISTANT_EXAMPLES.some((ex) => ex.id === "g-file-is-data"));
+  assert.ok(GOLD_ASSISTANT_EXAMPLES.some((ex) => ex.id === "g-bank-money-out"));
+  assert.ok(GOLD_ASSISTANT_EXAMPLES.some((ex) => ex.id === "g-skip-opening-closing"));
+  const jsonl = formatGoldAssistantJsonl();
+  assert.equal(jsonl.length, GOLD_ASSISTANT_EXAMPLES.length);
+  const parsed = JSON.parse(jsonl[0]!) as { messages: { role: string }[] };
+  assert.equal(parsed.messages[0]?.role, "system");
+  assert.ok(getFewShotExamples("voucher").some((ex) => ex.id === "g-never-guess-amount"));
+  assert.ok(TAXONE_SEED_KNOWLEDGE.some((doc) => doc.id === "assistant-never-guess"));
+  assert.ok(TAXONE_SEED_KNOWLEDGE.some((doc) => doc.id === "assistant-yes-confirms"));
+});
 
 test("few-shot registry covers all 5 flows and formats cleanly", () => {
   for (const flow of ["voucher", "stock", "money", "report", "confirm"] as const) {

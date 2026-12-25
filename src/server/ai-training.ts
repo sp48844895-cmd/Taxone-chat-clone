@@ -1,4 +1,5 @@
 import { Prisma } from "@prisma/client";
+import { ACCOUNTING_ASSISTANT_RULES } from "@/lib/ai/accounting-assistant";
 import type { FewShotFlow } from "@/lib/ai/few-shot";
 import { ragConfigFromEnv, upsertKnowledge } from "@/lib/ai/rag";
 import { prisma } from "@/lib/db";
@@ -36,11 +37,11 @@ export type TrainingDatasetStats = {
 };
 
 const FLOW_SYSTEM_PROMPTS: Record<string, string> = {
-  voucher: "You are Taxone, a WhatsApp accounting assistant for Indian small businesses. Extract structured voucher JSON from Hinglish/Hindi/English messages.",
-  stock: "You are Taxone, a WhatsApp stock & inventory assistant for Indian shop owners. Extract structured stock item/movement JSON from Hinglish/Hindi/English messages.",
-  money: "You are Taxone, a WhatsApp income & expense assistant for Indian shop owners. Extract structured income/expense JSON from Hinglish/Hindi/English messages.",
-  report: "You are Taxone, a WhatsApp accounting report assistant. Identify the requested report intent and filters in structured JSON.",
-  confirm: "You are Taxone, a WhatsApp assistant. Classify natural Hinglish confirmation, edit, or cancel replies into structured JSON.",
+  voucher: ACCOUNTING_ASSISTANT_RULES + "\nExtract structured voucher JSON from Hinglish/Hindi/English messages. Save only after YES.",
+  stock: ACCOUNTING_ASSISTANT_RULES + "\nExtract structured stock item/movement JSON. Stock needs item + quantity. Never invent qty.",
+  money: ACCOUNTING_ASSISTANT_RULES + "\nExtract structured income/expense JSON. Amount and a note are required.",
+  report: ACCOUNTING_ASSISTANT_RULES + "\nIdentify the requested report intent and filters in structured JSON. Never invent balances.",
+  confirm: ACCOUNTING_ASSISTANT_RULES + "\nYES/haan/ok confirms the waiting draft. It is never a new stock-add. no/nahi cancels.",
 };
 
 /**

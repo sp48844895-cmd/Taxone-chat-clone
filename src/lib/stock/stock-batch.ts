@@ -4,10 +4,50 @@ import { openingStockValue, stockDraftStep } from "./intake-step";
 import type { ItemSpec } from "./parse";
 import { qtyText, specPack } from "./report";
 
+const STOCKISH_CATEGORY = /\b(purchase|sale|pada|pade|pcs?|rs\.?|rupees?|rupaye|stock|add|karunga|sele|mujhe|qty|quantity|per|pc)\b/i;
+const MAX_CATEGORY_LEN = 32;
+
+/** True when the string is a short, explicit product category — not a leftover sentence. */
+export function isPlausibleStockCategory(value: string, otherNames: string[] = []): boolean {
+  const text = value.trim().replace(/\s+/g, " ");
+  if (!text) return false;
+  if (text.length > MAX_CATEGORY_LEN) return false;
+  if (/\d/.test(text)) return false;
+  if (/[.,;:!?]/.test(text)) return false;
+  if (text.split(" ").length > 3) return false;
+  if (STOCKISH_CATEGORY.test(text)) return false;
+  const lower = text.toLowerCase();
+  for (const name of otherNames) {
+    const n = name.trim().toLowerCase();
+    if (n && (lower === n || (n.length >= 3 && lower.includes(n)))) return false;
+  }
+  return true;
+}
+
+export function sanitizeStockCategory(value: string, otherNames: string[] = []): string {
+  return isPlausibleStockCategory(value, otherNames) ? value.trim().replace(/\s+/g, " ") : "";
+}
+
+export function explicitItemCategory(clause: string): string {
+  const m = clause.match(/\b(?:category|cat)\s*[:=]?\s+([A-Za-z][\w&-]{1,20}(?:\s+[A-Za-z][\w&-]{1,20})?)\b/i);
+  return m ? sanitizeStockCategory(m[1]!) : "";
+}
+
+export type BatchHsnState =
+  | "idle"
+  | "awaiting_hsn_choice"
+  | "awaiting_hsn_code"
+  | "awaiting_category"
+  | "awaiting_hsn_confirmation"
+  | "ready_to_save"
+  | "saved"
+  | "cancelled";
+
 export type StockBatchItem = {
   id: string;
   spec: ItemSpec;
   status: "needs_hsn" | "ready" | "saved" | "cancelled";
+  hsnState?: BatchHsnState;
 };
 
 export type StockMultiBatchAction = {
@@ -16,14 +56,19 @@ export type StockMultiBatchAction = {
   items: StockBatchItem[];
   /** When waiting for HSN on one product. */
   focusId?: string;
+  /** Item currently being edited via the Edit button. */
+  editId?: string;
+  /** Last inbound WhatsApp message id (idempotency). */
+  lastEventId?: string;
 };
 
 export function newBatchItemId(): string {
   return Math.random().toString(36).slice(2, 10);
 }
 
-export function newBatchItem(spec: ItemSpec): StockBatchItem {
-  return { id: newBatchItemId(), spec, status: batchItemStatus(spec) };
+export function newBatchItem(spec: ItemSpec, id?: string): StockBatchItem {
+  const status = batchItemStatus(spec);
+  return { id: id || newBatchItemId(), spec, status, hsnState: status === "ready" ? "ready_to_save" : "idle" };
 }
 
 export function stockBatchHsnSettled(spec: ItemSpec): boolean {
@@ -65,9 +110,9 @@ export function stockBatchCardText(spec: ItemSpec, meta: { index: number; total:
     "📦 *Stock (" + meta.index + "/" + meta.total + "): " + spec.name + "*",
     "Qty: *" + qtyText(spec.opening ?? 0, pack) + "*",
   ];
-  if (spec.hsnSkipped) lines.push("HSN/SAC: *skip* — GST/invoice tab tak final nahi");
-  else if (spec.hsn) lines.push("HSN/SAC: *" + spec.hsn + "*" + (spec.hsnConfirmed ? "" : " _(confirm pending)_"));
-  else lines.push("HSN/SAC: *abhi nahi* — *Save Stock* dabayein, HSN add ya skip karein");
+  if (spec.hsnSkipped) lines.push("HSN/SAC: skip");
+  else if (spec.hsn) lines.push("HSN/SAC: *" + spec.hsn + "*");
+  else lines.push("HSN/SAC: —");
   if (spec.purchasePrice !== null) {
     lines.push("Purchase: " + rupees(spec.purchasePrice) + (spec.opening ? "/" + (pack.ratePer === "pack" && pack.packUnit ? pack.packUnit : spec.unit || "pcs") : ""));
     const pt = purchaseLineTotal(spec);
@@ -79,15 +124,9 @@ export function stockBatchCardText(spec: ItemSpec, meta: { index: number; total:
     if (st !== null && (spec.opening ?? 0) > 1) lines.push("Total selling value: *" + rupees(st) + "*");
   }
   if (spec.gstRate !== null) lines.push("GST: *" + spec.gstRate + "%*");
-  if (spec.category) lines.push("Category: " + spec.category);
-  lines.push("");
-  if (!canSave && !spec.hsnSkipped) {
-    lines.push("_*" + spec.name + "* — *Save Stock* par HSN likhiye, category bata sakte ho, ya *Skip HSN & Save*._");
-    lines.push("_Doosre batch items par asar nahi padega._");
-  } else {
-    lines.push("_Badalna ho to *Edit* ya likhiye: `rate 300` · `qty 50` · `hsn 9401`_");
-    lines.push("_✅ Save Stock sirf is item ke liye._");
-  }
+  const category = sanitizeStockCategory(spec.category || "", [spec.name]);
+  if (category) lines.push("Category: " + category);
+  void canSave;
   return lines.join("\n");
 }
 
@@ -116,7 +155,10 @@ export function parseStockBatchButton(
 }
 
 export function hsnPromptForItem(name: string): string {
-  return "*" + name + "* ke liye HSN / SAC code bataiye (4–8 digit).\n_Example: `9401` ya `hsn 9401`_";
+  return (
+    name +
+    " ka HSN/SAC code bata dijiye.\nNahi pata ho to category bata sakte hain, ya ‘Skip HSN & Save’ se abhi save kar sakte hain."
+  );
 }
 
 /** WhatsApp reply buttons shown after Save Stock when HSN/SAC is still missing. */
@@ -129,13 +171,7 @@ export function batchHsnChoiceButtons(): StockBatchButton[] {
 }
 
 export function batchSavedWithoutHsnMessage(name: string): string {
-  return (
-    "✅ *" +
-    name +
-    "* stock save ho gaya — *HSN abhi nahi hai*.\n" +
-    "GST aur tax invoice tab tak final nahi jab tak HSN add na ho.\n" +
-    "Baad mein item edit karke HSN/SAC add kar sakte ho."
-  );
+  return "✅ " + name + " stock mein save ho gaya. HSN baad mein edit karke add kar sakte hain.";
 }
 
 export function batchAllDone(items: StockBatchItem[]): boolean {

@@ -160,11 +160,11 @@ export async function handleCustomerText(
   const userRole: WhatsAppRoleValue = await resolveWhatsAppRole(client.workspaceId, client.phone);
   const earlyIntake = await openIntake(client.id);
   if (earlyIntake && isStockMultiBatchIntake(earlyIntake.parsed)) {
-    const outcome = await handleStockIntake(client, earlyIntake, body);
+    const outcome = await handleStockIntake(client, earlyIntake, body, undefined, waMessageId);
     if (outcome !== "unrelated") return;
   }
   if (parseStockBatchButton(body) && earlyIntake && isStockIntake(earlyIntake.parsed)) {
-    await handleStockIntake(client, earlyIntake, body);
+    await handleStockIntake(client, earlyIntake, body, undefined, waMessageId);
     return;
   }
   const multiStockMsg = readMultiStockAdds(body);
@@ -248,7 +248,7 @@ export async function handleCustomerText(
     return;
   }
   if (intake && isStockIntake(intake.parsed)) {
-    const outcome = await handleStockIntake(client, intake, body);
+    const outcome = await handleStockIntake(client, intake, body, undefined, waMessageId);
     if (outcome !== "unrelated") {
       return;
     }
