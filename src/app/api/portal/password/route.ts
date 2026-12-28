@@ -5,7 +5,7 @@ import { prisma } from "@/lib/db";
 import { fieldError } from "@/lib/validators";
 import { hashPassword } from "@/server/auth";
 import { handle, jsonError, requireAuth } from "@/server/http";
-import { acceptPortalToken, sendPortalInvite } from "@/server/portal";
+import { acceptPortalToken, clientForPasswordReset, sendPortalInvite } from "@/server/portal";
 
 const setSchema = z.object({ action: z.literal("set"), token: z.string().min(10), password: z.string().min(8).max(200) });
 const forgotSchema = z.object({ action: z.literal("forgot"), email: z.string().email() });
@@ -24,7 +24,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true });
     }
     if (parsed.data.action === "forgot") {
-      const client = await prisma.client.findFirst({ where: { email: parsed.data.email.toLowerCase() } });
+      const client = await clientForPasswordReset(parsed.data.email.toLowerCase());
       if (client) {
         await sendPortalInvite(client.workspaceId, client.id);
       }

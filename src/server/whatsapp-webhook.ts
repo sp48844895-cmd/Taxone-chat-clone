@@ -4,6 +4,7 @@ import { unstable_rethrow } from "next/navigation";
 import { NextResponse } from "next/server";
 
 import { parseWebhook } from "@/lib/whatsapp/parse";
+import { gateWebhook } from "@/lib/security/webhook-policy";
 import { verifyMetaSignature } from "@/lib/whatsapp/signature";
 import { normalizePhone } from "@/lib/phone";
 import { prisma } from "@/lib/db";
@@ -32,7 +33,16 @@ export async function verifyWhatsappWebhook(request: Request): Promise<Response>
 export async function receiveWhatsappWebhook(request: Request): Promise<Response> {
   const raw = await request.text();
   const runtime = await loadWhatsappRuntime();
-  if (runtime.appSecret) {
+  const gate = gateWebhook({
+    mode: runtime.mode,
+    hasAppSecret: Boolean(runtime.appSecret),
+    production: process.env.NODE_ENV === "production",
+  });
+  if (!gate.accept) {
+    console.error(gate.reason);
+    return new Response("Webhook not configured", { status: gate.status });
+  }
+  if (gate.verify) {
     const signature = request.headers.get("x-hub-signature-256");
     if (!verifyMetaSignature(raw, signature, runtime.appSecret)) {
       return new Response("Invalid signature", { status: 401 });

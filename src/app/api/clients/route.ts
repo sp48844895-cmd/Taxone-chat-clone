@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { clientSchema, fieldError } from "@/lib/validators";
 import { viewerFrom } from "@/server/access";
 import { createClient, listClients } from "@/server/chat";
-import { handle, jsonError, requireAuth } from "@/server/http";
+import { handle, jsonError, requireAuth, requireStaff } from "@/server/http";
 
 export async function GET() {
   return handle(async () => {
@@ -17,7 +17,7 @@ export async function GET() {
 
 export async function POST(request: Request) {
   return handle(async () => {
-    const auth = await requireAuth();
+    const auth = await requireStaff();
     if (!auth.ok) {
       return auth.response;
     }

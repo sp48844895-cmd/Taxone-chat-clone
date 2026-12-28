@@ -5,6 +5,7 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { indiaDate } from "@/lib/desk/nlu";
 import { readPeriod } from "@/lib/desk/period";
+import { cashAndBankFrom, LIVE_VOUCHER } from "@/lib/accounting/balances";
 import { allocateBillsFifo, round2 } from "@/lib/accounting/engine";
 import { isFixedAssetLedger } from "@/lib/accounting/transaction-flow";
 import { alignedBlock, clip } from "@/lib/desk/table";
@@ -139,8 +140,8 @@ export async function checkLowStockAlerts(clientId: string, itemIds?: string[]):
 export async function computeCashAndBankBalances(clientId: string): Promise<{ cash: number; bank: number }> {
   const [vouchers, money] = await Promise.all([
     prisma.voucherDraft.findMany({
-      where: { clientId, status: { not: "CANCELLED" } },
-      select: { kind: true, amount: true, accountLedger: true, partyLedger: true, ledgerEntries: true },
+      where: { clientId, ...LIVE_VOUCHER },
+      select: { kind: true, amount: true, accountLedger: true, partyLedger: true, ledgerEntries: true, status: true, reversesId: true },
     }),
     prisma.moneyEntry.findMany({
       where: { clientId },
@@ -148,54 +149,7 @@ export async function computeCashAndBankBalances(clientId: string): Promise<{ ca
     }),
   ]);
 
-  let cash = 0;
-  let bank = 0;
-
-  for (const v of vouchers) {
-    const amt = Number(v.amount || 0);
-    if (!Number.isFinite(amt) || amt <= 0) continue;
-
-    // Prefer exact double-entry lines when recorded
-    if (Array.isArray(v.ledgerEntries) && v.ledgerEntries.length > 0) {
-      for (const rawLine of v.ledgerEntries as Array<{ ledger?: string; side?: string; amount?: number }>) {
-        const ledger = String(rawLine.ledger ?? "").toLowerCase();
-        const val = Number(rawLine.amount ?? 0);
-        const sign = rawLine.side === "DR" ? 1 : -1;
-        if (/cash/.test(ledger)) cash += sign * val;
-        else if (/bank|hdfc|sbi|icici|axis|kotak|upi/.test(ledger)) bank += sign * val;
-      }
-      continue;
-    }
-
-    const acct = (v.accountLedger || "").toLowerCase();
-    const isBank = /bank|upi|neft|rtgs|cheque/.test(acct);
-    const isCash = /cash/.test(acct);
-    if (v.kind === "RECEIPT") {
-      if (isBank) bank += amt;
-      else cash += amt;
-    } else if (v.kind === "PAYMENT") {
-      if (isBank) bank -= amt;
-      else cash -= amt;
-    } else if (v.kind === "CONTRA") {
-      const to = (v.partyLedger || "").toLowerCase();
-      if (/cash/.test(to) && isBank) {
-        cash += amt;
-        bank -= amt;
-      } else if (/bank/.test(to) && isCash) {
-        bank += amt;
-        cash -= amt;
-      }
-    }
-  }
-
-  for (const m of money) {
-    const amt = Number(m.amount || 0);
-    const sign = m.type === "INCOME" ? 1 : -1;
-    if (/bank|upi/i.test(m.mode || "")) bank += sign * amt;
-    else cash += sign * amt;
-  }
-
-  return { cash: round2(cash), bank: round2(bank) };
+  return cashAndBankFrom(vouchers, money);
 }
 
 /** Computes pending bills for a party (for FIFO adjustment on Receipt/Payment). */
@@ -207,7 +161,7 @@ export async function getPartyPendingBills(
   const vouchers = await prisma.voucherDraft.findMany({
     where: {
       clientId,
-      status: { not: "CANCELLED" },
+      ...LIVE_VOUCHER,
       partyLedger: { equals: partyName, mode: "insensitive" },
     },
     orderBy: { voucherDate: "asc" },
@@ -270,7 +224,7 @@ export async function generateAccountingReport(input: {
     const period = resolvePeriod(input.text, now, true);
     const [vouchers, money] = await Promise.all([
       prisma.voucherDraft.findMany({
-        where: { clientId: input.clientId, status: { not: "CANCELLED" }, voucherDate: { gte: period.from, lte: period.to } },
+        where: { clientId: input.clientId, ...LIVE_VOUCHER, voucherDate: { gte: period.from, lte: period.to } },
         orderBy: { createdAt: "desc" },
         take: 15,
       }),
@@ -346,7 +300,7 @@ export async function generateAccountingReport(input: {
     const vouchers = await prisma.voucherDraft.findMany({
       where: {
         clientId: input.clientId,
-        status: { not: "CANCELLED" },
+        ...LIVE_VOUCHER,
         partyLedger: { contains: partyQuery, mode: "insensitive" },
       },
       orderBy: { voucherDate: "desc" },
@@ -384,7 +338,7 @@ export async function generateAccountingReport(input: {
   if (input.kind === "receivables" || input.kind === "payables") {
     const wantReceivables = input.kind === "receivables";
     const vouchers = await prisma.voucherDraft.findMany({
-      where: { clientId: input.clientId, status: { not: "CANCELLED" } },
+      where: { clientId: input.clientId, ...LIVE_VOUCHER },
       select: { kind: true, partyLedger: true, amount: true, voucherDate: true, dueDate: true },
     });
 
@@ -485,7 +439,7 @@ export async function generateAccountingReport(input: {
     const period = resolvePeriod(input.text, now, false);
     const [vouchers, money] = await Promise.all([
       prisma.voucherDraft.findMany({
-        where: { clientId: input.clientId, status: { not: "CANCELLED" }, voucherDate: { gte: period.from, lte: period.to } },
+        where: { clientId: input.clientId, ...LIVE_VOUCHER, voucherDate: { gte: period.from, lte: period.to } },
       }),
       prisma.moneyEntry.findMany({
         where: { clientId: input.clientId, entryDate: { gte: period.from, lte: period.to } },
@@ -535,7 +489,7 @@ export async function generateAccountingReport(input: {
   if (input.kind === "balance_sheet") {
     const [{ cash, bank }, vouchers, items] = await Promise.all([
       computeCashAndBankBalances(input.clientId),
-      prisma.voucherDraft.findMany({ where: { clientId: input.clientId, status: { not: "CANCELLED" } } }),
+      prisma.voucherDraft.findMany({ where: { clientId: input.clientId, ...LIVE_VOUCHER } }),
       prisma.stockItem.findMany({ where: { clientId: input.clientId }, include: { moves: { select: { type: true, qty: true } } } }),
     ]);
 
@@ -612,7 +566,7 @@ export async function generateAccountingReport(input: {
     const vouchers = await prisma.voucherDraft.findMany({
       where: {
         clientId: input.clientId,
-        status: { not: "CANCELLED" },
+        ...LIVE_VOUCHER,
         kind: { in: ["SALES", "PURCHASE", "CREDIT_NOTE", "DEBIT_NOTE"] },
         voucherDate: { gte: period.from, lte: period.to },
       },
@@ -654,10 +608,10 @@ export async function generateAccountingReport(input: {
 
   // daily_summary
   const [dayVouchers, dayMoney, { cash, bank }, allVouchers] = await Promise.all([
-    prisma.voucherDraft.findMany({ where: { clientId: input.clientId, status: { not: "CANCELLED" }, voucherDate: today } }),
+    prisma.voucherDraft.findMany({ where: { clientId: input.clientId, ...LIVE_VOUCHER, voucherDate: today } }),
     prisma.moneyEntry.findMany({ where: { clientId: input.clientId, entryDate: today } }),
     computeCashAndBankBalances(input.clientId),
-    prisma.voucherDraft.findMany({ where: { clientId: input.clientId, status: { not: "CANCELLED" } }, select: { kind: true, partyLedger: true, amount: true, voucherDate: true } }),
+    prisma.voucherDraft.findMany({ where: { clientId: input.clientId, ...LIVE_VOUCHER }, select: { kind: true, partyLedger: true, amount: true, voucherDate: true } }),
   ]);
   let sales = 0;
   let receipts = 0;
@@ -708,7 +662,7 @@ export async function buildPaymentReminderText(clientId: string, businessName: s
   const vouchers = await prisma.voucherDraft.findMany({
     where: {
       clientId,
-      status: { not: "CANCELLED" },
+      ...LIVE_VOUCHER,
       ...(partyQuery ? { partyLedger: { contains: partyQuery.trim(), mode: "insensitive" } } : {}),
     },
     select: { kind: true, partyLedger: true, amount: true, voucherDate: true, voucherNumber: true },

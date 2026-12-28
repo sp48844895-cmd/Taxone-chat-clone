@@ -24,6 +24,23 @@ export async function requireAuth(): Promise<
   }
 }
 
+/**
+ * For anything that changes data. A portal (CLIENT) login is read-only: it may
+ * look at its own books but never create, edit or delete through the API.
+ */
+export async function requireStaff(): Promise<
+  { ok: true; ctx: AuthContext } | { ok: false; response: NextResponse }
+> {
+  const auth = await requireAuth();
+  if (!auth.ok) {
+    return auth;
+  }
+  if (auth.ctx.role === "CLIENT") {
+    return { ok: false, response: jsonError("Only your accountant can change this.", 403) };
+  }
+  return auth;
+}
+
 export async function requireAdmin(): Promise<
   { ok: true; ctx: AuthContext } | { ok: false; response: NextResponse }
 > {

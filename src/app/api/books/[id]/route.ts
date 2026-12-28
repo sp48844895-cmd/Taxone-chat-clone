@@ -4,7 +4,7 @@ import { z } from "zod";
 import { fieldError } from "@/lib/validators";
 import { viewerFrom } from "@/server/access";
 import { bookDetail, deleteVoucher } from "@/server/books";
-import { handle, jsonError, requireAuth } from "@/server/http";
+import { handle, jsonError, requireAuth, requireStaff } from "@/server/http";
 
 const actionSchema = z.object({ action: z.enum(["delete"]) });
 
@@ -21,7 +21,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
 
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   return handle(async () => {
-    const auth = await requireAuth();
+    const auth = await requireStaff();
     if (!auth.ok) {
       return auth.response;
     }

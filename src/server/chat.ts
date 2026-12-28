@@ -32,6 +32,7 @@ import { captureServerError } from "@/server/monitoring";
 import { botReply, rememberLanguage } from "@/server/bot-reply";
 import { handleCustomerMedia, looksLikeStatement } from "@/server/media-flow";
 import { putMockMedia } from "@/lib/whatsapp/media";
+import { salesRegisterWithMergedTitle } from "@/lib/excel/samples";
 import { recordWhatsappRegister } from "@/server/registers";
 import { recordWhatsappStatement } from "@/server/statements";
 
@@ -634,9 +635,9 @@ export async function storeInbound(workspaceId: string, inbound: InboundMessage)
     if (inbound.content.kind === "document" && !readAsEntry) {
       const filename = inbound.content.media.filename;
       if (filename && /\.(xlsx|xls|csv)$/i.test(filename) && !/statement|passbook/i.test(filename)) {
-        await recordWhatsappRegister(workspaceId, client.id, message.id, filename);
+        await recordWhatsappRegister(workspaceId, client.id, message.id, filename, media?.id ?? null);
       } else {
-        await recordWhatsappStatement(workspaceId, client.id, message.id, filename);
+        await recordWhatsappStatement(workspaceId, client.id, message.id, filename, media?.id ?? null);
       }
     }
   } catch (error) {
@@ -792,7 +793,11 @@ export async function simulateInbound(
     });
     return;
   }
+  // No file attached: the simulator sends its own demo workbook as a real
+  // file, so it goes through the same reader a customer's file would.
   const caption = body || "Sales register for October 2026";
+  const demoId = `media.mock.${randomUUID()}`;
+  putMockMedia(demoId, { bytes: salesRegisterWithMergedTitle(), mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
   await storeInbound(workspaceId, {
     waMessageId: `wamid.mock.in.${randomUUID()}`,
     from: client.phone,
@@ -802,7 +807,7 @@ export async function simulateInbound(
       kind: "document",
       body: caption,
       media: {
-        id: `media.mock.${randomUUID()}`,
+        id: demoId,
         mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         filename: "sales-register-oct-2026.xlsx",
         sha256: null,

@@ -1,6 +1,6 @@
 import * as XLSX from "xlsx";
 
-import { BANK_SAMPLES, type IndianBank } from "@/lib/bank/samples";
+import type { IndianBank } from "@/lib/bank/samples";
 
 export type ParsedTransaction = {
   postedOn: string;
@@ -77,12 +77,10 @@ export function parseStatementFile(input: {
   const text = extractPdfText(input.bytes);
   const scanned = text.trim().length < 40;
   if (scanned) {
-    const bank = bankFromFilename(filename);
-    if (!bank) {
-      throw new Error("This PDF looks scanned. Name the file with the bank (hdfc, sbi, icici, axis, or kotak) so mock OCR can read the sample layout, or upload a digital PDF, Excel, or CSV.");
-    }
-    const parsed = parseStatementText(BANK_SAMPLES[bank], filename);
-    return { ...parsed, bank, scanned: true };
+    // A scan has no text layer. Reading it needs OCR, which is not wired in
+    // yet; inventing rows here would put transactions in the books that the
+    // bank never recorded.
+    throw new Error("This PDF is a scan with no readable text. Upload the digital PDF from net banking, or an Excel or CSV export.");
   }
   return parseStatementText(text, filename);
 }

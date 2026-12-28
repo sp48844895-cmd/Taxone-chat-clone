@@ -1,8 +1,9 @@
 import "server-only";
 
 import { prisma } from "@/lib/db";
-import { looksLikeStatement, parseStatementFile, parseStatementText, bankFromFilename } from "@/lib/bank/parse";
-import { BANK_SAMPLES, type IndianBank } from "@/lib/bank/samples";
+import { looksLikeStatement, parseStatementFile } from "@/lib/bank/parse";
+import type { IndianBank } from "@/lib/bank/samples";
+import { downloadMedia } from "@/lib/whatsapp/media";
 import { kindFromAmounts, memoryToken, suggestLedger } from "@/lib/bank/suggest";
 import { bankConfidence, postingKey, shouldAutoPost } from "@/lib/books/helpers";
 import { clientScope, type Viewer } from "@/server/access";
@@ -83,25 +84,36 @@ export async function importUploadedStatement(
   return saveStatement(workspaceId, client.id, file.filename, "UPLOAD", parsed);
 }
 
+/**
+ * Imports a bank statement a customer sent on WhatsApp, from the real file.
+ * When the file cannot be downloaded or read nothing is imported: the message
+ * stays in the thread and the statement can be uploaded from the desk.
+ */
 export async function recordWhatsappStatement(
   workspaceId: string,
   clientId: string,
   messageId: string,
   filename: string | null,
+  mediaId: string | null,
 ): Promise<void> {
-  if (!filename || !looksLikeStatement(filename, null)) {
+  if (!filename || !mediaId || !looksLikeStatement(filename, null)) {
     return;
   }
   const existing = await prisma.bankStatement.findFirst({ where: { messageId } });
   if (existing) {
     return;
   }
-  const bank = bankFromFilename(filename);
-  if (!bank) {
+  const media = await downloadMedia(mediaId);
+  if (!media) {
     return;
   }
-  const parsed = parseStatementText(BANK_SAMPLES[bank], filename);
-  await saveStatement(workspaceId, clientId, filename, "WHATSAPP", { ...parsed, scanned: false }, messageId);
+  let parsed;
+  try {
+    parsed = parseStatementFile({ filename, mime: media.mime, bytes: media.bytes });
+  } catch {
+    return;
+  }
+  await saveStatement(workspaceId, clientId, filename, "WHATSAPP", parsed, messageId);
 }
 
 export async function updateBankTransaction(

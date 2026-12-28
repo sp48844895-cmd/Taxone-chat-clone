@@ -798,7 +798,7 @@ async function ask(client: CustomerClient, intakeId: string, draft: EntryDraft, 
   const parties = await listParties(client);
   const matched = applyPartyMatchToDraft(enrichedDraft, parties);
   draft = matched.draft;
-  let question = matched.needsChoice
+  const question = matched.needsChoice
     ? { field: "partyChoice" as AskField, text: partyChoiceText(draft) }
     : nextQuestion(draft);
   const next: EntryDraft = { ...draft, asking: question?.field ?? "" };

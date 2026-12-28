@@ -1,19 +1,23 @@
 import { NextRequest, NextResponse } from "next/server";
 
+import { decideEasyTallyRequest } from "@/lib/security/easy-tally-policy";
 import { getAuthContext } from "@/server/auth";
 
 const UPSTREAM = (process.env.EASY_TALLY_API_URL ?? "http://127.0.0.1:47371").replace(/\/$/, "");
 
 async function forward(request: NextRequest, segments: string[]) {
-  const path = segments.length > 0 ? segments.join("/") : "";
-  const target = `${UPSTREAM}/api/${path}${request.nextUrl.search}`;
+  const auth = await getAuthContext();
+  const decision = decideEasyTallyRequest(auth?.role ?? null, segments);
+  if (!auth || !decision.allowed) {
+    const status = decision.allowed ? 401 : decision.status;
+    const error = decision.allowed ? "Sign in required." : decision.error;
+    return NextResponse.json({ error }, { status });
+  }
+  const target = `${UPSTREAM}/api/${decision.path}${request.nextUrl.search}`;
   const headers = new Headers();
   const contentType = request.headers.get("content-type");
   if (contentType) headers.set("content-type", contentType);
-  const auth = await getAuthContext();
-  if (auth?.workspace.slug) {
-    headers.set("X-Practiq-Workspace-Slug", auth.workspace.slug);
-  }
+  headers.set("X-Practiq-Workspace-Slug", auth.workspace.slug);
 
   const hasBody = request.method !== "GET" && request.method !== "HEAD";
   const upstream = await fetch(target, {
