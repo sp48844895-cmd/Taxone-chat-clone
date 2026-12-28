@@ -144,15 +144,63 @@ export function stockBatchButtons(intakeId: string, itemId: string, canSave: boo
   ];
 }
 
+const BATCH_BUTTON_RE =
+  /(save_stock|edit_stock|cancel_stock):([A-Za-z0-9_-]{4,128}):([A-Za-z0-9_-]{4,32})/g;
+
+function batchButtonKind(raw: string): "save" | "edit" | "cancel" {
+  return raw === "save_stock" ? "save" : raw === "edit_stock" ? "edit" : "cancel";
+}
+
+function kindFromVisibleTail(body: string): "save" | "edit" | "cancel" | null {
+  const last = body.trim().split(/\n/).pop()?.trim() ?? "";
+  if (/^save(\s+stock)?$/i.test(last)) return "save";
+  if (/^edit$/i.test(last)) return "edit";
+  if (/^cancel$/i.test(last)) return "cancel";
+  if (/save\s*stock/i.test(body) && !/\bedit\b/i.test(last) && !/\bcancel\b/i.test(last)) return "save";
+  return null;
+}
+
 export function parseStockBatchButton(
   body: string,
 ): { kind: "save" | "edit" | "cancel"; intakeId: string; itemId: string } | null {
   const raw = body.trim();
-  const m = /^(save_stock|edit_stock|cancel_stock):([A-Za-z0-9_-]{4,128}):([A-Za-z0-9_-]{4,32})$/.exec(raw);
-  if (!m?.[2] || !m[3]) return null;
-  const kind = m[1] === "save_stock" ? "save" : m[1] === "edit_stock" ? "edit" : "cancel";
-  return { kind, intakeId: m[2], itemId: m[3] };
+  const exact = /^(save_stock|edit_stock|cancel_stock):([A-Za-z0-9_-]{4,128}):([A-Za-z0-9_-]{4,32})$/.exec(raw);
+  if (exact?.[2] && exact[3]) {
+    return { kind: batchButtonKind(exact[1]!), intakeId: exact[2], itemId: exact[3] };
+  }
+  const found = [...raw.matchAll(BATCH_BUTTON_RE)];
+  if (!found.length) return null;
+  const itemIds = new Set(found.map((row) => row[3]));
+  if (itemIds.size !== 1) return null;
+  const intakeId = found[0]![2]!;
+  const itemId = found[0]![3]!;
+  const hinted = kindFromVisibleTail(raw);
+  if (hinted) return { kind: hinted, intakeId, itemId };
+  const kinds = new Set(found.map((row) => batchButtonKind(row[1]!)));
+  if (kinds.size === 1) return { kind: [...kinds][0]!, intakeId, itemId };
+  return null;
 }
+
+/** Visible title / copied card with no unique item payload. */
+export function isBareSaveStockText(body: string): boolean {
+  const raw = body.trim();
+  if (!raw) return false;
+  if (/^save(\s+stock)?$/i.test(raw)) return true;
+  if (/save\s*stock/i.test(raw) && /stock\s*\(\s*\d+\s*\/\s*\d+\s*\)/i.test(raw)) return true;
+  if (/save\s*stock/i.test(raw) && /\bqty\s*:/i.test(raw)) return true;
+  return false;
+}
+
+export function looksLikeCopiedBatchCard(body: string): boolean {
+  const raw = body.trim();
+  if (!raw) return false;
+  if (/stock\s*\(\s*\d+\s*\/\s*\d+\s*\)/i.test(raw) && /\bqty\s*:/i.test(raw)) return true;
+  if (/save\s*stock/i.test(raw) && /\bqty\s*:/i.test(raw) && /(?:purchase|selling|hsn)/i.test(raw)) return true;
+  return false;
+}
+
+export const AMBIGUOUS_SAVE_STOCK =
+  "Kaunsa item save karna hai? Us item ke Save Stock button ko dabaiye.";
 
 export function hsnPromptForItem(name: string): string {
   return (
@@ -168,6 +216,16 @@ export function batchHsnChoiceButtons(): StockBatchButton[] {
     { id: "hsn_category", title: "Category bataun" },
     { id: "hsn_skip", title: "Skip HSN & Save" },
   ];
+}
+
+/** Button id or the visible WhatsApp title Meta sometimes sends instead of the payload. */
+export function parseHsnChoiceButton(body: string): "hsn_manual" | "hsn_category" | "hsn_skip" | null {
+  const raw = body.trim();
+  if (!raw) return null;
+  if (raw === "hsn_manual" || /^hsn likhein$/i.test(raw)) return "hsn_manual";
+  if (raw === "hsn_category" || /^category bataun$/i.test(raw)) return "hsn_category";
+  if (raw === "hsn_skip" || /^skip hsn(?:\s*&?\s*save)?$/i.test(raw) || /^skip for now$/i.test(raw)) return "hsn_skip";
+  return null;
 }
 
 export function batchSavedWithoutHsnMessage(name: string): string {

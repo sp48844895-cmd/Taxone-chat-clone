@@ -1,6 +1,6 @@
 import { cleanItemName } from "./match";
 import { readNaturalItem } from "./natural";
-import { applySpecEdit, isFillerItemName, readAddIntent, readMultiLineAddItems, type ItemSpec } from "./parse";
+import { applySpecEdit, cleanStockProductName, isFillerItemName, readAddIntent, readMultiLineAddItems, setMultiStockReader, stripStockListMarker, type ItemSpec } from "./parse";
 import { looseUnit } from "./natural";
 import { explicitItemCategory, sanitizeStockCategory } from "./stock-batch";
 
@@ -25,7 +25,7 @@ export function splitStockProductClauses(text: string): string[] {
     const lines = normalized.split(/\n/).map((l) => l.trim()).filter(Boolean);
     const intro = readAddIntent(lines[0]!.replace(/\s+/g, " "));
     const body = intro.add ? lines.slice(1) : lines;
-    return body.filter((line) => line.length > 3);
+    return body.map((line) => stripStockListMarker(line)).filter((line) => line.length > 3);
   }
   const body = stripStockIntro(normalized.replace(/\s+/g, " "));
   if (!body) return [];
@@ -102,9 +102,11 @@ export function readHinglishStockClause(line: string): ItemSpec | null {
   let spec = applySpecEdit(emptySpec(), natural ?? {});
   if (head.qty !== null && spec.opening == null) spec = { ...spec, opening: head.qty };
   if (head.unit && !spec.unit) spec = { ...spec, unit: head.unit };
-  const rawToken = (head.namePart.split(/\s+(?:per|@|\d)/i)[0] ?? head.namePart).trim();
+  const rawToken = cleanStockProductName((head.namePart.split(/\s+(?:per|@|\d)/i)[0] ?? head.namePart).trim());
   if (rawToken.length >= 2 && !isFillerItemName(rawToken)) {
-    spec.name = cleanItemName(rawToken);
+    spec.name = rawToken;
+  } else if (spec.name) {
+    spec.name = cleanStockProductName(spec.name);
   }
   spec.category = explicitItemCategory(line) || sanitizeStockCategory(spec.category || "");
   if (totals.hsn) spec = { ...spec, hsn: totals.hsn, hsnConfirmed: true };
@@ -148,3 +150,9 @@ export function readMultiStockAdds(text: string): { category: string; specs: Ite
   const category = intro.add && intro.rest ? sanitizeStockCategory(cleanItemName(intro.rest), names) : "";
   return scrubBatchCategory({ category, specs });
 }
+
+export function isFreshMultiStockAdd(text: string): boolean {
+  return (readMultiStockAdds(text)?.specs.length ?? 0) >= 2;
+}
+
+setMultiStockReader(readMultiStockAdds);

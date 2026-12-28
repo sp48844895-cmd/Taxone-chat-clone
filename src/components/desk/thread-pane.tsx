@@ -101,6 +101,23 @@ export function ThreadPane({
     }
   }
 
+  async function simulatePayload(payload: string) {
+    const body = payload.trim();
+    if (!body || sending) return;
+    setSending(true);
+    try {
+      await api("/api/mock/inbound", {
+        method: "POST",
+        body: JSON.stringify({ clientId: client.id, kind: "text", body }),
+      });
+      await onRefresh();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not simulate a reply.");
+    } finally {
+      setSending(false);
+    }
+  }
+
   async function simulate(kind: "text" | "document") {
     const body =
       kind === "text"
@@ -178,7 +195,11 @@ export function ThreadPane({
               <div key={group.label} className="flex flex-col gap-2">
                 <p className="inbox-day-label">{group.label}</p>
                 {group.messages.map((message) => (
-                  <Bubble key={message.id} message={message} />
+                  <Bubble
+                    key={message.id}
+                    message={message}
+                    onQuickReply={session.whatsapp.mode === "mock" && !sending ? simulatePayload : undefined}
+                  />
                 ))}
               </div>
             ))}
@@ -244,7 +265,13 @@ export function ThreadPane({
   );
 }
 
-function Bubble({ message }: { message: MessageView }) {
+function Bubble({
+  message,
+  onQuickReply,
+}: {
+  message: MessageView;
+  onQuickReply?: (payload: string) => void;
+}) {
   const outbound = message.direction === "OUTBOUND";
   const label = statusLabel(message.status);
   const accounting =
@@ -269,7 +296,7 @@ function Bubble({ message }: { message: MessageView }) {
           {message.type === "TEMPLATE" && message.templateName ? (
             <p className="mb-1 text-[10px] tracking-wide text-muted-foreground uppercase">Template · {message.templateName}</p>
           ) : null}
-          <MessageBody text={message.body} buttonReply={message.buttonReply} />
+          <MessageBody text={message.body} buttonReply={message.buttonReply} onQuickReply={onQuickReply} />
           {message.media ? (
             <div className="mt-2 flex items-center gap-2 rounded-lg bg-background/80 px-2 py-2">
               <FileSpreadsheet className="size-4 text-primary" />

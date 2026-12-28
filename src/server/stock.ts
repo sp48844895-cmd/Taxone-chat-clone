@@ -23,8 +23,8 @@ import { extractStockFollowUpWithAI } from "@/lib/ai/followup-nlu";
 import { matchExactControlCommand } from "@/lib/ai/router";
 import { isAffirmativeConfirm, isNegativeCancel } from "@/lib/desk/confirm";
 import { cleanItemName, itemsInText, matchItem, nameScore, normalizeName, unitOf, UNIT_LIST, type StockItemLite } from "@/lib/stock/match";
-import { applySpecEdit, cleanNameWords, readAddIntent, readFreeItem, readSpecEdit, readStockCommand, type ItemField, type ItemSpec, type SpecEdit } from "@/lib/stock/parse";
-import { isFillerItemName } from "@/lib/stock/parse";
+import { applySpecEdit, cleanNameWords, isFillerItemName, readAddIntent, readFreeItem, readSpecEdit, readStockCommand, type ItemField, type ItemSpec, type SpecEdit } from "@/lib/stock/parse";
+import { isFreshMultiStockAdd, readMultiStockAdds } from "@/lib/stock/multi-add";
 import {
   isLow,
   itemCard,
@@ -53,7 +53,11 @@ import {
 import {
   batchAllDone,
   canSaveBatchItem,
+  isBareSaveStockText,
+  looksLikeCopiedBatchCard,
   newBatchItem,
+  parseHsnChoiceButton,
+  parseStockBatchButton,
   refreshBatchItem,
   sanitizeStockCategory,
   stockBatchButtons,
@@ -402,6 +406,11 @@ export function maybeStockMessage(text: string): boolean {
 export async function handleStockText(client: Target, body: string, options: { now?: Date; fetchImpl?: FetchLike } = {}): Promise<boolean> {
   const now = options.now ?? new Date();
   const rows = await loadRows({ clientId: client.id });
+  const multi = readMultiStockAdds(body);
+  if (multi && multi.specs.length >= 2) {
+    await offerItemBatch(client, multi.category, multi.specs, rows, body);
+    return true;
+  }
   let command = readStockCommand(body, lite(rows), now);
   if (!command || (command.kind === "show" && maybeStockMessage(command.name))) {
     // The rules did not read it as stock, or read "stock ..." as a lookup of a command phrase: ask the model.
@@ -617,9 +626,19 @@ async function handleStockMultiBatch(
   eventId?: string,
 ): Promise<"handled" | "unclear" | "unrelated"> {
   if (!isMultiBatchAction(pending.action)) return "unrelated";
+  if (
+    isFreshMultiStockAdd(body) &&
+    !parseStockBatchButton(body) &&
+    !parseHsnChoiceButton(body) &&
+    !isBareSaveStockText(body) &&
+    !looksLikeCopiedBatchCard(body)
+  ) {
+    return "unrelated";
+  }
   const result = applyMultiBatchTurn(pending.action, { body, eventId });
   if (result.duplicate) return "handled";
   if (result.kind === "unrelated") return "unrelated";
+  if (result.kind === "unclear") return "unrelated";
   await persistMultiBatch(intake.id, result.action);
   for (const save of result.saves) {
     const current = result.action.items.find((row) => row.id === save.itemId);

@@ -12,6 +12,8 @@ export function formatInteractiveThreadBody(
     lines.push("", "*Options (button dabayein):*");
     for (const btn of buttons.slice(0, 3)) {
       lines.push("• " + btn.title);
+      const id = btn.id.trim();
+      if (id && id !== btn.title.trim()) lines.push(id);
     }
   }
   if (footer?.trim()) {

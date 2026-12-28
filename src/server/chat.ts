@@ -621,7 +621,7 @@ export async function storeInbound(workspaceId: string, inbound: InboundMessage)
         clientId: client.id,
         direction: MessageDirection.INBOUND,
         type: contentType(inbound.content.kind),
-        body: inboundTextBody,
+        body: inboundHandlerBody || inboundTextBody,
         waMessageId: inbound.waMessageId,
         mediaId: media?.id,
         mediaMime: media?.mime,
@@ -723,12 +723,14 @@ export async function storeInbound(workspaceId: string, inbound: InboundMessage)
         await handleClientText(workspaceId, client.id, inboundHandlerBody);
       }
     } catch (error) {
-      console.error("Client text was stored but the desk reply failed");
-      if (error instanceof Error && error.message) {
-        await prisma.syncLog.create({
-          data: { workspaceId, clientId: client.id, status: "FAILED", message: "Desk reply failed" },
-        }).catch(() => undefined);
-      }
+      const reason = error instanceof Error ? error.message : String(error);
+      console.error("Client text was stored but the desk reply failed:", reason);
+      if (error instanceof Error && error.stack) console.error(error.stack);
+      captureServerError(error, { workspaceId, wamid: inbound.waMessageId, stage: "desk_reply" });
+      await prisma.syncLog.create({
+        data: { workspaceId, clientId: client.id, status: "FAILED", message: "Desk reply failed: " + reason.slice(0, 300) },
+      }).catch(() => undefined);
+      await botReply(client, "Maaf kijiye, message padhne mein dikkat aayi. Kripya dobara bhej dijiye.", false).catch(() => undefined);
     }
   }
 }

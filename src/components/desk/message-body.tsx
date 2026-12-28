@@ -1,10 +1,19 @@
 "use client";
 
-import { humanizeMessageBody, isMachineButtonBody } from "@/lib/whatsapp/message-display";
+import { extractThreadButtons, humanizeMessageBody, isMachineButtonBody } from "@/lib/whatsapp/message-display";
 
 /** Renders WhatsApp message text with light formatting and friendly button labels. */
-export function MessageBody({ text, buttonReply }: { text: string; buttonReply?: boolean }) {
-  const display = humanizeMessageBody(text);
+export function MessageBody({
+  text,
+  buttonReply,
+  onQuickReply,
+}: {
+  text: string;
+  buttonReply?: boolean;
+  onQuickReply?: (payload: string) => void;
+}) {
+  const buttons = extractThreadButtons(text);
+  const display = humanizeMessageBody(text).replace(/\n\n\*Options \(button dabayein\):\*[\s\S]*?(?=\n\n_|$)/, "");
   const asButton = buttonReply ?? isMachineButtonBody(text);
 
   if (asButton) {
@@ -18,7 +27,25 @@ export function MessageBody({ text, buttonReply }: { text: string; buttonReply?:
     );
   }
 
-  return <p className="whitespace-pre-wrap">{formatWhatsAppLines(display)}</p>;
+  return (
+    <div>
+      <p className="whitespace-pre-wrap">{formatWhatsAppLines(display)}</p>
+      {buttons.length > 0 && onQuickReply ? (
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {buttons.map((button) => (
+            <button
+              key={button.id}
+              type="button"
+              className="rounded-full border border-primary/30 bg-primary/10 px-2.5 py-1 text-xs font-semibold text-primary"
+              onClick={() => onQuickReply(button.id)}
+            >
+              {button.title}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 function formatWhatsAppLines(text: string): React.ReactNode {

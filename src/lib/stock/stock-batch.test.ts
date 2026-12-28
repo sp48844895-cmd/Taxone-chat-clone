@@ -2,12 +2,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { applyMultiBatchTurn, batchHsnChoicePrompt, itemHsnState } from "./batch-flow";
-import { readMultiStockAdds } from "./multi-add";
+import { isFreshMultiStockAdd, readMultiStockAdds } from "./multi-add";
 import {
+  AMBIGUOUS_SAVE_STOCK,
   batchHsnChoiceButtons,
   batchSavedWithoutHsnMessage,
   canSaveBatchItem,
   newBatchItem,
+  parseStockBatchButton,
   sanitizeStockCategory,
   stockBatchButtons,
   stockBatchCardText,
@@ -133,4 +135,213 @@ test("HSN choice buttons include Skip HSN & Save", () => {
     batchHsnChoiceButtons().map((button) => button.title),
     ["HSN likhein", "Category bataun", "Skip HSN & Save"],
   );
+});
+
+const OFFICE_CHAIR_LIST = `Stock mein add karo:
+1. Office Chair 100 pc, cost 1500 per pc, sale 2000 per pc.
+2. Computer Table 40 pc, cost 4500 per pc, sale 5500 per pc.
+3. Revolving Chair 25 pc, cost 3500 per pc, sale 4200 per pc.`;
+
+test("new numbered stock list is a fresh multi-add, not an HSN answer", () => {
+  assert.equal(isFreshMultiStockAdd(OFFICE_CHAIR_LIST), true);
+  const parsed = readMultiStockAdds(OFFICE_CHAIR_LIST);
+  assert.ok(parsed);
+  assert.equal(parsed!.specs.length, 3);
+  assert.deepEqual(
+    parsed!.specs.map((spec) => spec.name),
+    ["Office Chair", "Computer Table", "Revolving Chair"],
+  );
+  for (const spec of parsed!.specs) {
+    assert.doesNotMatch(spec.name, /^\d/);
+    assert.doesNotMatch(spec.name, /per\s*pc/i);
+  }
+  const { action, intakeId } = batchFrom(SCENARIO);
+  const cooler = coolerOf(action);
+  const afterSave = applyMultiBatchTurn(action, {
+    body: "save_stock:" + intakeId + ":" + cooler.id,
+    eventId: "wamid.save.cooler",
+  });
+  const afterTitle = applyMultiBatchTurn(afterSave.action, { body: "HSN likhein", eventId: "wamid.hsn.title" });
+  assert.equal(afterTitle.kind, "handled");
+  assert.equal(itemHsnState(afterTitle.action.items.find((row) => row.id === cooler.id)!), "awaiting_hsn_code");
+});
+
+test("legacy hsnPhase=ask without hsnState still accepts a 4-digit HSN", () => {
+  const { action } = batchFrom(SCENARIO);
+  const cooler = coolerOf(action);
+  const legacy: StockMultiBatchAction = {
+    ...action,
+    focusId: cooler.id,
+    items: action.items.map((row) =>
+      row.id === cooler.id
+        ? { ...row, spec: { ...row.spec, hsnPhase: "ask" as const }, status: "needs_hsn" }
+        : row,
+    ),
+  };
+  const typed = applyMultiBatchTurn(legacy, { body: "9403", eventId: "wamid.hsn.9403" });
+  assert.equal(typed.kind, "handled");
+  assert.equal(typed.saves.length, 1);
+  assert.equal(typed.saves[0]!.spec.hsn, "9403");
+  assert.equal(typed.saves[0]!.spec.name, cooler.spec.name);
+});
+
+test("gibberish during an open batch replies instead of staying silent", () => {
+  const { action, intakeId } = batchFrom(SCENARIO);
+  const cooler = coolerOf(action);
+  const afterSave = applyMultiBatchTurn(action, {
+    body: "save_stock:" + intakeId + ":" + cooler.id,
+    eventId: "wamid.save.cooler2",
+  });
+  const noise = applyMultiBatchTurn(afterSave.action, { body: "hmm", eventId: "wamid.noise" });
+  assert.equal(noise.kind, "handled");
+  assert.equal(noise.replies.length, 1);
+  assert.equal(noise.saves.length, 0);
+});
+
+function officeChairBatch(): { action: StockMultiBatchAction; intakeId: string } {
+  const parsed = readMultiStockAdds(OFFICE_CHAIR_LIST);
+  assert.ok(parsed);
+  assert.deepEqual(
+    parsed!.specs.map((spec) => spec.name),
+    ["Office Chair", "Computer Table", "Revolving Chair"],
+  );
+  const intakeId = "intakeChair1";
+  const ids = ["chair1xx", "table1xx", "revolve1"];
+  return {
+    intakeId,
+    action: {
+      op: "add_item_multi",
+      category: parsed!.category,
+      items: parsed!.specs.map((spec, index) => newBatchItem(spec, ids[index])),
+    },
+  };
+}
+
+function officeCardCopy(action: StockMultiBatchAction, itemId: string, index: number): string {
+  const item = action.items.find((row) => row.id === itemId)!;
+  return stockBatchCardText(item.spec, { index, total: action.items.length }) + "\nSave Stock";
+}
+
+test("Office Chair transcript: names, unique Save payloads, per-item HSN, no first-item trap", () => {
+  const { action, intakeId } = officeChairBatch();
+  const [chair, table, revolving] = action.items;
+  assert.equal(chair!.spec.name, "Office Chair");
+  assert.equal(table!.spec.name, "Computer Table");
+  assert.equal(revolving!.spec.name, "Revolving Chair");
+
+  const chairBtns = stockBatchButtons(intakeId, chair!.id, false);
+  const tableBtns = stockBatchButtons(intakeId, table!.id, false);
+  const revolvingBtns = stockBatchButtons(intakeId, revolving!.id, false);
+  const saveIds = [chairBtns, tableBtns, revolvingBtns].map((buttons) => buttons[0]!.id);
+  assert.deepEqual(saveIds, [
+    "save_stock:" + intakeId + ":" + chair!.id,
+    "save_stock:" + intakeId + ":" + table!.id,
+    "save_stock:" + intakeId + ":" + revolving!.id,
+  ]);
+  assert.equal(new Set(saveIds).size, 3);
+  for (const id of saveIds) {
+    const parsed = parseStockBatchButton(id);
+    assert.ok(parsed);
+    assert.equal(parsed!.kind, "save");
+  }
+
+  const tap = (itemId: string, eventId: string, from = action) =>
+    applyMultiBatchTurn(from, { body: "save_stock:" + intakeId + ":" + itemId, eventId });
+
+  for (const row of [
+    { item: chair!, eventId: "wamid.save.chair" },
+    { item: table!, eventId: "wamid.save.table" },
+    { item: revolving!, eventId: "wamid.save.revolve" },
+  ]) {
+    const result = tap(row.item.id, row.eventId);
+    assert.equal(result.duplicate, false);
+    assert.equal(result.saves.length, 0);
+    assert.equal(result.replies.length, 1);
+    const reply = result.replies[0]!;
+    assert.equal(reply.kind, "buttons");
+    if (reply.kind !== "buttons") throw new Error("expected HSN buttons");
+    assert.equal(reply.text, batchHsnChoicePrompt(row.item.spec.name));
+    assert.match(reply.text, new RegExp("^" + row.item.spec.name + " ka HSN"));
+    assert.doesNotMatch(reply.text, /ke card par Save Stock dabayein/);
+    if (row.item.id !== chair!.id) {
+      assert.doesNotMatch(reply.text, /Office Chair/);
+    }
+  }
+
+  const copiedTable = applyMultiBatchTurn(action, {
+    body: officeCardCopy(action, table!.id, 2),
+    eventId: "wamid.copy.table",
+  });
+  assert.equal(copiedTable.saves.length, 0);
+  assert.equal(copiedTable.replies.length, 1);
+  assert.equal(copiedTable.replies[0]!.kind, "text");
+  if (copiedTable.replies[0]!.kind === "text") {
+    assert.equal(copiedTable.replies[0]!.text, AMBIGUOUS_SAVE_STOCK);
+  }
+  assert.equal(copiedTable.action.items.find((row) => row.id === chair!.id)?.status, "needs_hsn");
+  assert.equal(copiedTable.action.focusId, undefined);
+
+  const titleOnly = applyMultiBatchTurn(action, { body: "Save Stock", eventId: "wamid.title.save" });
+  assert.equal(titleOnly.saves.length, 0);
+  assert.equal(titleOnly.replies.length, 1);
+  if (titleOnly.replies[0]!.kind === "text") {
+    assert.equal(titleOnly.replies[0]!.text, AMBIGUOUS_SAVE_STOCK);
+  }
+
+  const first = tap(chair!.id, "wamid.save.chair.once");
+  const replay = applyMultiBatchTurn(first.action, {
+    body: "save_stock:" + intakeId + ":" + chair!.id,
+    eventId: "wamid.save.chair.once",
+  });
+  assert.equal(replay.duplicate, true);
+  assert.equal(replay.replies.length, 0);
+  assert.equal(replay.saves.length, 0);
+  assert.equal(first.action.items.filter((row) => row.status === "saved").length, 0);
+  assert.equal(itemHsnState(first.action.items.find((row) => row.id === chair!.id)!), "awaiting_hsn_choice");
+});
+
+test("legacy per-pc names on an open batch are cleaned on the next Save tap", () => {
+  const { action, intakeId } = officeChairBatch();
+  const dirty: StockMultiBatchAction = {
+    ...action,
+    items: action.items.map((row) => ({ ...row, spec: { ...row.spec, name: row.spec.name + " per pc." } })),
+  };
+  const table = dirty.items[1]!;
+  const result = applyMultiBatchTurn(dirty, {
+    body: "save_stock:" + intakeId + ":" + table.id,
+    eventId: "wamid.legacy.table",
+  });
+  const reply = result.replies[0]!;
+  assert.equal(reply.kind, "buttons");
+  if (reply.kind !== "buttons") throw new Error("expected HSN buttons");
+  assert.equal(reply.text, batchHsnChoicePrompt("Computer Table"));
+  assert.equal(result.action.items[1]!.spec.name, "Computer Table");
+});
+
+test("desk thread body with Save Stock payload saves the clicked item, not the first", () => {
+  const { action, intakeId } = officeChairBatch();
+  const table = action.items[1]!;
+  const thread = [
+    stockBatchCardText(table.spec, { index: 2, total: 3 }),
+    "",
+    "*Options (button dabayein):*",
+    "• Save Stock",
+    "save_stock:" + intakeId + ":" + table.id,
+    "• Edit",
+    "edit_stock:" + intakeId + ":" + table.id,
+    "• Cancel",
+    "cancel_stock:" + intakeId + ":" + table.id,
+    "",
+    "Save Stock",
+  ].join("\n");
+  const result = applyMultiBatchTurn(action, { body: thread, eventId: "wamid.thread.table" });
+  assert.equal(result.saves.length, 0);
+  assert.equal(result.replies.length, 1);
+  const reply = result.replies[0]!;
+  assert.equal(reply.kind, "buttons");
+  if (reply.kind !== "buttons") throw new Error("expected HSN buttons");
+  assert.equal(reply.text, batchHsnChoicePrompt("Computer Table"));
+  assert.doesNotMatch(reply.text, /Office Chair/);
+  assert.doesNotMatch(reply.text, /ke card par Save Stock dabayein/);
+  assert.equal(result.action.focusId, table.id);
 });

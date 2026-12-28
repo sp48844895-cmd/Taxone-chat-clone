@@ -1,11 +1,15 @@
 import { isAffirmativeConfirm, isNegativeCancel } from "@/lib/desk/confirm";
 import { suggestHsnForProduct } from "@/lib/accounting/hsn";
 
-import { applySpecEdit, readFreeItem, readSpecEdit, type ItemSpec } from "./parse";
+import { applySpecEdit, cleanStockProductName, readFreeItem, readSpecEdit, type ItemSpec } from "./parse";
 import { nameScore } from "./match";
 import {
+  AMBIGUOUS_SAVE_STOCK,
   batchHsnChoiceButtons,
   canSaveBatchItem,
+  isBareSaveStockText,
+  looksLikeCopiedBatchCard,
+  parseHsnChoiceButton,
   parseStockBatchButton,
   refreshBatchItem,
   sanitizeStockCategory,
@@ -32,11 +36,43 @@ export type BatchTurnResult = {
 
 export { sanitizeStockCategory, explicitItemCategory } from "./stock-batch";
 
+function awaitingHsn(state: BatchHsnState): boolean {
+  return (
+    state === "awaiting_hsn_choice" ||
+    state === "awaiting_hsn_code" ||
+    state === "awaiting_category" ||
+    state === "awaiting_hsn_confirmation"
+  );
+}
+
+function phaseToHsnState(phase: ItemSpec["hsnPhase"]): BatchHsnState | null {
+  switch (phase) {
+    case "ask":
+      return "awaiting_hsn_code";
+    case "options":
+      return "awaiting_hsn_choice";
+    case "category":
+      return "awaiting_category";
+    case "confirm":
+      return "awaiting_hsn_confirmation";
+    case "":
+    case undefined:
+      return null;
+    default: {
+      const exhaustive: never = phase;
+      return exhaustive;
+    }
+  }
+}
+
 export function itemHsnState(item: StockBatchItem): BatchHsnState {
   if (item.status === "saved") return "saved";
   if (item.status === "cancelled") return "cancelled";
-  if (item.hsnState) return item.hsnState;
-  return canSaveBatchItem(item.spec) ? "ready_to_save" : "idle";
+  if (item.hsnState && awaitingHsn(item.hsnState)) return item.hsnState;
+  const fromPhase = phaseToHsnState(item.spec.hsnPhase);
+  if (fromPhase) return fromPhase;
+  if (item.hsnState === "ready_to_save" || canSaveBatchItem(item.spec)) return "ready_to_save";
+  return "idle";
 }
 
 export function batchHsnChoicePrompt(name: string): string {
@@ -56,15 +92,6 @@ export function hsnChoiceReply(name: string): BatchReply {
     text: batchHsnChoicePrompt(name),
     buttons: batchHsnChoiceButtons(),
   };
-}
-
-function awaitingHsn(state: BatchHsnState): boolean {
-  return (
-    state === "awaiting_hsn_choice" ||
-    state === "awaiting_hsn_code" ||
-    state === "awaiting_category" ||
-    state === "awaiting_hsn_confirmation"
-  );
 }
 
 function patchItem(action: StockMultiBatchAction, itemId: string, patch: Partial<StockBatchItem>): StockMultiBatchAction {
@@ -119,10 +146,6 @@ function saveWithSpec(action: StockMultiBatchAction, item: StockBatchItem, spec:
 }
 
 function openHsnChoice(action: StockMultiBatchAction, item: StockBatchItem): BatchTurnResult {
-  const state = itemHsnState(item);
-  if (state === "awaiting_hsn_choice") {
-    return { action, replies: [], saves: [], duplicate: false, kind: "handled" };
-  }
   const next = patchItem(action, item.id, {
     spec: { ...item.spec, hsnPhase: "options" },
     hsnState: "awaiting_hsn_choice",
@@ -136,6 +159,37 @@ function openHsnChoice(action: StockMultiBatchAction, item: StockBatchItem): Bat
     duplicate: false,
     kind: "handled",
   };
+}
+
+function sanitizeActionNames(action: StockMultiBatchAction): StockMultiBatchAction {
+  return {
+    ...action,
+    items: action.items.map((row) => {
+      const name = cleanStockProductName(row.spec.name);
+      return name && name !== row.spec.name ? { ...row, spec: { ...row.spec, name } } : row;
+    }),
+  };
+}
+
+function activeBatchItems(action: StockMultiBatchAction): StockBatchItem[] {
+  return action.items.filter((row) => row.status !== "saved" && row.status !== "cancelled");
+}
+
+function resolveBareSave(action: StockMultiBatchAction): BatchTurnResult {
+  const active = activeBatchItems(action);
+  if (active.length === 1) {
+    return applyItemButton(action, { kind: "save", itemId: active[0]!.id });
+  }
+  if (active.length > 1) {
+    return {
+      action,
+      replies: [{ kind: "text", text: AMBIGUOUS_SAVE_STOCK }],
+      saves: [],
+      duplicate: false,
+      kind: "handled",
+    };
+  }
+  return { action, replies: [], saves: [], duplicate: false, kind: "handled" };
 }
 
 function applyItemButton(
@@ -305,17 +359,7 @@ function applyFocusText(action: StockMultiBatchAction, item: StockBatchItem, bod
 function saveReadyOnly(action: StockMultiBatchAction): BatchTurnResult {
   const ready = action.items.filter((row) => row.status !== "saved" && row.status !== "cancelled" && canSaveBatchItem(row.spec));
   if (!ready.length) {
-    const pending = action.items.find((row) => row.status !== "saved" && row.status !== "cancelled");
-    if (!pending) {
-      return { action, replies: [], saves: [], duplicate: false, kind: "handled" };
-    }
-    return {
-      action,
-      replies: [{ kind: "text", text: pending.spec.name + " ke card par Save Stock dabayein." }],
-      saves: [],
-      duplicate: false,
-      kind: "handled",
-    };
+    return resolveBareSave(action);
   }
   let next = action;
   const saves: Array<{ itemId: string; spec: ItemSpec }> = [];
@@ -343,7 +387,7 @@ export function applyMultiBatchTurn(action: StockMultiBatchAction, event: { body
   if (eventId && action.lastEventId === eventId) {
     return { action, replies: [], saves: [], duplicate: true, kind: "handled" };
   }
-  const claimed: StockMultiBatchAction = eventId ? { ...action, lastEventId: eventId } : { ...action };
+  const claimed: StockMultiBatchAction = sanitizeActionNames(eventId ? { ...action, lastEventId: eventId } : { ...action });
   const body = event.body.trim();
   if (!body) {
     return { action: claimed, replies: [], saves: [], duplicate: false, kind: "unclear" };
@@ -352,13 +396,18 @@ export function applyMultiBatchTurn(action: StockMultiBatchAction, event: { body
   const btn = parseStockBatchButton(body);
   if (btn) return applyItemButton(claimed, btn);
 
-  if (/^hsn_(manual|category|skip)$/.test(body)) {
+  if (isBareSaveStockText(body) || looksLikeCopiedBatchCard(body)) {
+    return resolveBareSave(claimed);
+  }
+
+  const hsnChoice = parseHsnChoiceButton(body);
+  if (hsnChoice) {
     const item = focusedItem(claimed);
     if (!item) {
       return { action: claimed, replies: [], saves: [], duplicate: false, kind: "handled" };
     }
-    if (body === "hsn_skip") return skipAndSave(claimed, item);
-    if (body === "hsn_manual") {
+    if (hsnChoice === "hsn_skip") return skipAndSave(claimed, item);
+    if (hsnChoice === "hsn_manual") {
       const next = patchItem(claimed, item.id, { spec: { ...item.spec, hsnPhase: "ask" }, hsnState: "awaiting_hsn_code" });
       next.focusId = item.id;
       return {
@@ -409,8 +458,17 @@ export function applyMultiBatchTurn(action: StockMultiBatchAction, event: { body
     }
   }
 
-  if (isAffirmativeConfirm(body) || /^(save|confirm)\b/i.test(body)) {
+  if (isAffirmativeConfirm(body) || /^(save|confirm)$/i.test(body)) {
     return saveReadyOnly(claimed);
+  }
+
+  const pending = focusedItem(claimed) ?? claimed.items.find((row) => row.status !== "saved" && row.status !== "cancelled");
+  if (pending) {
+    const state = itemHsnState(pending);
+    const replies: BatchReply[] = awaitingHsn(state)
+      ? [hsnChoiceReply(pending.spec.name)]
+      : [{ kind: "text", text: pending.spec.name + " ke card par Save / Edit / Cancel dabayein, ya naya stock list bhejein." }];
+    return { action: claimed, replies, saves: [], duplicate: false, kind: "handled" };
   }
 
   return { action: claimed, replies: [], saves: [], duplicate: false, kind: "unclear" };
