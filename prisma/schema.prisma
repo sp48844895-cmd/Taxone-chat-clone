@@ -205,6 +205,12 @@ model Client {
   stockItems       StockItem[]
   stockMoves       StockMovement[]
   partyDefaults    PartyDefault[]
+  accountGroups    AccountGroup[]
+  accounts         Account[]
+  entryLines       EntryLine[]
+  financialYears   FinancialYear[]
+  voucherSeries    VoucherSeries[]
+  billAllocations  BillAllocation[]
 
   @@unique([workspaceId, phone])
   @@index([workspaceId, lastMessageAt])
@@ -639,7 +645,7 @@ model TallyLink {
 }
 
 model VoucherDraft {
-  id             String          @id @default(cuid())
+  id             String           @id @default(cuid())
   workspaceId    String
   clientId       String
   kind           VoucherKind
@@ -648,32 +654,39 @@ model VoucherDraft {
   partyLedger    String
   accountLedger  String
   amount         String
-  narration      String          @default("")
+  narration      String           @default("")
   dedupeKey      String?
-  source         VoucherSource   @default(MANUAL)
-  gstin          String          @default("")
-  taxable        String          @default("")
-  cgst           String          @default("")
-  sgst           String          @default("")
-  igst           String          @default("")
-  dueDate        String          @default("")
-  shipTo         String          @default("")
-  status         VoucherStatus   @default(DRAFT)
+  source         VoucherSource    @default(MANUAL)
+  gstin          String           @default("")
+  taxable        String           @default("")
+  cgst           String           @default("")
+  sgst           String           @default("")
+  igst           String           @default("")
+  dueDate        String           @default("")
+  shipTo         String           @default("")
+  status         VoucherStatus    @default(DRAFT)
   tallyVoucherId String?
   error          String?
   /// Receipt / payment taken at bill time: the sale or purchase voucher it was taken against.
   billId         String?
   /// When this voucher is a reversal of an earlier committed voucher.
   reversesId     String?
-  reference      String          @default("")
+  reference      String           @default("")
   waMessageId    String?
   ledgerEntries  Json?
   lines          VoucherLine[]
   stockMoves     StockMovement[]
-  createdAt      DateTime        @default(now())
-  updatedAt      DateTime        @updatedAt
-  workspace      Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  client         Client          @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+  workspace      Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  client         Client           @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  entryLines     EntryLine[]
+  settledBy      BillAllocation[] @relation("BillSettled")
+  settles        BillAllocation[] @relation("BillSettlement")
+  /// Equal to updatedAt when the entry lines match this voucher; otherwise they are rebuilt before the next report.
+  ledgerSyncedAt DateTime?
+  /// Why this voucher could not be posted to the ledger, when it could not.
+  ledgerIssue    String           @default("")
 
   @@unique([workspaceId, dedupeKey])
   @@index([clientId, createdAt])
@@ -868,30 +881,33 @@ enum MoneyType {
 
 /// One income or expense line in a customer's cash book (outside sales / purchase invoices).
 model MoneyEntry {
-  id           String           @id @default(cuid())
-  workspaceId  String
-  clientId     String
-  type         MoneyType
-  amount       Decimal          @db.Decimal(14, 2)
-  category     String
-  entryDate    String
-  mode         String           @default("Cash")
+  id             String           @id @default(cuid())
+  workspaceId    String
+  clientId       String
+  type           MoneyType
+  amount         Decimal          @db.Decimal(14, 2)
+  category       String
+  entryDate      String
+  mode           String           @default("Cash")
   /// UPI transaction / UTR no., or cheque no. / NEFT / RTGS / IMPS ref.
-  reference    String           @default("")
+  reference      String           @default("")
   /// Bank name, for Bank payments.
-  bankName     String           @default("")
+  bankName       String           @default("")
   /// Cheque / NEFT / RTGS / IMPS / Transfer / Card, for Bank payments.
-  bankType     String           @default("")
-  party        String           @default("")
-  notes        String           @default("")
-  source       VoucherSource    @default(MANUAL)
-  attachmentId String?          @unique
-  createdById  String?
-  createdAt    DateTime         @default(now())
-  updatedAt    DateTime         @updatedAt
-  workspace    Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  client       Client           @relation(fields: [clientId], references: [id], onDelete: Cascade)
-  attachment   MoneyAttachment? @relation(fields: [attachmentId], references: [id], onDelete: SetNull)
+  bankType       String           @default("")
+  party          String           @default("")
+  notes          String           @default("")
+  source         VoucherSource    @default(MANUAL)
+  attachmentId   String?          @unique
+  createdById    String?
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+  workspace      Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  client         Client           @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  attachment     MoneyAttachment? @relation(fields: [attachmentId], references: [id], onDelete: SetNull)
+  entryLines     EntryLine[]
+  ledgerSyncedAt DateTime?
+  ledgerIssue    String           @default("")
 
   @@index([clientId, entryDate])
   @@index([workspaceId, entryDate])
@@ -1127,4 +1143,131 @@ model WhatsAppMember {
 
   @@unique([workspaceId, phone])
   @@index([workspaceId])
+}
+
+// ─── Ledger (phase 1) ────────────────────────────────────────────────────────
+// The books of one Client. VoucherDraft stays the voucher header; EntryLine
+// holds its debit and credit lines in integer paise. Every balance and report
+// is a sum over EntryLine, so nothing is ever plugged to make a report agree.
+
+enum AccountNature {
+  ASSET
+  LIABILITY
+  INCOME
+  EXPENSE
+}
+
+enum EntrySide {
+  DR
+  CR
+}
+
+model AccountGroup {
+  id        String         @id @default(cuid())
+  clientId  String
+  name      String
+  /// Lower-cased name, for lookups that ignore case.
+  nameKey   String
+  parentId  String?
+  nature    AccountNature
+  /// True for the standard chart every set of books starts with.
+  isSystem  Boolean        @default(false)
+  createdAt DateTime       @default(now())
+  client    Client         @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  parent    AccountGroup?  @relation("GroupTree", fields: [parentId], references: [id], onDelete: Restrict)
+  children  AccountGroup[] @relation("GroupTree")
+  accounts  Account[]
+
+  @@unique([clientId, nameKey])
+}
+
+/// A ledger account. Named Account because TallyLedger and LedgerMemory already exist.
+model Account {
+  id           String       @id @default(cuid())
+  clientId     String
+  groupId      String
+  name         String
+  nameKey      String
+  /// Set when this account is a party's (debtor or creditor) ledger.
+  partyId      String?
+  /// Positive is a debit opening balance, negative a credit one.
+  openingPaise BigInt       @default(0)
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+  client       Client       @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  group        AccountGroup @relation(fields: [groupId], references: [id], onDelete: Restrict)
+  lines        EntryLine[]
+
+  @@unique([clientId, nameKey])
+  @@index([groupId])
+}
+
+model EntryLine {
+  id           String        @id @default(cuid())
+  workspaceId  String
+  clientId     String
+  /// Exactly one of voucherId and moneyEntryId is set.
+  voucherId    String?
+  moneyEntryId String?
+  accountId    String
+  side         EntrySide
+  amountPaise  BigInt
+  /// YYYY-MM-DD, the voucher date.
+  entryDate    String
+  lineNo       Int           @default(0)
+  createdAt    DateTime      @default(now())
+  client       Client        @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  voucher      VoucherDraft? @relation(fields: [voucherId], references: [id], onDelete: Cascade)
+  moneyEntry   MoneyEntry?   @relation(fields: [moneyEntryId], references: [id], onDelete: Cascade)
+  account      Account       @relation(fields: [accountId], references: [id], onDelete: Restrict)
+
+  @@index([clientId, accountId, entryDate])
+  @@index([clientId, entryDate])
+  @@index([voucherId])
+  @@index([moneyEntryId])
+}
+
+model FinancialYear {
+  id        String    @id @default(cuid())
+  clientId  String
+  /// For example 2026-27.
+  label     String
+  startDate String
+  endDate   String
+  lockedAt  DateTime?
+  createdAt DateTime  @default(now())
+  client    Client    @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@unique([clientId, label])
+}
+
+/// Hands out voucher numbers one at a time, so two entries saved together never share one.
+model VoucherSeries {
+  id         String      @id @default(cuid())
+  clientId   String
+  kind       VoucherKind
+  fyLabel    String
+  prefix     String
+  nextNumber Int         @default(1)
+  updatedAt  DateTime    @updatedAt
+  client     Client      @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@unique([clientId, kind, fyLabel])
+}
+
+/// Which bill a receipt, payment or note settles, and for how much.
+model BillAllocation {
+  id           String       @id @default(cuid())
+  clientId     String
+  billId       String
+  settlementId String
+  amountPaise  BigInt
+  createdAt    DateTime     @default(now())
+  client       Client       @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  bill         VoucherDraft @relation("BillSettled", fields: [billId], references: [id], onDelete: Cascade)
+  settlement   VoucherDraft @relation("BillSettlement", fields: [settlementId], references: [id], onDelete: Cascade)
+
+  @@unique([billId, settlementId])
+  @@index([clientId])
+  @@index([settlementId])
 }
