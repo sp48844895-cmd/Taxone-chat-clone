@@ -96,6 +96,7 @@ const CORE_NAV: NavDef[] = [
   deskNav("clients", { id: "clients", label: "Clients", icon: Users }),
   deskNav("products", { id: "products", label: "Products", icon: Package }),
   deskNav("books", { id: "books", label: "All vouchers", icon: BookOpen }),
+  deskNav("entryapprovals", { id: "entryapprovals", label: "Entry approvals", icon: UserCheck }),
   gstNav("recurring", { id: "recurring", label: "Recurring", icon: RefreshCw }),
   gstNav("receipts", { id: "receipts", label: "Receipts", icon: Receipt }),
   gstNav("reports", { id: "reports", label: "Reports", icon: BarChart3 }),
@@ -117,13 +118,13 @@ const PLATFORM_NAV: NavDef[] = [
   deskNav("whatsapp", { id: "whatsapp", label: "WhatsApp Settings", icon: MessageCircle }),
 ];
 
-function navFor(session: SessionView, pending: number): NavDef[] {
+function navFor(session: SessionView, pending: number, entryPending: number): NavDef[] {
   const role = session.user.role;
   if (role === "CLIENT") {
     return [deskNav("portal", { id: "portal", label: "My Books", icon: BookOpen })];
   }
 
-  const items = [...CORE_NAV];
+  const items = CORE_NAV.map((item) => (item.id === "entryapprovals" && entryPending > 0 ? { ...item, badge: entryPending } : item));
   if (role === "SUPER_ADMIN") {
     const platform = PLATFORM_NAV.map((item) =>
       item.id === "approvals" && pending > 0 ? { ...item, badge: pending } : item,
@@ -159,6 +160,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const searchParams = useSearchParams();
   const [session, setSession] = useState<SessionView | null>(null);
   const [pending, setPending] = useState(0);
+  const [entryPending, setEntryPending] = useState(0);
   const [navOpen, setNavOpen] = useState(false);
   const [sidebarAutoHide, setSidebarAutoHide] = useState(false);
   const [dark, setDark] = useState(false);
@@ -191,6 +193,11 @@ export function Shell({ children }: { children: React.ReactNode }) {
         setSession(next);
         if (next.user.role === "CLIENT" && !window.location.pathname.startsWith("/portal")) {
           router.replace("/portal");
+        }
+        if (next.user.role !== "CLIENT") {
+          api<{ intents: unknown[] }>("/api/intents?status=pending")
+            .then((inbox) => !cancelled && setEntryPending(inbox.intents.length))
+            .catch(() => undefined);
         }
         if (next.user.role === "SUPER_ADMIN") {
           api<{ pending: unknown[] }>("/api/approvals")
@@ -259,7 +266,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
     );
   }
 
-  const navItems = navFor(session, pending);
+  const navItems = navFor(session, pending, entryPending);
   const businessName = session.workspace.name || "My Business";
   const module = searchParams.get("m");
   const view = searchParams.get("v");

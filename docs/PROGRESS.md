@@ -61,3 +61,26 @@ Carried forward
 - Asking the customer for the state when place of supply is unknown: the helper exists; the question is wired in phase 3 with the conversation engine.
 - Desk screens for trial balance and ledger statements: API is ready; screens come with the native invoicing screens in phase 6.
 - The cash-flow forecast in `src/server/metrics.ts` still reads saved lines directly.
+
+## Phase 2 · Write intents and approvals — done
+
+Built
+- `WriteIntent` (with a short number, idempotency key, status, guard reasons, who asked, who decided), `IntentEvent` (audit trail) and `ApprovalPolicy` (limits per company). Additive migration.
+- Three money guards, run as a dry run on every confirmed WhatsApp entry: amount at or above the staff limit, likely duplicate (same party, type and amount within N days, or same number), and an expense booked under a party's name.
+- An entry held by a guard is no longer refused. It is parked, the sender is told it is waiting, and Owner/Accountant numbers get a WhatsApp card with Approve and Reject buttons. `approve 42`, `reject 42 <reason>` and `pending approvals` also work.
+- On approval the entry is saved through the normal save path and the sender is told; on rejection nothing is saved and the sender gets the reason.
+- Desk: "Entry approvals" screen with Waiting and History tabs, the guard reasons, approve/reject with a note, retry for a failed save, and the trail of each entry. Sidebar badge shows the waiting count. API: `/api/intents`.
+- One permission list (`src/lib/permissions.ts`) for web and WhatsApp roles; the WhatsApp role checks now read from it.
+- Team list no longer visible to portal logins.
+
+Verified
+- 305 unit tests. 13 database tests, four of them end to end through the WhatsApp flow: a staff entry over the limit waits and posts only after approval; two approvals sent at the same moment produce exactly one voucher; a rejected entry never posts and cannot be approved later; entries under the limit and the owner's own entries post at once; the limit is per company; a repeat entry by staff is held as a likely duplicate.
+- Typecheck, lint (no errors), production build pass. Local server returns 401 for the new APIs without a session.
+
+Behaviour change to know about
+- Staff entries of ₹50,000 or more used to be refused with a message. They now wait for approval. The limit can be changed per company (API today; a settings control comes with the settings screens).
+
+Carried forward to phase 3
+- Team members on WhatsApp: today each phone number has its own client record, and books hang off that record, so a staff number writes to separate books from the owner's. Fixing that means separating "who is chatting" from "whose books", which belongs with the conversation-engine rework.
+- Guards run on WhatsApp entries. Desk register and bank-statement imports are posted by firm users who can already approve, so they are not held.
+- The Tally-linked states (claimed, submitted) exist on the intent but are unused until phase 4.

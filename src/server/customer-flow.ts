@@ -8,7 +8,10 @@ import "@/server/ai-usage-store";
 import { prisma } from "@/lib/db";
 import { postingKey } from "@/lib/books/helpers";
 import { isUniqueViolation } from "@/server/errors";
-import { allocateBillsFifo, buildDoubleEntry, explainVoucherInPlainHindi, formatDoubleEntryLines, validateVoucherInvariants, type DoubleEntryResult } from "@/lib/accounting/engine";
+import type { Prisma, WriteIntent } from "@prisma/client";
+
+import { allocateBillsFifo, buildDoubleEntry, explainVoucherInPlainHindi, formatDoubleEntryLines, toPaise, validateVoucherInvariants, type DoubleEntryResult } from "@/lib/accounting/engine";
+import { matchExpenseHead } from "@/lib/accounting/hinglish";
 import { isCasualConversationMessage, matchExactControlCommand, routeMessageWithTools } from "@/lib/ai/router";
 import { exactControl, liveAiConfigured, parseButtonAction, understandLiveTurn } from "@/lib/ai/live-turn";
 import { wordQuestion } from "@/lib/ai/ask-wording";
@@ -65,7 +68,10 @@ import { matchParty, partyUpdates, pickParty, wantsOverwrite, type PartyRecord }
 import { formatPhone, normalizePhone } from "@/lib/phone";
 import { isAffirmativeConfirm, isNegativeCancel } from "@/lib/desk/confirm";
 import { BOT_GREETING, BOT_UNSURE } from "@/lib/whatsapp/bot-messages";
-import { botReply, botReplyWithButtons } from "@/server/bot-reply";
+import { botReply, botReplyWithButtons, outsideCollection } from "@/server/bot-reply";
+import { decideIntent, dryRunGuards, holdForApproval, listIntents, needsApproval, notifyApprovers, tellRequester } from "@/server/intents";
+import { parseApprovalCommand, type ApprovalCommand } from "@/lib/intents/guards";
+import { can } from "@/lib/permissions";
 import { cancelOpenIntake, continueOpenIntake, postIntake, sendSelfServiceReport } from "@/server/desk-flow";
 import { answerBooksQuestion, handlePdfRequest, isPdfRequest, sendVoucherInvoice } from "@/server/books-question";
 import { handleBatchText, isBatchIntake } from "@/server/media-flow";
@@ -172,9 +178,14 @@ export async function handleCustomerText(
   if (multiStockMsg && multiStockMsg.specs.length >= 2) {
     if (await handleStockText(client, body)) return;
   }
-  if (liveAiConfigured() && !parseRoleCommand(body)) {
+  if (liveAiConfigured() && !parseRoleCommand(body) && !parseApprovalCommand(body)) {
     const userRoleLive = await resolveWhatsAppRole(client.workspaceId, client.phone);
     if (await handleLiveAiTurn(client, body, waMessageId, userRoleLive, Boolean(options.isVoiceTranscript))) return;
+  }
+  const approvalCmd = parseApprovalCommand(body);
+  if (approvalCmd) {
+    await handleApprovalCommand(client, approvalCmd, userRole);
+    return;
   }
   const roleCmd = parseRoleCommand(body);
   if (roleCmd) {
@@ -1079,7 +1090,130 @@ async function blockingInvariantError(client: CustomerClient, result: DoubleEntr
 
 const ALREADY_SAVED_TEXT = "Ye entry pehle hi save ho chuki hai, dobara nahi hui.";
 
-async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryDraft, waMessageId?: string, userRole: WhatsAppRoleValue = "OWNER") {
+const GUARD_KIND: Record<string, string> = {
+  sale: "SALES",
+  purchase: "PURCHASE",
+  payment: "PAYMENT",
+  receipt: "RECEIPT",
+  contra: "CONTRA",
+  credit_note: "CREDIT_NOTE",
+  debit_note: "DEBIT_NOTE",
+  journal: "JOURNAL",
+};
+
+/**
+ * Runs the money guards on a confirmed draft. When they hold it for someone
+ * else, the draft is parked as a write intent, the approvers are told, and
+ * the sender is told it is waiting. Returns true when the entry was held.
+ */
+async function holdIfGuarded(client: CustomerClient, intakeId: string, draft: EntryDraft, userRole: WhatsAppRoleValue, waMessageId?: string): Promise<boolean> {
+  const actor = { via: "whatsapp" as const, role: userRole };
+  const total = totals(draft).total;
+  const kind = draft.kind === "payment" && matchExpenseHead(draft.party) ? "EXPENSE" : GUARD_KIND[draft.kind] ?? draft.kind.toUpperCase();
+  const entry = { kind, party: draft.party, amountPaise: toPaise(total), date: draft.date, invoiceNo: draft.invoiceNo || undefined };
+  const { hits } = await dryRunGuards(client.id, entry);
+  if (!needsApproval(actor, hits)) return false;
+  const summary = [
+    (GUARD_KIND[draft.kind] ?? draft.kind).replace("_", " ") + " · " + (draft.party || "—"),
+    "Amount: ₹" + total.toLocaleString("en-IN", { maximumFractionDigits: 2 }) + (draft.gstRate ? " (GST " + draft.gstRate + "%)" : ""),
+    "Date: " + draft.date + (draft.invoiceNo ? " · No: " + draft.invoiceNo : "") + (draft.mode ? " · " + draft.mode : ""),
+  ].join("\n");
+  const { intent, created } = await holdForApproval({
+    workspaceId: client.workspaceId,
+    clientId: client.id,
+    idempotencyKey: "intake:" + intakeId,
+    action: GUARD_KIND[draft.kind] ?? draft.kind.toUpperCase(),
+    summary,
+    entry,
+    payload: { draft, intakeId, waMessageId: waMessageId ?? null } as unknown as Prisma.InputJsonValue,
+    hits,
+    intakeId,
+    waMessageId,
+    requestedBy: { phone: client.phone, name: client.name, role: userRole },
+  });
+  await prisma.intake.updateMany({ where: { id: intakeId, status: { in: ["CONFIRM", "ASKING"] } }, data: { status: "REVIEW" } });
+  if (!created) {
+    await botReply(client, "⏳ Ye entry pehle hi approval ke liye bheji ja chuki hai (#" + intent.seq + ", " + intent.status.toLowerCase() + ").", false);
+    return true;
+  }
+  const told = await notifyApprovers(intent);
+  await botReply(
+    client,
+    [
+      "⏳ Entry abhi save nahi hui — approval ke liye bheji gayi hai (#" + intent.seq + ").",
+      ...hits.map((hit) => "• " + hit.message),
+      told > 0 ? "Owner/Accountant ko WhatsApp par bhej diya hai. Approve hote hi save ho jayegi aur aapko message aayega." : "Ye desk ke Approvals me dikhegi. Approve hote hi save ho jayegi.",
+    ].join("\n"),
+  );
+  return true;
+}
+
+/** Writes an approved entry to the books, with the approver's authority. */
+export async function applyEntryIntent(intent: WriteIntent): Promise<{ voucherId: string | null }> {
+  const payload = intent.payload as unknown as { draft: EntryDraft; intakeId: string; waMessageId?: string | null };
+  const client = await loadClient(intent.workspaceId, intent.clientId);
+  if (!client || !payload?.draft || !payload.intakeId) throw new Error("The saved entry could not be read.");
+  const startedAt = new Date();
+  await prisma.intake.updateMany({ where: { id: payload.intakeId, status: "REVIEW" }, data: { status: "CONFIRM", expiresAt: new Date(Date.now() + INTAKE_MS) } });
+  // The save replies in the requester's chat, so it must not be folded into
+  // the approver's reply when the approval came in on WhatsApp.
+  await outsideCollection(() =>
+    withAiUsageContext({ workspaceId: intent.workspaceId, clientId: intent.clientId }, () =>
+      saveEntry(client, payload.intakeId, payload.draft, payload.waMessageId ?? undefined, "OWNER", { intentId: intent.id }),
+    ),
+  );
+  const intake = await prisma.intake.findUnique({ where: { id: payload.intakeId }, select: { status: true } });
+  if (intake?.status !== "POSTED") {
+    await prisma.intake.updateMany({ where: { id: payload.intakeId, status: { in: ["CONFIRM", "ASKING"] } }, data: { status: "REVIEW" } });
+    throw new Error("The entry was not saved. The reason was sent in the requester's chat.");
+  }
+  const voucher = await prisma.voucherDraft.findFirst({ where: { clientId: client.id, createdAt: { gte: startedAt } }, orderBy: { createdAt: "asc" }, select: { id: true } });
+  return { voucherId: voucher?.id ?? null };
+}
+
+/** Handles "approve 42", "reject 42 reason", the approval buttons and "pending approvals". */
+async function handleApprovalCommand(client: CustomerClient, command: ApprovalCommand, userRole: WhatsAppRoleValue): Promise<void> {
+  const actor = { via: "whatsapp" as const, role: userRole };
+  if (!can(actor, "entry.approve")) {
+    await botReply(client, "🔒 Approve ya reject sirf Owner ya Accountant kar sakte hain.", false);
+    return;
+  }
+  if (command.action === "list") {
+    const pending = await listIntents(client.workspaceId, { status: "pending", take: 10 });
+    if (!pending.length) {
+      await botReply(client, "✅ Koi approval pending nahi hai.", false);
+      return;
+    }
+    await botReply(
+      client,
+      ["Pending approvals (" + pending.length + "):", ...pending.map((row) => "#" + row.seq + " · " + row.action + " · " + (row.party || "—") + " · ₹" + Number(row.amount).toLocaleString("en-IN") + " · " + row.requestedBy + (row.status === "FAILED" ? " (failed)" : "")), "", "Reply: approve <number>  ya  reject <number> <reason>"].join("\n"),
+      false,
+    );
+    return;
+  }
+  const result = await decideIntent({
+    workspaceId: client.workspaceId,
+    seq: command.seq,
+    decision: command.action,
+    note: command.note,
+    by: { actor, phone: client.phone, name: client.name },
+    apply: applyEntryIntent,
+  });
+  if (!result.ok) {
+    await botReply(client, (result.reason === "apply_failed" ? "⚠️ " : "") + result.message, false);
+    return;
+  }
+  const intent = result.intent;
+  if (intent.status === "REJECTED") {
+    await botReply(client, "❌ #" + intent.seq + " reject kar diya. Entry save nahi hui.", false);
+    await tellRequester(intent, "❌ Aapki entry #" + intent.seq + " (" + intent.action + " · " + (intent.party || "—") + ") reject hui" + (intent.decisionNote ? ": " + intent.decisionNote : ".") + " Kuch save nahi hua.");
+    return;
+  }
+  await botReply(client, "✅ #" + intent.seq + " approve ho gaya aur books me save ho gaya.", false);
+  await tellRequester(intent, "✅ Aapki entry #" + intent.seq + " " + (client.name || "Owner") + " ne approve kar di.");
+}
+
+async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryDraft, waMessageId?: string, userRole: WhatsAppRoleValue = "OWNER", approved?: { intentId: string }) {
   if (draft.partyChoices.length || draft.asking === "partyChoice") {
     await ask(client, intakeId, draft);
     return;
@@ -1088,10 +1222,9 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
     await ask(client, intakeId, draft);
     return;
   }
-  const confirmTotals = totals(draft);
-  const confirmPerm = checkRbacPermission(userRole, "confirm_entry", { amountInr: confirmTotals.total });
-  if (!confirmPerm.allowed) {
-    await botReply(client, confirmPerm.reason || "🔒 High-value entry confirm karne ke liye Owner ya Accountant approval chahiye.", false);
+  // An entry that trips a money guard waits for an approver instead of being
+  // refused. Once approved it comes back through here with `approved` set.
+  if (!approved && (await holdIfGuarded(client, intakeId, draft, userRole, waMessageId))) {
     return;
   }
   const guard = await checkWorkspaceWriteGuard(client.workspaceId, draft.date);

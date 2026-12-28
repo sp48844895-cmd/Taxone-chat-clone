@@ -18,6 +18,16 @@ export async function collectReplies<T>(work: () => Promise<T>): Promise<{ resul
   return { result, replies };
 }
 
+/**
+ * Runs work with reply collection switched off, so messages go out for real.
+ * Needed when a turn in one chat has to message a different person (an
+ * approver, or the staff member whose entry was just approved): inside the
+ * collector that text would be folded into the wrong chat's reply.
+ */
+export function outsideCollection<T>(work: () => Promise<T>): Promise<T> {
+  return buffer.exit(work);
+}
+
 export function isCollectingReplies(): boolean {
   return buffer.getStore() !== undefined;
 }

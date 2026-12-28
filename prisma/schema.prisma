@@ -127,6 +127,7 @@ model Workspace {
   partyDefaults             PartyDefault[]
   misparseLogs              MisparseLog[]
   whatsappMembers           WhatsAppMember[]
+  writeIntents              WriteIntent[]
 }
 
 model User {
@@ -142,15 +143,16 @@ model User {
 }
 
 model Membership {
-  id          String    @id @default(cuid())
-  role        Role
-  userId      String
-  workspaceId String
-  clientId    String?
-  createdAt   DateTime  @default(now())
-  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  client      Client?   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  id           String        @id @default(cuid())
+  role         Role
+  userId       String
+  workspaceId  String
+  clientId     String?
+  createdAt    DateTime      @default(now())
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace    Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  client       Client?       @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  writeIntents WriteIntent[]
 
   @@unique([userId, workspaceId])
   @@index([workspaceId])
@@ -211,6 +213,8 @@ model Client {
   financialYears   FinancialYear[]
   voucherSeries    VoucherSeries[]
   billAllocations  BillAllocation[]
+  writeIntents     WriteIntent[]
+  approvalPolicy   ApprovalPolicy?
 
   @@unique([workspaceId, phone])
   @@index([workspaceId, lastMessageAt])
@@ -1270,4 +1274,102 @@ model BillAllocation {
   @@unique([billId, settlementId])
   @@index([clientId])
   @@index([settlementId])
+}
+
+// ─── Write intents and approvals (phase 2) ───────────────────────────────────
+// A write intent is an entry someone asked for that has not reached the books
+// yet. Entries that trip a money guard wait here for an approver; the same
+// record will carry entries on their way to Tally once the bridge is back.
+
+enum IntentStatus {
+  /// Waiting for an approver.
+  PENDING
+  /// Approved; about to be written.
+  APPROVED
+  /// Picked up by the bridge (Tally-linked books only).
+  CLAIMED
+  /// Sent to Tally, awaiting its answer (Tally-linked books only).
+  SUBMITTED
+  /// In the books.
+  APPLIED
+  REJECTED
+  FAILED
+  EXPIRED
+}
+
+enum IntentTarget {
+  BOOKS
+  TALLY
+}
+
+model WriteIntent {
+  id                String        @id @default(cuid())
+  /// Short number people can type: "approve 42".
+  seq               Int           @unique @default(autoincrement())
+  workspaceId       String
+  clientId          String
+  status            IntentStatus  @default(PENDING)
+  target            IntentTarget  @default(BOOKS)
+  /// The same request never creates two intents.
+  idempotencyKey    String
+  /// Voucher type in plain words, for lists.
+  action            String
+  summary           String
+  party             String        @default("")
+  amountPaise       BigInt        @default(0)
+  voucherDate       String        @default("")
+  /// What to write once approved.
+  payload           Json
+  /// The guards that held this entry, with the reason each gave.
+  guards            Json
+  intakeId          String?
+  waMessageId       String?
+  requestedByPhone  String        @default("")
+  requestedByUserId String?
+  requestedByName   String        @default("")
+  requestedByRole   String        @default("")
+  decidedByPhone    String        @default("")
+  decidedByUserId   String?
+  decidedByName     String        @default("")
+  decidedAt         DateTime?
+  decisionNote      String        @default("")
+  voucherId         String?
+  error             String        @default("")
+  expiresAt         DateTime?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+  workspace         Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  client            Client        @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  events            IntentEvent[]
+  membership        Membership?   @relation(fields: [membershipId], references: [id])
+  membershipId      String?
+
+  @@unique([workspaceId, idempotencyKey])
+  @@index([workspaceId, status, createdAt])
+  @@index([clientId, status])
+}
+
+/// The audit trail of one intent: who asked, who decided, what happened.
+model IntentEvent {
+  id        String      @id @default(cuid())
+  intentId  String
+  event     String
+  actor     String      @default("")
+  detail    String      @default("")
+  createdAt DateTime    @default(now())
+  intent    WriteIntent @relation(fields: [intentId], references: [id], onDelete: Cascade)
+
+  @@index([intentId, createdAt])
+}
+
+/// Per-company limits for the money guards.
+model ApprovalPolicy {
+  clientId            String   @id
+  /// An entry by staff at or above this amount needs approval.
+  staffLimitPaise     BigInt   @default(5000000)
+  duplicateGuard      Boolean  @default(true)
+  duplicateWindowDays Int      @default(3)
+  expensePartyGuard   Boolean  @default(true)
+  updatedAt           DateTime @updatedAt
+  client              Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
 }

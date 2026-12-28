@@ -8,6 +8,7 @@ import { AiUsageScreen } from "@/components/desk/ai-usage-screen";
 import { BillingEmbed } from "@/components/desk/billing-embed";
 import { BooksScreen } from "@/components/desk/books-screen";
 import { ClientsScreen } from "@/components/desk/clients-screen";
+import { EntryApprovalsScreen } from "@/components/desk/entry-approvals-screen";
 import { InboxScreen } from "@/components/desk/inbox-screen";
 import { ExpensesHub } from "@/components/desk/expenses-hub";
 import { MoneyScreen } from "@/components/desk/money-screen";
@@ -69,6 +70,8 @@ function ModuleBody({ module: m, view }: { module: AppModule; view: string }) {
       return <BillingEmbed view={view || "dashboard"} className="min-h-[calc(100dvh-4rem)]" />;
     case "approvals":
       return <ApprovalsView />;
+    case "entryapprovals":
+      return <EntryApprovalsScreen />;
     case "customers":
       return <CustomersView />;
     case "outbox":
