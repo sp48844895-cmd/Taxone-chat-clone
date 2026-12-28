@@ -29,3 +29,35 @@ Needs the owner before the next deploy
 Left as is
 - Three pre-existing lint findings in desk screens are reported as warnings.
 - `Dockerfile` and `render.yaml` were not verified and are untouched.
+
+## Phase 1 · Real ledger — done
+
+Design decision
+- `VoucherDraft` stays the voucher header and `Client` stays the "company" (one set of books). The ledger was added underneath rather than replacing them, so every existing flow keeps working. New tables: `AccountGroup`, `Account`, `EntryLine`, `FinancialYear`, `VoucherSeries`, `BillAllocation`.
+
+Built
+- Standard chart of accounts (Tally group names) created per client on first use.
+- Every voucher and cash-book entry is posted as debit/credit lines in whole paise. Lines saved with the voucher are used when they balance; otherwise they are rebuilt from the header. A voucher whose figures disagree is listed as unposted with the reason, never forced in.
+- Self-healing: a voucher changed by any code path is re-posted before the next report reads it (`ensureLedgerCurrent`).
+- Reports from the ledger: cash, bank, party balances, receivables, payables, party ledger balance, P&L (with opening/closing stock), balance sheet (no capital plug; a difference is shown), trial balance. API: `GET /api/ledger`.
+- A cash bill that also has its own receipt voucher counts the cash once.
+- Voucher numbers from `VoucherSeries`; a number can no longer be issued twice.
+- Desk "delete" on a posted voucher now cancels it with a reversal voucher; only never-posted drafts are deleted. Reversals cancel every posted line, tax included.
+- Party rename follows through to vouchers, saved lines and the ledger account.
+- Engine: invoices with several GST rates and round-off (`buildInvoiceEntry`); `placeOfSupply` (GSTIN first, "unknown" instead of assuming intra-state); GSTIN check digit enforced in WhatsApp flows.
+- `npm run ledger:backfill` posts all existing data and prints, per client, whether the books tie and which vouchers were not posted.
+
+Verified
+- 299 unit tests; 9 database tests (`npm run test:db`, needs `TEST_DATABASE_URL`) asserting debits = credits after every operation, trial balance and balance sheet tie, P&L profit equals the balance sheet's, undo and desk-cancel restore balances, numbering under concurrency.
+- All 27 migrations apply to an empty database. Production build passes.
+
+Notes for the owner
+- Migrations are additive (new tables, four new columns). After deploying, run `npm run ledger:backfill` once and read its report: on production data it will name any old voucher whose figures do not add up.
+- My migration commands were first run against the local dev database by mistake (the project's `DIRECT_URL` took precedence). Effect: the already-committed `add_model_name_columns` migration and the two new additive ledger migrations were applied locally. No data was changed.
+- The database has three `Message` columns (`quotedWaMessageId`, `refId`, `refKind`) that the Prisma schema does not list. Left alone; they were not created by this work.
+- Sample GSTINs in the eval dataset have invalid check digits; eval scenarios that type a GSTIN will need real-format samples when the evals are re-run in phase 3.
+
+Carried forward
+- Asking the customer for the state when place of supply is unknown: the helper exists; the question is wired in phase 3 with the conversation engine.
+- Desk screens for trial balance and ledger statements: API is ready; screens come with the native invoicing screens in phase 6.
+- The cash-flow forecast in `src/server/metrics.ts` still reads saved lines directly.

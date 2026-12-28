@@ -7,6 +7,7 @@ import { fieldError } from "@/lib/validators";
 import { clientScope, viewerFrom } from "@/server/access";
 import { ChatError } from "@/server/errors";
 import { handle, jsonError, requireStaff } from "@/server/http";
+import { renamePartyLedger } from "@/server/ledger/post";
 
 const schema = z.object({
   name: z.string().trim().min(1).max(120),
@@ -50,7 +51,7 @@ export async function PUT(request: Request, context: { params: Promise<{ id: str
         data: { name, gstin, phone: phone ?? "", email, state: gstin.length >= 2 && gstin !== "UNREGISTERED" ? gstin.slice(0, 2) : "" },
       });
       if (name.toLowerCase() !== party.name.toLowerCase()) {
-        await tx.voucherDraft.updateMany({ where: { clientId: party.clientId, partyLedger: { equals: party.name, mode: "insensitive" } }, data: { partyLedger: name } });
+        await renamePartyLedger(tx, party.clientId, party.name, name);
       }
       return saved;
     });

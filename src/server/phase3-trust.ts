@@ -4,6 +4,7 @@ import { Prisma } from "@prisma/client";
 
 import { prisma } from "@/lib/db";
 import { buildReversalEntries, type DoubleEntryLine } from "@/lib/accounting/engine";
+import { deriveLines } from "@/lib/ledger/derive";
 
 /** Either the normal client or a transaction client, so callers can compose larger atomic writes. */
 export type PrismaLike = Prisma.TransactionClient;
@@ -194,22 +195,25 @@ export async function createReversalVoucher(input: {
   originalVoucherId: string;
   waMessageId?: string | null;
   reason?: string;
+  source?: "WHATSAPP" | "MANUAL";
 }, db: PrismaLike = prisma): Promise<{ reversalId: string; reversalNumber: string } | null> {
   const original = await db.voucherDraft.findFirst({
     where: { id: input.originalVoucherId, workspaceId: input.workspaceId, clientId: input.clientId },
   });
   if (!original) return null;
 
-  const existingEntries = Array.isArray(original.ledgerEntries)
-    ? (original.ledgerEntries as unknown as DoubleEntryLine[])
-    : [];
-  const reversal =
-    existingEntries.length >= 2
-      ? buildReversalEntries(existingEntries)
-      : buildReversalEntries([
-          { ledger: original.accountLedger || "Cash", side: "DR", amount: Number(original.amount) || 0 },
-          { ledger: original.partyLedger || "Party", side: "CR", amount: Number(original.amount) || 0 },
-        ]);
+  // Reverse exactly the lines the ledger holds for this voucher. For a voucher
+  // saved without lines (a register or bank import) those are worked out from
+  // its header, tax included, so the reversal cancels every one of them.
+  const settlements = await db.voucherDraft.count({ where: { billId: original.id, status: { not: "CANCELLED" } } });
+  const posted = deriveLines(original, { hasSettlements: settlements > 0 });
+  const toReverse: DoubleEntryLine[] = posted.ok
+    ? posted.lines.map((item) => ({ ledger: item.ledger, side: item.side, amount: item.paise / 100, amountPaise: item.paise, group: item.group }))
+    : [
+        { ledger: original.accountLedger || "Cash", side: "DR", amount: Number(original.amount) || 0 },
+        { ledger: original.partyLedger || "Party", side: "CR", amount: Number(original.amount) || 0 },
+      ];
+  const reversal = buildReversalEntries(toReverse);
 
   const reversalNumber = "REV-" + original.voucherNumber;
   const created = await db.voucherDraft.create({
@@ -224,7 +228,7 @@ export async function createReversalVoucher(input: {
       amount: reversal.totalDebit.toFixed(2),
       taxable: reversal.totalDebit.toFixed(2),
       narration: (input.reason || "Reversal of " + original.voucherNumber).slice(0, 240),
-      source: "WHATSAPP",
+      source: input.source ?? "WHATSAPP",
       status: "PUSHED",
       waMessageId: input.waMessageId ?? null,
       reversesId: original.id,

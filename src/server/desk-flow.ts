@@ -18,6 +18,7 @@ import { deliverDocument } from "@/lib/whatsapp/send";
 import { botMessage } from "@/lib/whatsapp/bot-messages";
 import { botReply, isCollectingReplies, localizeForChat , botReplyWithButtons } from "@/server/bot-reply";
 import { applyVoucherStock, offerNewItems, voucherLines } from "@/server/stock";
+import { issueVoucherNumber } from "@/server/ledger/post";
 
 const INTAKE_MS = 2 * 60 * 60 * 1000;
 
@@ -385,8 +386,7 @@ async function settleBill(
   if (amount <= 0) {
     return { amount: 0, number: "", mode, total: already };
   }
-  const count = await prisma.voucherDraft.count({ where: { clientId: client.id, kind } });
-  const number = (kind === "PAYMENT" ? "PMT-" : "RCT-") + String(count + 1).padStart(4, "0");
+  const number = await issueVoucherNumber(client.id, kind, kind === "PAYMENT" ? "PMT-" : "RCT-");
   const label = kind === "PAYMENT" ? "Payment" : "Receipt";
   await prisma.voucherDraft.create({
     data: {

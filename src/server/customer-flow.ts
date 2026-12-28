@@ -27,6 +27,7 @@ import { unitOf } from "@/lib/stock/match";
 import { runFixedBusinessMetric, type FixedMetricName } from "@/server/metrics";
 import { captureServerError } from "@/server/monitoring";
 import { checkRbacPermission, listWhatsAppRoles, parseRoleCommand, resolveWhatsAppRole, upsertWhatsAppRole, type WhatsAppRoleValue } from "@/server/rbac";
+import { issueVoucherNumber } from "@/server/ledger/post";
 import { checkWorkspaceWriteGuard, createReversalVoucher, DRAFT_TTL_MS, learnPartyDefault, loadPartyDefault, logMisparse } from "@/server/phase3-trust";
 import { validatePartyGstin } from "@/lib/accounting/states";
 import {
@@ -1109,8 +1110,7 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
       await botReply(client, invalid, false);
       return;
     }
-    const count = await prisma.voucherDraft.count({ where: { clientId: client.id, kind: "CONTRA" } });
-    const number = "CNT-" + String(count + 1).padStart(4, "0");
+    const number = await issueVoucherNumber(client.id, "CONTRA", "CNT-");
     const voucher = await postVoucherAtomically({
       data: {
         workspaceId: client.workspaceId,
@@ -1182,8 +1182,7 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
       await botReply(client, invalid, false);
       return;
     }
-    const count = await prisma.voucherDraft.count({ where: { clientId: client.id, kind } });
-    const number = (kind === "CREDIT_NOTE" ? "CN-" : "DN-") + String(count + 1).padStart(4, "0");
+    const number = await issueVoucherNumber(client.id, kind, kind === "CREDIT_NOTE" ? "CN-" : "DN-");
     const voucher = await postVoucherAtomically({
       data: {
         workspaceId: client.workspaceId,
@@ -1254,8 +1253,7 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
       await botReply(client, invalid, false);
       return;
     }
-    const count = await prisma.voucherDraft.count({ where: { clientId: client.id, kind: "JOURNAL" } });
-    const number = "JRN-" + String(count + 1).padStart(4, "0");
+    const number = await issueVoucherNumber(client.id, "JOURNAL", "JRN-");
     const voucher = await postVoucherAtomically({
       data: {
         workspaceId: client.workspaceId,
@@ -1321,7 +1319,6 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
     return;
   }
   const kind = draft.kind === "purchase" ? "PURCHASE" : "SALES";
-  const count = await prisma.voucherDraft.count({ where: { clientId: client.id, kind } });
   const legacy: IntakeDraft = {
     ...emptyDraft(),
     party,
@@ -1330,7 +1327,7 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
     date: draft.date,
     amount: t.total.toFixed(2),
     gstRate: String(draft.gstRate ?? 0),
-    invoiceNo: draft.invoiceNo || (kind === "PURCHASE" ? "PUR-" : "SAL-") + String(count + 1).padStart(4, "0"),
+    invoiceNo: draft.invoiceNo || (await issueVoucherNumber(client.id, kind, kind === "PURCHASE" ? "PUR-" : "SAL-")),
     kind,
     payment: mode,
   };
@@ -1486,8 +1483,7 @@ async function saveLedger(
   );
   const { pendingBills, netBalance } = await getPartyPendingBills(client.id, party, entry.kind === "RECEIPT" ? "SALES" : "PURCHASE");
   const fifo = pendingBills.length ? allocateBillsFifo(numAmount, pendingBills, extra.reference) : null;
-  const count = await prisma.voucherDraft.count({ where: { clientId: client.id, kind: entry.kind } });
-  const number = (entry.kind === "PAYMENT" ? "PMT-" : "RCT-") + String(count + 1).padStart(4, "0");
+  const number = await issueVoucherNumber(client.id, entry.kind, entry.kind === "PAYMENT" ? "PMT-" : "RCT-");
   let resolvedItems = extra.items?.length ? extra.items : undefined;
   if (!resolvedItems && fifo?.allocations[0]?.voucherNumber) {
     const linkedBill = await prisma.voucherDraft.findFirst({

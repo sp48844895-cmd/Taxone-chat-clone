@@ -223,3 +223,51 @@ test("WhatsApp report text comes from the ledger and shows equal sides", { skip 
   assert.match(await generateAccountingReport({ clientId: client.id, kind: "cash_balance", text: "", now }), /Cash Balance: Rs 500/);
   assert.match(await generateAccountingReport({ clientId: client.id, kind: "receivables", text: "", now }), /Total: Rs 680 \(1 parties\)/);
 });
+
+test("cancelling from the desk writes a reversal that cancels tax too, and never erases the entry", { skip }, async () => {
+  const { prisma, workspace, client } = await freshClient("deskdelete");
+  created.push(workspace.id);
+  const { deleteVoucher } = await import("../../src/server/books");
+  const { ledgerTrialBalance } = await load();
+  const viewer = { userId: "u1", role: "ADMIN" as const };
+  const base = { workspaceId: workspace.id, clientId: client.id, voucherDate: "2026-11-05", source: "EXCEL" as const, status: "PUSHED" as const };
+  // Saved from a register import: header figures only, no stored lines.
+  const sale = await prisma.voucherDraft.create({ data: { ...base, kind: "SALES", voucherNumber: "INV-7", partyLedger: "Asha Stores", accountLedger: "Sales Accounts", amount: "1180.00", taxable: "1000.00", cgst: "90.00", sgst: "90.00" } });
+  assert.equal((await ledgerTrialBalance(client.id)).rows.length, 4);
+
+  const result = await deleteVoucher(workspace.id, sale.id, viewer);
+  assert.equal(result.reversed, true);
+  const after = await prisma.voucherDraft.findMany({ where: { clientId: client.id }, orderBy: { createdAt: "asc" } });
+  assert.deepEqual(after.map((v) => [v.voucherNumber, v.status]), [["INV-7", "CANCELLED"], ["REV-INV-7", "PUSHED"]]);
+  const tb = await ledgerTrialBalance(client.id);
+  assert.equal(tb.rows.length, 0, "party, sales and both tax ledgers are all back to zero");
+  assert.equal(await prisma.entryLine.count({ where: { clientId: client.id } }), 8, "the original and the reversal both stay on record");
+  await assert.rejects(() => deleteVoucher(workspace.id, sale.id, viewer), /already cancelled/);
+
+  // A draft that never reached the books is simply deleted.
+  const pending = await prisma.voucherDraft.create({ data: { ...base, status: "DRAFT", kind: "SALES", voucherNumber: "PEND-1", partyLedger: "Pending party", accountLedger: "Sales Accounts", amount: "0" } });
+  assert.deepEqual(await deleteVoucher(workspace.id, pending.id, viewer), { deleted: true, reversed: false });
+  assert.equal(await prisma.voucherDraft.count({ where: { id: pending.id } }), 0);
+
+  // A locked period blocks the change.
+  const old = await prisma.voucherDraft.create({ data: { ...base, voucherDate: "2026-04-10", kind: "RECEIPT", voucherNumber: "RCT-0001", partyLedger: "Asha Stores", accountLedger: "Cash", amount: "10.00" } });
+  await prisma.workspace.update({ where: { id: workspace.id }, data: { periodLockedBefore: "2026-10-01" } });
+  await assert.rejects(() => deleteVoucher(workspace.id, old.id, viewer));
+  assert.equal((await prisma.voucherDraft.findUnique({ where: { id: old.id } }))?.status, "PUSHED");
+});
+
+test("renaming a party keeps its balance on one ledger", { skip }, async () => {
+  const { prisma, workspace, client } = await freshClient("rename");
+  created.push(workspace.id);
+  const { ledgerPartyBalances, renamePartyLedger } = await load();
+  const base = { workspaceId: workspace.id, clientId: client.id, voucherDate: "2026-11-05", source: "WHATSAPP" as const, status: "PUSHED" as const };
+  const entry = buildDoubleEntry({ kind: "SALES", party: "Asha", amount: 1000, gstRate: 0, mode: "credit" });
+  await prisma.voucherDraft.create({ data: { ...base, kind: "SALES", voucherNumber: "INV-1", partyLedger: "Asha", accountLedger: "Sales Accounts", amount: "1000.00", ledgerEntries: entry.entries } });
+  await prisma.voucherDraft.create({ data: { ...base, kind: "RECEIPT", voucherNumber: "RCT-0001", partyLedger: "asha", accountLedger: "Cash", amount: "400.00" } });
+  assert.deepEqual((await ledgerPartyBalances(client.id)).map((row) => [row.party, row.paise]), [["Asha", 60000]]);
+
+  await prisma.$transaction((tx) => renamePartyLedger(tx, client.id, "Asha", "Asha Stores Pvt Ltd"));
+  assert.deepEqual((await ledgerPartyBalances(client.id)).map((row) => [row.party, row.paise]), [["Asha Stores Pvt Ltd", 60000]]);
+  assert.equal(await prisma.account.count({ where: { clientId: client.id, nameKey: "asha" } }), 0);
+  await assertTies(client.id, "after rename");
+});

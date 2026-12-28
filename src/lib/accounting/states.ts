@@ -1,3 +1,5 @@
+import { gstinChecksum } from "@/lib/identity";
+
 export const INDIAN_GST_STATES: Record<string, string> = {
   "01": "Jammu and Kashmir",
   "02": "Himachal Pradesh",
@@ -155,6 +157,11 @@ export function validatePartyGstin(gstin: string | null | undefined, declaredSta
   if (!stateName) {
     return { ok: false, error: "GSTIN ka state code (" + stateCode + ") valid Indian state code nahi hai." };
   }
+  // The 15th character is a check digit. A GSTIN that fails it was mistyped
+  // or misread, and a wrong GSTIN on an invoice costs the buyer their credit.
+  if (gstinChecksum(value.slice(0, 14)) !== value[14]) {
+    return { ok: false, error: "GSTIN ka check digit match nahi karta — ek baar number dobara dekh lein." };
+  }
   if (declaredState && declaredState.trim()) {
     const declaredCode = resolveStateCode(declaredState);
     if (declaredCode && declaredCode !== stateCode) {
@@ -180,4 +187,21 @@ export function isIntraState(
   const party = resolveStateCode(partyStateOrGstin);
   if (!own || !party) return true;
   return own === party;
+}
+
+
+export type PlaceOfSupply = { known: boolean; intraState: boolean; partyStateCode: string };
+
+/**
+ * Whether a supply is within the state (CGST + SGST) or across states (IGST).
+ * The party's GSTIN decides when there is one; otherwise the stated state.
+ * `known` is false when neither side's state can be worked out: the caller
+ * should then ask rather than assume, because the split cannot be fixed later
+ * without amending the invoice.
+ */
+export function placeOfSupply(businessState: string | null | undefined, partyState: string | null | undefined, partyGstin?: string | null): PlaceOfSupply {
+  const own = resolveStateCode(businessState);
+  const party = extractStateFromGstin(partyGstin)?.code || resolveStateCode(partyState);
+  if (!own || !party) return { known: false, intraState: true, partyStateCode: party };
+  return { known: true, intraState: own === party, partyStateCode: party };
 }

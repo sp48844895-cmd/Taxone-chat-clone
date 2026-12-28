@@ -210,3 +210,44 @@ export async function nextVoucherNumber(db: Tx, clientId: string, kind: Prisma.V
   const issued = Number(rows[0]?.issued ?? 1);
   return prefix + String(issued).padStart(pad, "0");
 }
+
+/**
+ * Issues a voucher number in its own short transaction. If the save that
+ * follows fails the number is skipped, which is harmless; reusing a number
+ * is not.
+ */
+export async function issueVoucherNumber(clientId: string, kind: Prisma.VoucherSeriesCreateInput["kind"], prefix: string): Promise<string> {
+  return prisma.$transaction((tx) => nextVoucherNumber(tx, clientId, kind, prefix));
+}
+
+/**
+ * Renames a party everywhere the ledger knows it: on vouchers, in the lines
+ * saved with them, and on the ledger account itself. Without the middle step
+ * the saved lines would keep posting to the old name.
+ */
+export async function renamePartyLedger(db: Tx, clientId: string, oldName: string, newName: string): Promise<void> {
+  const oldKey = nameKey(oldName);
+  const newKey = nameKey(newName);
+  if (oldKey === newKey && oldName.trim() === newName.trim()) return;
+  const vouchers = await db.voucherDraft.findMany({
+    where: { clientId, partyLedger: { equals: oldName, mode: "insensitive" } },
+    select: { id: true, ledgerEntries: true },
+  });
+  for (const voucher of vouchers) {
+    const entries = Array.isArray(voucher.ledgerEntries)
+      ? (voucher.ledgerEntries as Prisma.JsonArray).map((item) =>
+          item && typeof item === "object" && !Array.isArray(item) && nameKey(String(item.ledger ?? "")) === oldKey ? { ...item, ledger: newName } : item,
+        )
+      : undefined;
+    await db.voucherDraft.update({ where: { id: voucher.id }, data: { partyLedger: newName, ...(entries ? { ledgerEntries: entries as Prisma.InputJsonValue } : {}) } });
+  }
+  const [oldAccount, newAccount] = await Promise.all([
+    db.account.findUnique({ where: { clientId_nameKey: { clientId, nameKey: oldKey } } }),
+    oldKey === newKey ? null : db.account.findUnique({ where: { clientId_nameKey: { clientId, nameKey: newKey } } }),
+  ]);
+  // When the new name already has an account the two are being merged: the
+  // vouchers above are now stale, and re-posting moves their lines across.
+  if (oldAccount && !newAccount) {
+    await db.account.update({ where: { id: oldAccount.id }, data: { name: newName.trim().replace(/\s+/g, " "), nameKey: newKey } });
+  }
+}

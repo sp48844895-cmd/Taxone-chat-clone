@@ -4,6 +4,7 @@ import test from "node:test";
 import { allocateBillsFifo, assertBalanced, buildDoubleEntry, calculateGst } from "./engine";
 import { extractBankName, matchExpenseHead, normalizePaymentMode, parseHinglishAmount, parseRelativeHinglishDate } from "./hinglish";
 import { extractStateFromGstin, isIntraState, validatePartyGstin } from "./states";
+import { gstinChecksum } from "../identity";
 
 test("double-entry Receipt is balanced (Dr Cash/Bank, Cr Party)", () => {
   const res = buildDoubleEntry({ kind: "RECEIPT", party: "Ramesh Traders", amount: 5000, mode: "bank", bankName: "HDFC Bank" });
@@ -182,13 +183,16 @@ test("bill-wise FIFO allocation adjusts oldest first and treats excess as Advanc
 });
 
 test("GSTIN validation and state extraction", () => {
-  const valid = validatePartyGstin("23ABCDE1234F1Z5", "Madhya Pradesh");
+  // Real GSTINs end in a check digit, so the samples are built with one.
+  const withCheck = (stem: string) => stem + gstinChecksum(stem);
+  const mp = withCheck("23ABCDE1234F1Z");
+  const valid = validatePartyGstin(mp, "Madhya Pradesh");
   assert.equal(valid.ok, true);
   if (valid.ok) {
     assert.equal(valid.stateCode, "23");
     assert.equal(valid.stateName, "Madhya Pradesh");
   }
-  const mismatch = validatePartyGstin("23ABCDE1234F1Z5", "Maharashtra");
+  const mismatch = validatePartyGstin(mp, "Maharashtra");
   assert.equal(mismatch.ok, false);
   assert.equal(isIntraState("22", "22ABCDE1234F1Z5"), true);
   assert.equal(isIntraState("22", "27ABCDE1234F1Z5"), false);
