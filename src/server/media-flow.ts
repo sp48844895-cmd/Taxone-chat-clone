@@ -25,6 +25,7 @@ import { postIntake } from "@/server/desk-flow";
 import { startDraftEntry } from "@/server/customer-flow";
 import { startMoneyFromDocument } from "@/server/money";
 import { issueVoucherNumber } from "@/server/ledger/post";
+import { loadConversationClient, threadOf } from "@/server/conversation";
 
 export type InboundFile = { kind: "image" | "document"; id: string; mime: string | null; filename: string | null; caption: string };
 
@@ -66,7 +67,7 @@ export async function handleCustomerMedia(
   options: { fetchImpl?: FetchLike; now?: Date } = {},
 ): Promise<void> {
   if (!aiUsageContext()) return withAiUsageContext({ workspaceId, clientId }, () => handleCustomerMedia(workspaceId, clientId, file, options));
-  const client = await prisma.client.findFirst({ where: { id: clientId, workspaceId } });
+  const client = await loadConversationClient(workspaceId, clientId);
   if (!client) return;
   const now = options.now ?? new Date();
   const type = fileType(file);
@@ -171,12 +172,12 @@ async function offerEntries(client: Target, entries: DocEntry[], skipped: { row:
     await botReply(client, CANT_READ, false);
     return;
   }
-  await prisma.intake.updateMany({ where: { clientId: client.id, status: { in: ["CONFIRM", "ASKING"] } }, data: { status: "CANCELLED" } });
+  await prisma.intake.updateMany({ where: { clientId: threadOf(client), status: { in: ["CONFIRM", "ASKING"] } }, data: { status: "CANCELLED" } });
   const parsed: Batch = { v: 3, batch: true, entries: usable, source };
   await prisma.intake.create({
     data: {
       workspaceId: client.workspaceId,
-      clientId: client.id,
+      clientId: threadOf(client),
       raw: (file.filename || file.caption || source).slice(0, 200),
       parsed: JSON.parse(JSON.stringify(parsed)),
       status: "CONFIRM",

@@ -138,3 +138,13 @@ test("balance sheet ties to the trial balance without a plug, and shows a real d
   assert.equal(trialBalance(lopsided).differencePaise, 5000);
   assert.equal(balanceSheet(lopsided, stock).differencePaise, 5000);
 });
+
+test("the confirm card says when the party's state is unknown instead of assuming silently", async () => {
+  const { confirmationText, emptyEntryDraft } = await import("../desk/nlu");
+  const draft = { ...emptyEntryDraft("x"), kind: "sale" as const, party: "Asha Stores", amount: 1000, gstRate: 18, gstIncluded: false, date: "2026-11-05" };
+  assert.match(confirmationText(draft, { ownState: "Maharashtra" }), /state pata nahi/);
+  assert.doesNotMatch(confirmationText({ ...draft, partyState: "Gujarat" }, { ownState: "Maharashtra" }), /state pata nahi/);
+  assert.match(confirmationText({ ...draft, partyState: "Gujarat" }, { ownState: "Maharashtra" }), /IGST/);
+  assert.doesNotMatch(confirmationText({ ...draft, gstin: "27ABCDE1234F1Z5" }, { ownState: "Maharashtra" }), /state pata nahi/);
+  assert.doesNotMatch(confirmationText({ ...draft, gstRate: 0 }, { ownState: "Maharashtra" }), /state pata nahi/);
+});

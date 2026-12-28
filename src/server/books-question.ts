@@ -12,6 +12,7 @@ import { deliverDocument } from "@/lib/whatsapp/send";
 import { taxInvoicePdf } from "@/lib/pdf/tax-invoice";
 import { invoiceFor } from "@/server/invoice";
 import { requestedNumber } from "@/lib/desk/pdf-request";
+import { threadOf } from "@/server/conversation";
 export { isPdfRequest } from "@/lib/desk/pdf-request";
 
 type Client = { id: string; workspaceId: string; phone: string; name: string };
@@ -179,7 +180,7 @@ export async function sendVoucherInvoice(client: Client, voucherId: string): Pro
       mediaId = delivered.mediaId;
     }
     const message = await prisma.message.create({
-      data: { workspaceId: client.workspaceId, clientId: client.id, direction: "OUTBOUND", type: "DOCUMENT", body: caption, status, waMessageId: waMessageId || null, mediaFilename: filename, mediaMime: "application/pdf", mediaId: mediaId || null },
+      data: { workspaceId: client.workspaceId, clientId: threadOf(client), direction: "OUTBOUND", type: "DOCUMENT", body: caption, status, waMessageId: waMessageId || null, mediaFilename: filename, mediaMime: "application/pdf", mediaId: mediaId || null },
     });
     await prisma.outboundFile.create({ data: { messageId: message.id, filename, mime: "application/pdf", bytes: new Uint8Array(pdf) } });
     if (!mediaId) {

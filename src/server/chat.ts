@@ -35,6 +35,7 @@ import { putMockMedia } from "@/lib/whatsapp/media";
 import { salesRegisterWithMergedTitle } from "@/lib/excel/samples";
 import { recordWhatsappRegister } from "@/server/registers";
 import { recordWhatsappStatement } from "@/server/statements";
+import { ensureMemberThread } from "@/server/conversation";
 
 const messageInclude = {
   author: {
@@ -587,10 +588,18 @@ export async function storeInbound(workspaceId: string, inbound: InboundMessage)
   if (!phone) {
     return;
   }
-  const client = await prisma.client.findUnique({
+  const profileName = inbound.profileName?.trim() || null;
+  let client = await prisma.client.findUnique({
     where: { workspaceId_phone: { workspaceId, phone } },
   });
-  const profileName = inbound.profileName?.trim() || null;
+  // A number the owner added to the team writes to the company's books: give
+  // it a thread pointing there (or point an empty existing thread there).
+  if (!client || !client.booksClientId) {
+    const member = await prisma.whatsAppMember.findUnique({ where: { workspaceId_phone: { workspaceId, phone } }, select: { name: true } });
+    if (member) {
+      client = (await ensureMemberThread(workspaceId, phone, member.name || profileName || "")) ?? client;
+    }
+  }
   if (!client) {
     await holdUnapproved(workspaceId, phone, inbound.waMessageId, inbound.content.body, profileName);
     return;

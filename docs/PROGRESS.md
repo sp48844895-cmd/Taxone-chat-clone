@@ -84,3 +84,30 @@ Carried forward to phase 3
 - Team members on WhatsApp: today each phone number has its own client record, and books hang off that record, so a staff number writes to separate books from the owner's. Fixing that means separating "who is chatting" from "whose books", which belongs with the conversation-engine rework.
 - Guards run on WhatsApp entries. Desk register and bank-statement imports are posted by firm users who can already approve, so they are not held.
 - The Tally-linked states (claimed, submitted) exist on the intent but are unused until phase 4.
+
+## Phase 3 · One conversation engine — done, with two items narrowed
+
+Built
+- One path for every message: (1) exact commands, (2) the AI turn when the AI is on, (3) rules. Plain commands (undo, add party, reminder, P&L, balance sheet, trial balance, GST summary, approvals, roles, team invites) go straight to the rules in every mode, so they behave the same with or without the AI and cost no model call.
+- The AI turn now knows the financial reports, undo, add party and reminder for natural phrasing, and hands the commands to the same rule handlers. Before this, those features could not be reached at all when the AI was on.
+- Removed the unused tool-calling router and its dispatcher (about 650 lines). Below the AI turn, understanding is rules only: no second model is asked.
+- Adding a party now shows a card and waits for "haan", like every other entry. A mistyped GSTIN is refused instead of the party being saved without it. "Supplier add karo X" no longer leaks "karo" into the name.
+- Financial reports respect the sender's role on both paths.
+- Team members: a WhatsApp number's thread (its messages, drafts, replies) is now separate from the books it writes to. A team member's thread points at the company's books, so staff entries land in the owner's books while each person keeps their own draft. A thread that already has entries of its own is never re-pointed.
+- Joining: the owner sends `invite staff` (or `invite accountant`) and gets an 8-digit, one-time, 24-hour code; the team member sends `join <code>` from their phone. Wrong codes are rate-limited per number and get no reply.
+- The confirm card says when the party's state is unknown and how to set it, instead of silently assuming same-state GST.
+- If a message cannot be queued, its id is released so WhatsApp's retry is processed rather than dropped as a duplicate.
+
+Verified
+- 305 unit tests, 20 database tests. The new ones drive the real chat flow: reports and commands with the AI off, with the AI on using a stand-in model (and asserting the model is not called for plain commands), staff role limits, a staff number joining by code, owner and staff drafts open at the same time without interfering, a staff entry over the limit approved into the company's books.
+- The project's own eval, chunk C07, offline mode: unconfirmed writes went from 28 of 93 to 0. Pass rate 24 to 43 of 93; the rest are rule-parser gaps the AI mode covers, and 12 are dataset rows using sample GSTINs with invalid check digits.
+- Typecheck, lint (no errors), production build.
+
+Not done, and why
+- Live-AI eval was not run. It needs the Anthropic key from `.env`, which I do not read, and it spends API credit. To run it: `EVAL_DATABASE_URL=<local test db> npm run eval:chunk -- --chunk C07 --mode live` (earlier baseline: 77 of 93, 0 unconfirmed writes). The AI prompt gained nine lines for the new reports and commands; this run is the check that nothing else shifted.
+- The rule-based parser was kept, not removed. It is what runs when no AI key is set, and the end-to-end tests depend on it. The plan said to remove it; removing it would have taken away offline operation for no gain.
+- `customer-flow.ts` was not split. It is still one 2,675-line file. New code went into its own modules (`conversation.ts`, `intents.ts`, `team-link.ts`, `inbound-router.ts`, `ledger/`). Splitting the rest safely needs the live eval as a safety net.
+- The queue worker still runs inside the web process. Message handling already catches its own failures and tells the user; moving the worker out is a deployment change left for phase 8.
+
+For the owner
+- The AI model ids are fixed in code to `claude-haiku-4-5-20251001` and `claude-sonnet-4-6`. Newer models exist; `ANTHROPIC_MODEL` overrides the first choice. Changing the default should be done together with a live eval run.

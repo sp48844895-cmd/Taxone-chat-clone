@@ -81,6 +81,17 @@ export async function claimWhatsAppMessageId(wamid: string | null | undefined, w
   }
 }
 
+/**
+ * Gives a claimed message id back. Used when a message was claimed but could
+ * not even be queued, so that WhatsApp's redelivery of it is processed
+ * instead of being dropped as a duplicate.
+ */
+export async function releaseWhatsAppMessageId(wamid: string | null | undefined): Promise<void> {
+  const id = (wamid ?? "").trim();
+  if (!id) return;
+  await prisma.processedWhatsAppMessage.deleteMany({ where: { wamid: id } }).catch(() => undefined);
+}
+
 export type PartyDefaultRecord = {
   partyName: string;
   defaultMode: "cash" | "bank" | "credit" | "";

@@ -19,6 +19,7 @@ import { botMessage } from "@/lib/whatsapp/bot-messages";
 import { botReply, isCollectingReplies, localizeForChat , botReplyWithButtons } from "@/server/bot-reply";
 import { applyVoucherStock, offerNewItems, voucherLines } from "@/server/stock";
 import { issueVoucherNumber } from "@/server/ledger/post";
+import { threadOf } from "@/server/conversation";
 
 const INTAKE_MS = 2 * 60 * 60 * 1000;
 
@@ -48,7 +49,7 @@ export async function handleClientText(workspaceId: string, clientId: string, bo
 export async function continueOpenIntake(client: DeskClient, body: string): Promise<boolean> {
   await expireIntakes(client.workspaceId, client.id);
   const intake = await prisma.intake.findFirst({
-    where: { clientId: client.id, status: { in: ["CONFIRM", "ASKING"] }, expiresAt: { gt: new Date() } },
+    where: { clientId: threadOf(client), status: { in: ["CONFIRM", "ASKING"] }, expiresAt: { gt: new Date() } },
     orderBy: { createdAt: "desc" },
   });
   if (!intake || isV2Draft(intake.parsed)) {
@@ -60,7 +61,7 @@ export async function continueOpenIntake(client: DeskClient, body: string): Prom
 
 export async function cancelOpenIntake(client: DeskClient): Promise<boolean> {
   const result = await prisma.intake.updateMany({
-    where: { clientId: client.id, status: { in: ["CONFIRM", "ASKING"] } },
+    where: { clientId: threadOf(client), status: { in: ["CONFIRM", "ASKING"] } },
     data: { status: "CANCELLED" },
   });
   return result.count > 0;
@@ -135,7 +136,7 @@ async function beginIntake(
   const intake = await prisma.intake.create({
     data: {
       workspaceId: client.workspaceId,
-      clientId: client.id,
+      clientId: threadOf(client),
       raw,
       parsed: { ...draft, conflictId: conflict?.id ?? "" },
       status: "ASKING",
@@ -444,10 +445,10 @@ async function replySelfService(
   XLSX.utils.book_append_sheet(book, sheet, "Summary");
   const xlsx = XLSX.write(book, { type: "buffer", bookType: "xlsx" }) as Buffer;
   const pdf = summaryReportPdf(client, kind, from, to, vouchers, bank);
-  const caption = localizeForChat(client.id, text);
+  const caption = localizeForChat(threadOf(client), text);
   await deliverDocument(client.phone, `${kind}-${from}.pdf`, caption, pdf);
-  await storeFile(client.workspaceId, client.id, `${kind}-${from}.pdf`, "application/pdf", pdf, caption);
-  await storeFile(client.workspaceId, client.id, `${kind}-${from}.xlsx`, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", xlsx, `${title} workbook`);
+  await storeFile(client.workspaceId, threadOf(client), `${kind}-${from}.pdf`, "application/pdf", pdf, caption);
+  await storeFile(client.workspaceId, threadOf(client), `${kind}-${from}.xlsx`, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", xlsx, `${title} workbook`);
 }
 
 async function storeFile(workspaceId: string, clientId: string, filename: string, mime: string, bytes: Buffer, body: string) {

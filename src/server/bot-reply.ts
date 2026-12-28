@@ -32,7 +32,12 @@ export function isCollectingReplies(): boolean {
   return buffer.getStore() !== undefined;
 }
 
-type ReplyTarget = { id: string; workspaceId: string; phone: string };
+/** `threadId` is the chat to log to and send in; it differs from `id` for a team member (see conversation.ts). */
+type ReplyTarget = { id: string; workspaceId: string; phone: string; threadId?: string };
+
+function chatId(client: { id: string; threadId?: string }): string {
+  return client.threadId ?? client.id;
+}
 
 /**
  * Sends a WhatsApp text from the bot and keeps it in the client's thread.
@@ -44,7 +49,7 @@ export async function botReply(client: ReplyTarget, body: string, important = tr
     return;
   }
   // Reply in the language this chat last used (set when the customer's message arrived).
-  const lang = chatLanguages.get(client.id);
+  const lang = chatLanguages.get(chatId(client));
   if (lang) {
     text = localize(text, lang);
   }
@@ -66,7 +71,7 @@ export async function botReplyWithButtons(
 ): Promise<void> {
   let text = body.trim();
   if (!text) return;
-  const lang = chatLanguages.get(client.id);
+  const lang = chatLanguages.get(chatId(client));
   if (lang) {
     text = localize(text, lang);
   }
@@ -79,7 +84,7 @@ export async function botReplyWithButtons(
   const message = await prisma.message.create({
     data: {
       workspaceId: client.workspaceId,
-      clientId: client.id,
+      clientId: chatId(client),
       direction: "OUTBOUND",
       type: "TEXT",
       body: threadBody,
@@ -96,14 +101,14 @@ export async function botReplyWithButtons(
     const reason = error instanceof WhatsAppApiError ? error.message : "The reply could not be sent.";
     await prisma.message.update({ where: { id: message.id }, data: { status: "FAILED", error: reason } });
   }
-  await prisma.client.update({ where: { id: client.id }, data: { lastMessageAt: new Date() } }).catch(() => undefined);
+  await prisma.client.update({ where: { id: chatId(client) }, data: { lastMessageAt: new Date() } }).catch(() => undefined);
 }
 
 export async function sendBotText(client: ReplyTarget, text: string): Promise<void> {
   const message = await prisma.message.create({
     data: {
       workspaceId: client.workspaceId,
-      clientId: client.id,
+      clientId: chatId(client),
       direction: "OUTBOUND",
       type: "TEXT",
       body: text,
@@ -120,7 +125,7 @@ export async function sendBotText(client: ReplyTarget, text: string): Promise<vo
     const reason = error instanceof WhatsAppApiError ? error.message : "The reply could not be sent.";
     await prisma.message.update({ where: { id: message.id }, data: { status: "FAILED", error: reason } });
   }
-  await prisma.client.update({ where: { id: client.id }, data: { lastMessageAt: new Date() } }).catch(() => undefined);
+  await prisma.client.update({ where: { id: chatId(client) }, data: { lastMessageAt: new Date() } }).catch(() => undefined);
 }
 
 const globalLangs = globalThis as unknown as { __chatLanguages?: Map<string, Lang> };
@@ -132,7 +137,7 @@ const chatLanguages = (globalLangs.__chatLanguages ??= new Map<string, Lang>());
  */
 export async function rememberLanguage(client: { id: string }, text: string, options: { file?: boolean } = {}): Promise<Lang> {
   const row = await prisma.client.findUnique({ where: { id: client.id }, select: { summaryLanguage: true } }).catch(() => null);
-  const previous = chatLanguages.get(client.id) ?? langFromStored(row?.summaryLanguage);
+  const previous = chatLanguages.get(chatId(client)) ?? langFromStored(row?.summaryLanguage);
   const detected = options.file ? null : detectLanguage(text);
   const lang = detected ?? previous;
   chatLanguages.set(client.id, lang);

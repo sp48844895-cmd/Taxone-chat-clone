@@ -81,7 +81,8 @@ export function classifyCustomerText(text: string, now: Date = new Date()): Cust
   return { kind: "other" };
 }
 
-const PARTY_PREFIX = /^\s*(?:(?:client|party|customer|supplier)\s+(?:add|jodo|banao)|add\s+(?:client|party|customer|supplier)|(?:naya|nayi|new)\s+(?:client|party|customer|supplier))\b[\s:,\-]*/i;
+// "supplier add karo X", "customer jod do X", "party banao X", "add client X", "naya customer X".
+const PARTY_PREFIX = /^\s*(?:(?:client|party|customer|supplier)\s+(?:add(?:\s+kar(?:o|\s+do|\s+dijiye|na\s+hai)?)?|jod(?:o|\s+do|\s+dijiye)|bana(?:o|\s+do))|add\s+(?:client|party|customer|supplier)|(?:naya|nayi|new)\s+(?:client|party|customer|supplier))\b[\s:,\-]*/i;
 
 export function parsePartyCommand(text: string): PartyDetails | null {
   const prefix = text.match(PARTY_PREFIX);

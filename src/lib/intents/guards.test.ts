@@ -75,3 +75,24 @@ test("web and WhatsApp roles answer from one permission list", () => {
   assert.equal(can({ via: "web", role: "STAFF" }, "team.manage"), false);
   assert.deepEqual(permissionsOf({ via: "web", role: "CLIENT" }), ["books.read", "stock.read"]);
 });
+
+test("add-party phrasing with 'karo' does not leak into the party name", async () => {
+  const { parsePartyCommand } = await import("../desk/customer-commands");
+  assert.equal(parsePartyCommand("Supplier add karo Mohan Stores")?.name, "Mohan Stores");
+  assert.equal(parsePartyCommand("customer jod do Asha Stores")?.name, "Asha Stores");
+  assert.equal(parsePartyCommand("party banao Ravi Kirana")?.name, "Ravi Kirana");
+  assert.equal(parsePartyCommand("party add Gupta Traders")?.name, "Gupta Traders");
+  const withGstin = parsePartyCommand("Supplier add karo Uday Fabrics, GST 27AAPFU0939F1ZV");
+  assert.equal(withGstin?.gstin, "27AAPFU0939F1ZV");
+  assert.equal(parsePartyCommand("Ramesh se 5000 cash mila"), null);
+});
+
+test("team invite and join commands are read exactly", async () => {
+  const { parseInviteCommand, parseJoinCommand } = await import("./team-commands");
+  assert.deepEqual(parseInviteCommand("invite staff"), { role: "STAFF" });
+  assert.deepEqual(parseInviteCommand("Accountant jodo"), { role: "ACCOUNTANT" });
+  assert.equal(parseInviteCommand("staff ko 500 diya"), null);
+  assert.equal(parseJoinCommand("join 48213907"), "48213907");
+  assert.equal(parseJoinCommand("join 1234"), null);
+  assert.equal(parseJoinCommand("please join 48213907 now"), null);
+});

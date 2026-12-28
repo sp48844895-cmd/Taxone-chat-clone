@@ -77,6 +77,9 @@ test("without the AI: financial reports, add party and undo all work from plain 
   assert.match(await lastTo(owner), /GST/);
 
   await says(owner, "party add Gupta Traders");
+  assert.match(await lastTo(owner), /Party — check karein/);
+  assert.equal(await prisma.party.count({ where: { clientId: owner.id } }), 0, "a party is not saved before the user says yes");
+  await says(owner, "haan");
   assert.equal(await prisma.party.count({ where: { clientId: owner.id, name: { equals: "Gupta Traders", mode: "insensitive" } } }), 1, "bot said: " + (await lastTo(owner)));
 
   await says(owner, "undo last entry");
@@ -112,6 +115,13 @@ test("with the AI on: natural phrasing reaches the same reports and commands", {
 
   aiOn({ action: "chat", intent: "party_add", party: "Mehta Agencies" });
   await says(owner, "ek naye supplier ko jodna tha, Mehta Agencies naam hai");
+  assert.match(await lastTo(owner), /Party — check karein/);
+  assert.equal(await prisma.party.count({ where: { clientId: owner.id } }), 0, "nothing saved before yes");
+  await says(owner, "cancel");
+  assert.equal(await prisma.party.count({ where: { clientId: owner.id } }), 0, "cancel saves nothing");
+  aiOn({ action: "chat", intent: "party_add", party: "Mehta Agencies" });
+  await says(owner, "Mehta Agencies ko supplier me jod do");
+  await says(owner, "haan");
   assert.equal(await prisma.party.count({ where: { clientId: owner.id, name: { equals: "Mehta Agencies", mode: "insensitive" } } }), 1, "bot said: " + (await lastTo(owner)));
 
   aiOn({ action: "chat", intent: "undo" });

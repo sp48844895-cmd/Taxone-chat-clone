@@ -68,6 +68,7 @@ import {
 import { BOT_SAVE_PROMPT } from "@/lib/whatsapp/bot-messages";
 import { botReply, botReplyWithButtons } from "@/server/bot-reply";
 import { ChatError } from "@/server/errors";
+import { threadOf } from "@/server/conversation";
 
 type Target = { id: string; workspaceId: string; phone: string; name: string };
 
@@ -310,12 +311,12 @@ function isMultiBatchAction(action: StockAction): action is StockMultiBatchActio
 }
 
 async function startStockIntake(client: Target, action: StockAction, raw: string): Promise<string> {
-  await prisma.intake.updateMany({ where: { clientId: client.id, status: { in: ["CONFIRM", "ASKING"] } }, data: { status: "CANCELLED" } });
+  await prisma.intake.updateMany({ where: { clientId: threadOf(client), status: { in: ["CONFIRM", "ASKING"] } }, data: { status: "CANCELLED" } });
   const parsed: StockIntake = { v: "stock", stock: true, action };
   const created = await prisma.intake.create({
     data: {
       workspaceId: client.workspaceId,
-      clientId: client.id,
+      clientId: threadOf(client),
       raw: raw.slice(0, 2000),
       parsed: JSON.parse(JSON.stringify(parsed)),
       status: isMultiBatchAction(action) ? "ASKING" : "CONFIRM",
