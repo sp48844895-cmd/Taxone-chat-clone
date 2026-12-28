@@ -3,7 +3,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="$ROOT/new tally design /Free-GST-Billing-Software"
 DST="$ROOT/easy-tally"
-rsync -a --delete --exclude node_modules --exclude dist --exclude 'data/backups' --exclude '.git' "$SRC/" "$DST/"
+# data, Saved Invoices and Trash hold live workspace books: --delete must never touch them.
+rsync -a --delete --exclude node_modules --exclude dist --exclude '/data' --exclude '/Saved Invoices' --exclude '/Trash' --exclude '.git' "$SRC/" "$DST/"
 # Re-apply TaxOne integration patches (rsync would wipe store.js if copied from design)
 if grep -q "easy-tally-api" "$DST/src/store.js" 2>/dev/null; then
   :

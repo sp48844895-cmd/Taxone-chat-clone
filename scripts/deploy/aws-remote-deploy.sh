@@ -20,8 +20,19 @@ sudo docker exec taxone-postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_D
 rm -rf "$STAGE" && mkdir -p "$STAGE"
 tar xzf "$REL" -C "$STAGE"
 cd "$APP"
+LOCK_BEFORE=$(sha256sum "$APP/package-lock.json" 2>/dev/null | cut -c1-64 || true)
 rm -rf .next
-rsync -a "$STAGE/" "$APP/"
+# Never let a release overwrite the server's own Easy Tally books.
+rsync -a \
+  --exclude '/easy-tally/data' \
+  --exclude '/easy-tally/Saved Invoices' \
+  --exclude '/easy-tally/Trash' \
+  "$STAGE/" "$APP/"
+LOCK_AFTER=$(sha256sum "$APP/package-lock.json" | cut -c1-64)
+if [[ "$LOCK_BEFORE" != "$LOCK_AFTER" || ! -d "$APP/node_modules" ]]; then
+  echo "== dependencies changed: npm ci"
+  npm ci --omit=dev
+fi
 if [[ -f "$APP/easy-tally/package.json" ]]; then
   echo "== easy-tally API deps"
   (cd "$APP/easy-tally" && npm ci --omit=dev)

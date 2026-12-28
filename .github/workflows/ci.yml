@@ -8,6 +8,25 @@ on:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: taxone
+          POSTGRES_PASSWORD: taxone
+          POSTGRES_DB: taxone_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U taxone"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://taxone:taxone@localhost:5432/taxone_test
+      TEST_DATABASE_URL: postgresql://taxone:taxone@localhost:5432/taxone_test
+      SESSION_SECRET: ci-only-session-secret-not-used-anywhere-else
+      WHATSAPP_MODE: mock
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -16,6 +35,12 @@ jobs:
           cache: "npm"
       - run: npm ci
       - run: npx prisma generate
+      # Every migration must apply cleanly to an empty database.
+      - run: npx prisma migrate deploy
       - run: npx tsc --noEmit
       - run: npm run lint
       - run: npm test
+      # Database-backed tests (skipped locally when TEST_DATABASE_URL is unset).
+      - run: npm run test:db --if-present
+      # The app itself must compile for production. Easy Tally is built separately.
+      - run: npx next build

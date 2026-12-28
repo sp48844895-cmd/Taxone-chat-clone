@@ -1,0 +1,7 @@
+[Unit]
+Description=Practiq nightly database backup
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/var/www/taxone/scripts/deploy/backup-db.sh
