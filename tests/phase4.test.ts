@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 import { selectModelTier } from "../src/lib/ai/model-router";
 import { isFillerItemName, readStockCommand } from "../src/lib/stock/parse";
-import { isCasualConversationMessage, routeMessageWithTools } from "../src/lib/ai/router";
+import { isCasualConversationMessage } from "../src/lib/ai/router";
 import { checkRbacPermission, parseRoleCommand, STAFF_HIGH_VALUE_THRESHOLD_INR } from "../src/server/rbac";
 import { extractBillFromImage, matchDuplicateBillRecord, transcribeVoiceNote } from "../src/server/media-intake";
 import { enqueueWhatsAppInbound, runWithPerUserLock } from "../src/server/whatsapp-queue";
@@ -44,33 +44,11 @@ test("stock filler guard never treats ak/ek/mere/mujhe/k as item names", () => {
   }
 });
 
-test("casual Hinglish messages are recognized and router rejects 'ak' item name even if AI slips", async () => {
+test("casual Hinglish messages are recognized", () => {
   assert.equal(isCasualConversationMessage("bhai kya haal hai"), true);
   assert.equal(isCasualConversationMessage("tum kya kya kar sakte ho"), true);
   assert.equal(isCasualConversationMessage("mujhe samajh nahi aaya"), true);
   assert.equal(isCasualConversationMessage("Ramesh se 5000 cash mila"), false);
-
-  const mockSlipFetch = async () => ({
-    ok: true,
-    status: 200,
-    json: async () => ({
-      content: [{ type: "tool_use", name: "draft_stock_add", input: { item_name: "ak" } }],
-      usage: { input_tokens: 100, output_tokens: 20 },
-    }),
-    text: async () => "",
-  });
-  const res = await routeMessageWithTools({
-    message: "mujhe ak stock add karna hai",
-    liveContext: "",
-    apiKey: "test-key",
-    fetchImpl: mockSlipFetch,
-  });
-  assert.equal(res.ok, true);
-  if (res.ok) {
-    assert.equal(res.tool.name, "ask_user");
-    assert.equal(res.tool.input.missing_field, "item_name");
-    assert.equal(res.tier, "haiku");
-  }
 });
 
 test("RBAC enforces OWNER / ACCOUNTANT / STAFF permissions accurately", () => {
@@ -215,22 +193,6 @@ test("Sentry monitoring is safe no-op when SENTRY_DSN is unset", () => {
   assert.equal(isSentryEnabled({}), false);
   assert.equal(isSentryEnabled({ SENTRY_DSN: "https://abc@o1.ingest.sentry.io/1" }), true);
   assert.doesNotThrow(() => captureServerError(new Error("test"), { stage: "unit" }));
-});
-
-test("AI tool router default fetch reaches Anthropic (usage recorder wrapped correctly)", async () => {
-  let called = 0;
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async () => {
-    called += 1;
-    return new Response(JSON.stringify({ content: [{ type: "tool_use", name: "ask_user", input: { missing_field: "item_name", question: "Item ka naam?" } }], usage: { input_tokens: 10, output_tokens: 5 } }), { status: 200, headers: { "content-type": "application/json" } });
-  }) as typeof fetch;
-  try {
-    const res = await routeMessageWithTools({ message: "ak naya stock add karna hai mere ko", liveContext: "", apiKey: "test-key" });
-    assert.equal(called, 1);
-    assert.equal(res.ok, true);
-  } finally {
-    globalThis.fetch = realFetch;
-  }
 });
 
 test("stock follow-up fallback: container words are the item name while the name is awaited", async () => {

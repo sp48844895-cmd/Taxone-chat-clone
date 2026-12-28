@@ -72,7 +72,7 @@ const TOOL = {
       gstin: { type: ["string", "null"] },
       phone: { type: ["string", "null"] },
       email: { type: ["string", "null"] },
-      report_kind: { type: ["string", "null"], enum: ["sales", "purchases", "outstanding", "bank", "gst", "daybook", "cash_balance", "bank_balance", "party_ledger", "receivables", "payables", "stock", "profit_loss", "balance_sheet", "gst_summary", null] },
+      report_kind: { type: ["string", "null"], enum: ["sales", "purchases", "outstanding", "bank", "gst", "daybook", "cash_balance", "bank_balance", "party_ledger", "receivables", "payables", "stock", "profit_loss", "balance_sheet", "trial_balance", "gst_summary", null] },
       category: { type: ["string", "null"], description: "For income / expense only: a short category such as Fuel, Rent, Salary, Food & Tea, Travel, Interest." },
       received_amount: {
         type: ["number", "null"],

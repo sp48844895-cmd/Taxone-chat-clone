@@ -1,14 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  AI_ROUTER_TOOLS,
-  DRAFT_TOOL_NAMES,
   GRACEFUL_FALLBACK_MENU,
-  READ_TOOL_NAMES,
   guardUntrustedText,
   isAccountingKnowledgeQuestion,
   matchExactControlCommand,
-  routeMessageWithTools,
 } from "./router";
 import {
   DRAFT_TTL_MS,
@@ -19,14 +15,6 @@ import {
   isDraftExpired,
   normalizePartyKey,
 } from "@/lib/accounting/trust";
-
-test("AI router tool split has read/draft/ask_user tools and ZERO commit tools", () => {
-  const names = AI_ROUTER_TOOLS.map((t) => t.name);
-  assert.ok(names.includes("ask_user"));
-  for (const r of READ_TOOL_NAMES) assert.ok(names.includes(r));
-  for (const d of DRAFT_TOOL_NAMES) assert.ok(names.includes(d));
-  assert.equal(names.some((n) => /commit|post|save_db|delete/i.test(n)), false);
-});
 
 test("exact control command matcher only matches commands/buttons, never natural Hinglish", () => {
   assert.equal(matchExactControlCommand("haan")?.kind, "confirm");
@@ -54,43 +42,6 @@ test("RAG scoping triggers only for GST/accounting Q&A, never for entry creation
   assert.equal(isAccountingKnowledgeQuestion("composition scheme me kitna GST lagta hai?"), true);
   assert.equal(isAccountingKnowledgeQuestion("Ramesh se 5000 mila"), false);
   assert.equal(isAccountingKnowledgeQuestion("stock add karna hai mere ko"), false);
-});
-
-test("routeMessageWithTools rejects pronoun-as-item-name and falls back gracefully on API failure", async () => {
-  const badStockFetch = async () => ({
-    ok: true,
-    status: 200,
-    json: async () => ({
-      content: [{ type: "tool_use", name: "draft_stock_add", input: { item_name: "mere ko" } }],
-    }),
-    text: async () => "",
-  });
-  const res = await routeMessageWithTools({
-    message: "stock add karna hai mere ko",
-    liveContext: "Business: CG",
-    apiKey: "test-key",
-    fetchImpl: badStockFetch,
-  });
-  assert.equal(res.ok, true);
-  if (res.ok) {
-    assert.equal(res.tool.name, "ask_user");
-    assert.equal(res.tool.input.missing_field, "item_name");
-  }
-
-  const downFetch = async () => ({
-    ok: false,
-    status: 503,
-    json: async () => ({}),
-    text: async () => "unavailable",
-  });
-  const fb = await routeMessageWithTools({
-    message: "Ramesh se 5000 mila",
-    liveContext: "",
-    apiKey: "test-key",
-    fetchImpl: downFetch,
-  });
-  assert.equal(fb.ok, false);
-  if (!fb.ok) assert.equal(fb.fallbackText, GRACEFUL_FALLBACK_MENU);
 });
 
 test("wamid dedupe, 30-min draft expiry, kill switch, period lock, and fixed metrics", () => {

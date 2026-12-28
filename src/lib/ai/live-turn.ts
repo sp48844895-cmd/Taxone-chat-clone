@@ -68,7 +68,7 @@ export type LiveAction = "update_draft" | "confirm" | "cancel" | "clarify" | "sw
 
 export type LiveTurn = {
   action: LiveAction;
-  intent: "stock_add" | "stock_query" | "receipt" | "payment" | "sale" | "purchase" | "contra" | "credit_note" | "debit_note" | "expense" | "income" | "report" | "chat" | "other" | null;
+  intent: "stock_add" | "stock_query" | "receipt" | "payment" | "sale" | "purchase" | "contra" | "credit_note" | "debit_note" | "expense" | "income" | "report" | "undo" | "party_add" | "reminder" | "chat" | "other" | null;
   itemName: string | null;
   modelName: string | null;
   unit: string | null;
@@ -100,7 +100,7 @@ const num = z.coerce.number().finite().min(0).max(1e12).nullish().transform((v) 
 
 const turnSchema = z.object({
   action: z.enum(["update_draft", "confirm", "cancel", "clarify", "switch_intent", "chat", "report"]),
-  intent: z.enum(["stock_add", "stock_query", "receipt", "payment", "sale", "purchase", "contra", "credit_note", "debit_note", "expense", "income", "report", "chat", "other"]).nullish().transform((v) => v ?? null),
+  intent: z.enum(["stock_add", "stock_query", "receipt", "payment", "sale", "purchase", "contra", "credit_note", "debit_note", "expense", "income", "report", "undo", "party_add", "reminder", "chat", "other"]).nullish().transform((v) => v ?? null),
   item_name: text(),
   model_name: text(80),
   unit: text(20),
@@ -141,7 +141,7 @@ const TOOL = {
     type: "object",
     properties: {
       action: { type: "string", enum: ["update_draft", "confirm", "cancel", "clarify", "switch_intent", "chat", "report"] },
-      intent: { type: ["string", "null"], enum: ["stock_add", "stock_query", "receipt", "payment", "sale", "purchase", "contra", "credit_note", "debit_note", "expense", "income", "report", "chat", "other", null] },
+      intent: { type: ["string", "null"], enum: ["stock_add", "stock_query", "receipt", "payment", "sale", "purchase", "contra", "credit_note", "debit_note", "expense", "income", "report", "undo", "party_add", "reminder", "chat", "other", null] },
       item_name: { type: ["string", "null"] },
       model_name: { type: ["string", "null"], description: "Product model name or variant if stated (e.g. 15 Pro, S24 Ultra, 1.5T Split, GL-T292)." },
       unit: { type: ["string", "null"] },
@@ -169,7 +169,7 @@ const TOOL = {
       amount: { type: ["number", "null"] },
       mode: { type: ["string", "null"], enum: ["cash", "bank", "credit", null] },
       date: { type: ["string", "null"], description: "YYYY-MM-DD" },
-      report_kind: { type: ["string", "null"], enum: ["cash_balance", "bank_balance", "receivables", "payables", "outstanding", "daybook", "sales", "purchases", "stock", "daily_summary", "party_ledger", "party_items", null] },
+      report_kind: { type: ["string", "null"], enum: ["cash_balance", "bank_balance", "receivables", "payables", "outstanding", "daybook", "sales", "purchases", "stock", "daily_summary", "party_ledger", "party_items", "profit_loss", "balance_sheet", "trial_balance", "gst_summary", null] },
       rate_skipped: { type: ["boolean", "null"], description: "true when the user says they don't know the rate, skip, or later (baad mein)." },
       gst_rate: { type: ["number", "null"], description: "GST % for the item if stated." },
       hsn: { type: ["string", "null"], description: "HSN code if stated." },
@@ -195,6 +195,15 @@ const SYSTEM = [
   "- cancel: the user wants to drop the open draft.",
   "- switch_intent: an open draft exists but the user clearly starts a different request; fill the new request's fields and intent.",
   "- report: the user asks for a report/balance/stock list; set report_kind (and party for party_ledger).",
+  "",
+  "REPORTS AND COMMANDS THE APP RUNS ITSELF (you only name them, never answer with numbers):",
+  "- 'profit kitna hua', 'P&L dikhao', 'munafa', 'nuksan hua kya' -> action report, report_kind profit_loss.",
+  "- 'balance sheet', 'assets liabilities dikhao' -> action report, report_kind balance_sheet.",
+  "- 'trial balance', 'books tally hain kya' -> action report, report_kind trial_balance.",
+  "- 'GST kitna bharna hai', 'gst summary', 'is mahine ka gst' -> action report, report_kind gst_summary.",
+  "- 'pichli entry galat thi hata do', 'last entry cancel karo', 'abhi wali entry undo' (no open draft, or clearly about a SAVED entry) -> action chat, intent undo. The app asks for confirmation; you do not.",
+  "- 'naya customer jodo Sharma Traders', 'supplier add karo Gupta & Sons', 'party banao Ravi' with no amount -> action chat, intent party_add, party = the name. A party named inside a sale/purchase/payment is NOT party_add.",
+  "- 'Ramesh ko payment reminder bhejo', 'Sharma ko yaad dilao' -> action chat, intent reminder, party = the name.",
   "",
   "STOCK ITEM RULES:",
   "- 'ak naya stock add karna hai mere ko', 'stock add karna hai', 'ek naya item dalna hai' with no item name: intent stock_add, action clarify, item_name null, reply asking the item name naturally.",

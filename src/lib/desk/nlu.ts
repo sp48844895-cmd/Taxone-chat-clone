@@ -61,7 +61,7 @@ export const extractionSchema = z.object({
   gstin: nullableString,
   phone: nullableString,
   email: nullableString,
-  report_kind: z.enum(["sales", "purchases", "outstanding", "bank", "gst", "daybook", "cash_balance", "bank_balance", "party_ledger", "receivables", "payables", "stock", "profit_loss", "balance_sheet", "gst_summary"]).nullish(),
+  report_kind: z.enum(["sales", "purchases", "outstanding", "bank", "gst", "daybook", "cash_balance", "bank_balance", "party_ledger", "receivables", "payables", "stock", "profit_loss", "balance_sheet", "trial_balance", "gst_summary"]).nullish(),
   /** Income / expense category, e.g. Fuel, Rent, Salary. */
   category: nullableString,
   /** Sale / purchase bill only: money taken from (sale) or paid to (purchase) the party at bill time, e.g. an advance or part payment. */
@@ -466,6 +466,7 @@ export function ruleExtract(text: string, context: NluContext): Extraction {
     if (/\b(kisko\s+kitna\s+dena|payables?|bills?\s+payable|sundry\s+creditors?|dena\s+baki)\b/i.test(lower)) return { intent: "report", report_kind: "payables" };
     if (/\b(profit\s+kitna|profit\s*(?:and|&)\s*loss|p\s*&\s*l|munafa|nuksan)\b/i.test(lower)) return { intent: "report", report_kind: "profit_loss" };
     if (/\b(balance\s*sheet)\b/i.test(lower)) return { intent: "report", report_kind: "balance_sheet" };
+    if (/\b(trial\s*balance|books?\s+tally\s+(hai|hain)|tb\s+dikhao)\b/i.test(lower)) return { intent: "report", report_kind: "trial_balance" };
     if (/\b(gst\s+kitna\s+bharna|gst\s+summary|gstr|net\s+gst|gst\s+payable)\b/i.test(lower)) return { intent: "report", report_kind: "gst_summary" };
   }
   if (looksLikeReportRequest(value) && !amount) {
