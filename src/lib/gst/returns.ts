@@ -180,18 +180,18 @@ export type Gstr3b = {
 export function setOff(output: { c: number; s: number; i: number }, credit: { c: number; s: number; i: number }) {
   const due = { ...output };
   const left = { ...credit };
-  const use = (from: "c" | "s" | "i", against: "c" | "s" | "i") => {
+  const offset = (from: "c" | "s" | "i", against: "c" | "s" | "i") => {
     const amount = Math.max(0, Math.min(left[from], due[against]));
     left[from] -= amount;
     due[against] -= amount;
   };
-  use("i", "i");
-  use("i", "c");
-  use("i", "s");
-  use("c", "c");
-  use("c", "i");
-  use("s", "s");
-  use("s", "i");
+  offset("i", "i");
+  offset("i", "c");
+  offset("i", "s");
+  offset("c", "c");
+  offset("c", "i");
+  offset("s", "s");
+  offset("s", "i");
   return { due, left };
 }
 

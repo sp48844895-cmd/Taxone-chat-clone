@@ -73,7 +73,10 @@ import { botReply, botReplyWithButtons, outsideCollection } from "@/server/bot-r
 import { decideIntent, dryRunGuards, holdForApproval, listIntents, needsApproval, notifyApprovers, tellRequester } from "@/server/intents";
 import { parseApprovalCommand, type ApprovalCommand } from "@/lib/intents/guards";
 import { can } from "@/lib/permissions";
+import { ChatError } from "@/server/errors";
 import { parseInviteCommand } from "@/lib/intents/team-commands";
+import { parseCollectionCommand, type CollectionCommand } from "@/lib/collections/ageing";
+import { cancelBatch, prepareBatch, sendBatch } from "@/server/collections";
 import { createLinkCode } from "@/server/team-link";
 import { cancelOpenIntake, continueOpenIntake, postIntake, sendSelfServiceReport } from "@/server/desk-flow";
 import { answerBooksQuestion, handlePdfRequest, isPdfRequest, sendVoucherInvoice } from "@/server/books-question";
@@ -199,7 +202,7 @@ export async function handleCustomerText(
   if (multiStockMsg && multiStockMsg.specs.length >= 2) {
     if (await handleStockText(client, body)) return;
   }
-  if (liveAiConfigured() && !options.skipLive && !parseRoleCommand(body) && !parseInviteCommand(body) && !parseApprovalCommand(body) && !(!earlyIntake && ruleOwnsMessage(body))) {
+  if (liveAiConfigured() && !options.skipLive && !parseRoleCommand(body) && !parseInviteCommand(body) && !parseCollectionCommand(body) && !parseApprovalCommand(body) && !(!earlyIntake && ruleOwnsMessage(body))) {
     const handled = await handleLiveAiTurn(client, body, waMessageId, userRole, Boolean(options.isVoiceTranscript));
     if (handled === true) return;
     // The AI recognised a command the rules carry out (undo, add party,
@@ -211,6 +214,11 @@ export async function handleCustomerText(
   const approvalCmd = parseApprovalCommand(body);
   if (approvalCmd) {
     await handleApprovalCommand(client, approvalCmd, userRole);
+    return;
+  }
+  const collectionCmd = parseCollectionCommand(body);
+  if (collectionCmd) {
+    await handleCollectionCommand(client, collectionCmd, userRole);
     return;
   }
   const inviteCmd = parseInviteCommand(body);
@@ -1182,6 +1190,52 @@ export async function applyEntryIntent(intent: WriteIntent): Promise<{ voucherId
   }
   const voucher = await prisma.voucherDraft.findFirst({ where: { clientId: client.id, createdAt: { gte: startedAt } }, orderBy: { createdAt: "asc" }, select: { id: true } });
   return { voucherId: voucher?.id ?? null };
+}
+
+/**
+ * Payment reminders from WhatsApp. "reminders" lists who would be reminded
+ * and stores the list; nothing goes out until "send reminders <number>".
+ */
+async function handleCollectionCommand(client: CustomerClient, command: CollectionCommand, userRole: WhatsAppRoleValue): Promise<void> {
+  if (!can({ via: "whatsapp", role: userRole }, "entry.approve")) {
+    await botReply(client, "🔒 Payment reminders sirf Owner ya Accountant bhej sakte hain.", false);
+    return;
+  }
+  const money = (paise: number | bigint) => "₹" + (Number(paise) / 100).toLocaleString("en-IN", { maximumFractionDigits: 2 });
+  try {
+    if (command.action === "prepare") {
+      const batch = await prepareBatch(client.workspaceId, client.id, client.senderName);
+      const skipped = batch.skipped.slice(0, 6).map((row) => "• " + row.party + " — " + row.reason);
+      if (batch.reminders.length === 0) {
+        await botReply(client, ["Abhi kisi ko reminder bhejne layak nahi hai.", ...(skipped.length ? ["", "Kyun nahi:", ...skipped] : []), "", "Reminder sirf un parties ko jaata hai jinhone WhatsApp reminder ke liye haan kaha ho (desk par Collections me on karein)."].join("\n"), false);
+        return;
+      }
+      await botReply(
+        client,
+        [
+          "📨 Payment reminders #" + batch.seq + " — " + batch.reminders.length + " parties, total " + money(batch.totalPaise),
+          ...batch.reminders.slice(0, 15).map((row) => "• " + row.partyName + " — " + money(row.amountPaise) + " (" + row.daysOverdue + " din)"),
+          ...(batch.reminders.length > 15 ? ["… aur " + (batch.reminders.length - 15)] : []),
+          ...(skipped.length ? ["", "Inhe nahi jayega:", ...skipped] : []),
+          "",
+          "Abhi kuch nahi bheja. Bhejne ke liye: *send reminders " + batch.seq + "*",
+          "Chhodne ke liye: *cancel reminders " + batch.seq + "*",
+        ].join("\n"),
+        false,
+      );
+      return;
+    }
+    if (command.action === "cancel") {
+      const done = await cancelBatch(client.workspaceId, { seq: command.seq }, client.senderName, [client.id]);
+      await botReply(client, done ? "Theek hai, reminders #" + command.seq + " cancel. Kuch nahi bheja." : "#" + command.seq + " pehle hi bheja ya cancel ho chuka hai.", false);
+      return;
+    }
+    const result = await sendBatch(client.workspaceId, { seq: command.seq }, client.senderName, [client.id]);
+    await botReply(client, "✅ Reminders #" + result.seq + ": " + result.sent + " bheje" + (result.skipped ? ", " + result.skipped + " chhode (ab due nahi / mana kiya)" : "") + (result.failed ? ", " + result.failed + " fail hue" : "") + ".", false);
+  } catch (error) {
+    await botReply(client, error instanceof ChatError ? error.message : "Reminders abhi nahi ho paye. Thodi der baad dobara try karein.", false);
+    if (!(error instanceof ChatError)) throw error;
+  }
 }
 
 /** Handles "approve 42", "reject 42 reason", the approval buttons and "pending approvals". */

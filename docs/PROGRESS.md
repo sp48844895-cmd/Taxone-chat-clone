@@ -172,3 +172,25 @@ Limits
 Held for the owner: removing Easy Tally
 - Not removed. It still provides screens with no native replacement yet (dashboard, recurring invoices, receipts, its own reports and settings), and it holds its own data as JSON files on the server. Removing it now would take working screens away and orphan that data.
 - What removal needs: (1) the owner's go-ahead, (2) an import of the Easy Tally JSON data into the ledger, (3) native recurring-invoice and receipt screens. Until then it stays locked down behind the phase 0 proxy checks.
+
+## Phase 7 · Collections and reminders — done
+
+Built
+- Receivables by the age of each unpaid bill (0–30, 31–60, 61–90, 90+ days). The amount owed comes from the ledger; receipts settle the oldest bills first; anything the bill list cannot explain is shown as its own "On account" line.
+- Payment reminders with four safeguards, because they go to people outside the business:
+  1. The party must have agreed. Reminders are off for every party until someone ticks "Agreed to reminders".
+  2. Nothing is sent without approval. "reminders" (WhatsApp) or "Prepare the list" (desk) only makes the list; "send reminders <n>" or the Send button sends it. Sending is one conditional update, so a double tap cannot send twice.
+  3. A cooldown (7 days by default), a minimum age (7 days) and a minimum amount (Rs 100), per company.
+  4. STOP. A party who replies stop, unsubscribe, band karo or similar is switched off for good and cannot be switched back on from the desk.
+- Each party is checked again at the moment of sending: someone who paid, or said STOP, after the list was made is skipped.
+- In live mode a reminder is sent as a WhatsApp template (default name `payment_reminder`), and sending is refused with a clear message until an approved template of that name exists. WhatsApp requires a template for messages to people who have not written in the last 24 hours.
+- Desk "Collections" screen: the ageing table with totals, the agreed-to-reminders switch per customer, the prepared list, send and cancel, and recent reminders.
+- A scheduled routine endpoint (`POST /api/cron/collections`, needs `CRON_SECRET`). It prepares the list and tells the owner on WhatsApp. It never sends a reminder by itself.
+
+Verified
+- 330 unit tests, 27 database tests. End to end: FIFO settlement into buckets, only agreed parties listed with reasons for the rest, listing sends nothing, two sends at once produce one reminder, cooldown, a STOP from the party's own number through the inbound router, refusal to re-enable after STOP, skip when paid between list and send, staff refused.
+- Screen checked in a headless browser against the running test instance; the endpoints return 401 without a session or secret.
+
+For the owner
+- Create and get approved a WhatsApp template named `payment_reminder` with four variables: party name, your business name, amount, bill numbers. Until then reminders cannot be sent in live mode.
+- The weekly routine needs a timer that calls the cron endpoint with `CRON_SECRET`. It is not installed.

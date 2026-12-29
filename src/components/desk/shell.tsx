@@ -98,6 +98,7 @@ const CORE_NAV: NavDef[] = [
   deskNav("invoice", { id: "invoice", label: "New invoice (books)", icon: Plus }),
   deskNav("books", { id: "books", label: "All vouchers", icon: BookOpen }),
   deskNav("gstbooks", { id: "gstbooks", label: "GST from books", icon: Calculator }),
+  deskNav("collections", { id: "collections", label: "Collections", icon: Wallet }),
   deskNav("entryapprovals", { id: "entryapprovals", label: "Entry approvals", icon: UserCheck }),
   deskNav("tally", { id: "tally", label: "Tally sync", icon: RefreshCw }),
   gstNav("recurring", { id: "recurring", label: "Recurring", icon: RefreshCw }),

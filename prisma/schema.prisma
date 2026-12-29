@@ -220,6 +220,8 @@ model Client {
   booksClientId    String?
   books            Client?            @relation("ThreadBooks", fields: [booksClientId], references: [id], onDelete: SetNull)
   memberThreads    Client[]           @relation("ThreadBooks")
+  collectionPolicy CollectionPolicy?
+  reminderBatches  ReminderBatch[]
 
   @@unique([workspaceId, phone])
   @@index([workspaceId, lastMessageAt])
@@ -786,20 +788,25 @@ model HeldMessage {
 }
 
 model Party {
-  id                String    @id @default(cuid())
+  id                String     @id @default(cuid())
   workspaceId       String
   clientId          String
   name              String
-  gstin             String    @default("")
-  phone             String    @default("")
-  email             String    @default("")
-  state             String    @default("")
-  possibleDuplicate Boolean   @default(false)
+  gstin             String     @default("")
+  phone             String     @default("")
+  email             String     @default("")
+  state             String     @default("")
+  possibleDuplicate Boolean    @default(false)
   duplicateOfId     String?
-  createdAt         DateTime  @default(now())
-  updatedAt         DateTime  @updatedAt
-  workspace         Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  client            Client    @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  createdAt         DateTime   @default(now())
+  updatedAt         DateTime   @updatedAt
+  workspace         Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  client            Client     @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  /// The party has agreed to get payment reminders on WhatsApp. Off until the owner says so.
+  remindersAllowed  Boolean    @default(false)
+  /// Set when the party replied STOP. Reminders are never sent after this.
+  reminderOptOutAt  DateTime?
+  reminders         Reminder[]
 
   @@index([clientId, name])
   @@index([workspaceId, gstin])
@@ -1395,4 +1402,78 @@ model LinkCode {
   workspace   Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
   @@index([workspaceId])
+}
+
+// ─── Collections (phase 7) ───────────────────────────────────────────────────
+// Payment reminders to a company's customers. A reminder goes to someone
+// outside the business, so nothing is sent without an approver's say-so, the
+// party must have agreed to reminders, and a STOP reply ends them for good.
+
+enum ReminderBatchStatus {
+  PENDING
+  SENT
+  CANCELLED
+}
+
+enum ReminderStatus {
+  DRAFT
+  SENT
+  FAILED
+  SKIPPED
+}
+
+model CollectionPolicy {
+  clientId         String   @id
+  /// Remind only when the oldest unpaid bill is at least this old.
+  minDaysOverdue   Int      @default(7)
+  minAmountPaise   BigInt   @default(10000)
+  /// Do not remind the same party again within this many days.
+  cooldownDays     Int      @default(7)
+  templateName     String   @default("payment_reminder")
+  templateLanguage String   @default("en")
+  updatedAt        DateTime @updatedAt
+  client           Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+}
+
+/// One prepared run of reminders, waiting for approval or already sent.
+model ReminderBatch {
+  id          String              @id @default(cuid())
+  seq         Int                 @unique @default(autoincrement())
+  workspaceId String
+  clientId    String
+  status      ReminderBatchStatus @default(PENDING)
+  createdBy   String              @default("")
+  decidedBy   String              @default("")
+  createdAt   DateTime            @default(now())
+  decidedAt   DateTime?
+  client      Client              @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  reminders   Reminder[]
+
+  @@index([clientId, status])
+}
+
+model Reminder {
+  id             String         @id @default(cuid())
+  batchId        String
+  clientId       String
+  partyId        String
+  partyName      String
+  phone          String
+  amountPaise    BigInt
+  oldestBillDate String
+  daysOverdue    Int
+  /// The unpaid bills named in the reminder.
+  bills          Json
+  status         ReminderStatus @default(DRAFT)
+  skipReason     String         @default("")
+  waMessageId    String?
+  error          String         @default("")
+  sentAt         DateTime?
+  createdAt      DateTime       @default(now())
+  batch          ReminderBatch  @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  party          Party          @relation(fields: [partyId], references: [id], onDelete: Cascade)
+
+  @@index([batchId])
+  @@index([partyId, sentAt])
+  @@index([phone])
 }

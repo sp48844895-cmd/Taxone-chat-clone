@@ -8,6 +8,7 @@ import { AiUsageScreen } from "@/components/desk/ai-usage-screen";
 import { BillingEmbed } from "@/components/desk/billing-embed";
 import { BooksScreen } from "@/components/desk/books-screen";
 import { ClientsScreen } from "@/components/desk/clients-screen";
+import { CollectionsScreen } from "@/components/desk/collections-screen";
 import { EntryApprovalsScreen } from "@/components/desk/entry-approvals-screen";
 import { GstReturnsScreen } from "@/components/desk/gst-returns-screen";
 import { InboxScreen } from "@/components/desk/inbox-screen";
@@ -79,6 +80,8 @@ function ModuleBody({ module: m, view }: { module: AppModule; view: string }) {
       return <TallyModule />;
     case "invoice":
       return <InvoiceNewScreen />;
+    case "collections":
+      return <CollectionsScreen />;
     case "gstbooks":
       return <GstReturnsScreen />;
     case "customers":
