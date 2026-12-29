@@ -18,6 +18,8 @@ export type AppModule =
   | "approvals"
   | "entryapprovals"
   | "tally"
+  | "invoice"
+  | "gstbooks"
   | "customers"
   | "whatsapp"
   | "settings"

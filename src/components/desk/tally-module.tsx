@@ -9,6 +9,9 @@ import { TallyScreen } from "@/components/desk/tally-screen";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
+/** The desk's legacy stylesheet zeroes padding on every element and wins over utility classes, so buttons set theirs inline. */
+const PAD = { paddingInline: "0.9rem" } as const;
+
 type Token = { id: string; label: string; lastSeenAt: string | null };
 
 /** The connector tokens an admin hands to the Windows PC that runs Tally. */
@@ -48,7 +51,7 @@ function ConnectorTokens() {
         }}
       >
         <Input className="max-w-xs" value={label} onChange={(event) => setLabel(event.target.value)} aria-label="Connector label" />
-        <Button type="submit">Create token</Button>
+        <Button style={PAD} type="submit">Create token</Button>
       </form>
       {fresh ? <p className="break-all rounded-lg bg-muted px-3 py-2 font-mono text-xs">{fresh}</p> : null}
       <ul>

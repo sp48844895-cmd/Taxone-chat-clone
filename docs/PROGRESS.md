@@ -152,3 +152,23 @@ Verified
 
 Not verified
 - The scan reader and the bill-photo reader have been exercised with a stand-in model only. Their accuracy on real documents needs a live run with real samples.
+
+## Phase 6 · GST returns and native invoicing — done; Easy Tally removal held for the owner
+
+Built
+- Native invoices: `createInvoice` and `POST /api/invoices`, with a desk screen ("New invoice (books)"). Sale or purchase, several GST rates on one invoice, round-off to the rupee, next number from the series or a typed one (duplicates refused), ledger posting through the same engine as WhatsApp, party created or completed, stock moved for lines that name a stock item (others are listed, not dropped), period lock respected. The invoice PDF opens from the result.
+- Tax is never split on a guess: an invoice with GST is refused until the party's state (or GSTIN) and the business's own state are known.
+- GST return working papers from the books (`/api/gst`, desk screen "GST from books"): GSTR-1 with B2B, B2C large, B2C small by state and rate, credit notes, HSN summary and document range; GSTR-3B with outward supplies, input credit as recorded, and set-off in the statutory order (IGST credit first, CGST never against SGST). Warnings list what must be fixed before filing: missing HSN, unknown party state, repeated invoice numbers, purchases without the supplier's GSTIN.
+- Fixed: stock value reports subtracted sales that are already stored as negative movements, so reported stock rose with every sale. Corrected in the WhatsApp stock report and in the ledger's closing stock (P&L and balance sheet).
+
+Verified
+- 327 unit tests, 25 database tests. The invoice test checks hand-worked figures (taxable 1,999.49, CGST 114.95, SGST 114.96, round-off -0.40, total 2,229.00), the ledger tying, stock, numbering, duplicate refusal, the GSTR-1 buckets and the GSTR-3B set-off.
+- Run for real: a second copy of the app on the test database, a registered admin, and every new API called over HTTP with that login: invoice refused before the business state is set, then saved; trial balance; GSTR-1 and 3B; approvals inbox; invoice PDF; 401 without a session. The invoice form was filled and saved in a headless browser and the GST screen loaded the month; screenshots checked.
+
+Limits
+- The GST output is working papers, shown as tables and a JSON download. It is not the portal's upload format and has not been validated against the GST offline tool.
+- The desk's legacy stylesheet zeroes padding on every element and beats utility classes. New screens set button padding inline; older screens have the same tight buttons.
+
+Held for the owner: removing Easy Tally
+- Not removed. It still provides screens with no native replacement yet (dashboard, recurring invoices, receipts, its own reports and settings), and it holds its own data as JSON files on the server. Removing it now would take working screens away and orphan that data.
+- What removal needs: (1) the owner's go-ahead, (2) an import of the Easy Tally JSON data into the ledger, (3) native recurring-invoice and receipt screens. Until then it stays locked down behind the phase 0 proxy checks.

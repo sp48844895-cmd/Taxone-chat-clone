@@ -7,6 +7,9 @@ import { api } from "@/components/desk/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
+/** The desk's legacy stylesheet zeroes padding on every element and wins over utility classes, so buttons set theirs inline. */
+const PAD = { paddingInline: "0.9rem" } as const;
+
 type Guard = { code: string; message: string };
 type Intent = {
   id: string;
@@ -97,8 +100,8 @@ export function EntryApprovalsScreen() {
         </p>
       </div>
       <div className="flex gap-2">
-        <Button variant={tab === "pending" ? "default" : "outline"} size="sm" onClick={() => { setLoading(true); setTab("pending"); }}>Waiting</Button>
-        <Button variant={tab === "history" ? "default" : "outline"} size="sm" onClick={() => { setLoading(true); setTab("history"); }}>History</Button>
+        <Button style={PAD} variant={tab === "pending" ? "default" : "outline"} size="sm" onClick={() => { setLoading(true); setTab("pending"); }}>Waiting</Button>
+        <Button style={PAD} variant={tab === "history" ? "default" : "outline"} size="sm" onClick={() => { setLoading(true); setTab("history"); }}>History</Button>
       </div>
       {loading ? <p className="text-sm text-muted-foreground">Loading…</p> : null}
       {!loading && intents.length === 0 ? (
@@ -135,13 +138,13 @@ export function EntryApprovalsScreen() {
                 value={notes[intent.id] ?? ""}
                 onChange={(event) => setNotes((current) => ({ ...current, [intent.id]: event.target.value }))}
               />
-              <Button size="sm" disabled={busy === intent.id} onClick={() => void act(intent, "approve")}>Approve</Button>
-              <Button size="sm" variant="outline" disabled={busy === intent.id} onClick={() => void act(intent, "reject")}>Reject</Button>
+              <Button style={PAD} size="sm" disabled={busy === intent.id} onClick={() => void act(intent, "approve")}>Approve</Button>
+              <Button style={PAD} size="sm" variant="outline" disabled={busy === intent.id} onClick={() => void act(intent, "reject")}>Reject</Button>
             </div>
           ) : null}
           {canApprove && intent.status === "FAILED" ? (
             <div>
-              <Button size="sm" disabled={busy === intent.id} onClick={() => void act(intent, "retry")}>Try saving again</Button>
+              <Button style={PAD} size="sm" disabled={busy === intent.id} onClick={() => void act(intent, "retry")}>Try saving again</Button>
             </div>
           ) : null}
           <button type="button" className="justify-self-start text-xs text-muted-foreground underline" onClick={() => setOpen(open === intent.id ? null : intent.id)}>

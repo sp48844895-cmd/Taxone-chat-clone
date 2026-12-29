@@ -9,7 +9,9 @@ import { BillingEmbed } from "@/components/desk/billing-embed";
 import { BooksScreen } from "@/components/desk/books-screen";
 import { ClientsScreen } from "@/components/desk/clients-screen";
 import { EntryApprovalsScreen } from "@/components/desk/entry-approvals-screen";
+import { GstReturnsScreen } from "@/components/desk/gst-returns-screen";
 import { InboxScreen } from "@/components/desk/inbox-screen";
+import { InvoiceNewScreen } from "@/components/desk/invoice-new-screen";
 import { ExpensesHub } from "@/components/desk/expenses-hub";
 import { MoneyScreen } from "@/components/desk/money-screen";
 import { ProductsHub } from "@/components/desk/products-hub";
@@ -75,6 +77,10 @@ function ModuleBody({ module: m, view }: { module: AppModule; view: string }) {
       return <EntryApprovalsScreen />;
     case "tally":
       return <TallyModule />;
+    case "invoice":
+      return <InvoiceNewScreen />;
+    case "gstbooks":
+      return <GstReturnsScreen />;
     case "customers":
       return <CustomersView />;
     case "outbox":
