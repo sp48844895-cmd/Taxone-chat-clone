@@ -644,9 +644,22 @@ export async function storeInbound(workspaceId: string, inbound: InboundMessage)
     if (inbound.content.kind === "document" && !readAsEntry) {
       const filename = inbound.content.media.filename;
       if (filename && /\.(xlsx|xls|csv)$/i.test(filename) && !/statement|passbook/i.test(filename)) {
-        await recordWhatsappRegister(workspaceId, client.id, message.id, filename, media?.id ?? null);
+        await recordWhatsappRegister(workspaceId, client.booksClientId ?? client.id, message.id, filename, media?.id ?? null);
       } else {
-        await recordWhatsappStatement(workspaceId, client.id, message.id, filename, media?.id ?? null);
+        const imported = await recordWhatsappStatement(workspaceId, client.booksClientId ?? client.id, message.id, filename, media?.id ?? null);
+        if (imported) {
+          await botReply(
+            client,
+            [
+              "🏦 Bank statement padh liya" + (imported.bank !== "UNKNOWN" ? " (" + imported.bank + ")" : "") + ": " + imported.lines + " lines.",
+              imported.matched ? "✅ " + imported.matched + " pehle se books me hain (dobara nahi chadhengi)." : "",
+              imported.toReview ? "📝 " + imported.toReview + " lines review ke liye rakhi hain. Abhi kuch bhi books me save nahi hua." : "Sab lines pehle se books me hain.",
+              imported.scanned ? "⚠️ Ye scan se padha gaya hai" + (imported.balanceProblems ? " aur " + imported.balanceProblems + " lines ka balance match nahi hua" : "") + " — post karne se pehle har line check kar lein." : "",
+              imported.toReview ? "Desk par Statements me jaakar ledger check karke post karein." : "",
+            ].filter(Boolean).join("\n"),
+            false,
+          );
+        }
       }
     }
   } catch (error) {
@@ -679,7 +692,11 @@ export async function storeInbound(workspaceId: string, inbound: InboundMessage)
     try {
       const caption = [media.filename, "Image", "Document"].includes(inbound.content.body) ? "" : inbound.content.body;
       let handledByVision = false;
-      if (inbound.content.kind === "image") {
+      // Two readers exist for a bill photo. The document reader below is the
+      // one that has been reading every photo so far. The dedicated vision
+      // reader was failing on each call and is now fixed, but has never run
+      // on real photos, so it stays off until BILL_VISION_FIRST=1 is set.
+      if (inbound.content.kind === "image" && process.env.BILL_VISION_FIRST === "1") {
         const downloaded = await downloadMedia(media.id);
         if (downloaded) {
           const ocr = await extractBillFromImage(downloaded.bytes, downloaded.mime || media.mime || "image/jpeg", { caption });

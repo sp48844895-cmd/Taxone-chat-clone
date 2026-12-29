@@ -285,7 +285,9 @@ async function saveExtract(
     },
     include: { rows: true },
   });
-  const client = await prisma.client.findUnique({ where: { id: clientId } });
+  // A register sent on WhatsApp is never posted by itself: nothing reaches
+  // the books from a chat without someone confirming it.
+  const client = source === "UPLOAD" ? await prisma.client.findUnique({ where: { id: clientId } }) : null;
   if (client) {
     const ready = created.rows.filter((row) => shouldAutoPost(client.tallyMode, row.confidence, client.tallyConfidence));
     if (ready.length > 0) {

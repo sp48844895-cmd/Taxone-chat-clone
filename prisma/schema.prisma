@@ -349,6 +349,8 @@ enum SuggestionSource {
 
 enum StatementTxnStatus {
   PENDING
+  /// Already in the books: paired with an existing voucher instead of being posted again.
+  MATCHED
   QUEUED
   PUSHED
   FAILED

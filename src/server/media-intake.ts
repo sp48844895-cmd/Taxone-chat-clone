@@ -59,7 +59,10 @@ export async function extractBillFromImage(
   }
 
   const { model } = selectModelTier(options.caption || "bill photo ocr", { isBillOcr: true });
-  const fetcher: FetchLike = options.fetchImpl ?? (aiFetch as unknown as FetchLike);
+  // aiFetch records the call's cost and takes the real fetch as an argument.
+  // (It used to be passed as the fetch itself, which failed on every call.)
+  const transport: FetchLike = options.fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
+  const fetcher = (url: string, init: Parameters<FetchLike>[1]) => aiFetch("image-analyse", "bill-ocr", transport, url, init);
   const startedAt = Date.now();
 
   try {

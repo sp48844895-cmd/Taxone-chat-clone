@@ -137,3 +137,18 @@ Not verified, and what it needs
 
 Design note
 - Write intents (phase 2) decide whether an entry may be saved. Tally jobs carry a saved entry to Tally. The intent's "claimed" and "submitted" states stay unused: the job queue already tracks that and is tested.
+
+## Phase 5 · Documents and bank statements — done
+
+Built
+- Bank statement lines are matched against the books before anything is offered for posting: same direction, same amount to the paisa, dated within three days, one book entry per line. A matched line is marked "already in the books as <number>" and cannot be posted again. A statement uploaded twice finds its earlier lines.
+- A statement or register sent on WhatsApp is never posted by itself, whatever the auto setting. The sender gets a summary (lines read, already in books, waiting for review) and is told nothing was saved. Auto-posting stays available only for a digital file uploaded on the desk.
+- Scanned statements (no text layer) are transcribed by the vision model when the AI is on. The model is told to copy, never calculate. Each line is then checked against the statement's own running balance, lines that break it are flagged with the expected figure, and a scanned statement always waits for review.
+- Team members' files go to the company's books.
+- The bill-photo reader had been failing on every call (it was handed the wrong function as its network call). Fixed and tested. It stays behind `BILL_VISION_FIRST=1` because the general document reader has been handling every photo and the fixed reader has never run on real ones.
+
+Verified
+- 322 unit tests, 24 database tests. New: a receipt recorded earlier is matched by the statement line and the bank balance counts it once; a re-upload matches every line; a WhatsApp statement in auto mode posts nothing; a file that cannot be downloaded imports nothing; equal deposits pair one for one; the balance check points at the misread line; the scan reader keeps only real transaction rows.
+
+Not verified
+- The scan reader and the bill-photo reader have been exercised with a stand-in model only. Their accuracy on real documents needs a live run with real samples.

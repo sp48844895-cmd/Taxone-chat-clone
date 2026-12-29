@@ -77,3 +77,20 @@ test("undoing a receipt returns cash to its earlier balance", () => {
   const after = cashAndBankFrom([opening, { ...receipt, status: "CANCELLED" }, reversal], []);
   assert.deepEqual(after, before);
 });
+
+test("the bill photo reader reaches the model through the real fetch when none is passed in", async () => {
+  const { extractBillFromImage } = await import("../src/server/media-intake");
+  const realFetch = globalThis.fetch;
+  let called = "";
+  globalThis.fetch = (async (url: string | URL | Request) => {
+    called = String(url);
+    return new Response(JSON.stringify({ content: [{ type: "text", text: JSON.stringify({ vendorName: "Sharma Cement Agency", totalAmount: 1180 }) }], usage: { input_tokens: 1, output_tokens: 1 } }), { status: 200, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  try {
+    const result = await extractBillFromImage(Buffer.from("fake-jpg"), "image/jpeg", { apiKey: "test-key" });
+    assert.equal(called, "https://api.anthropic.com/v1/messages");
+    assert.equal(result.ok && result.data.vendorName, "Sharma Cement Agency");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
