@@ -17,6 +17,7 @@ export type AppModule =
   | "ai"
   | "approvals"
   | "entryapprovals"
+  | "tally"
   | "customers"
   | "whatsapp"
   | "settings"

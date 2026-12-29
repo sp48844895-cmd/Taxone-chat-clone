@@ -1,4 +1,5 @@
 import { createHash } from "crypto";
+import { INDIAN_GST_STATES } from "@/lib/accounting/states";
 
 export type VoucherKind = "SALES" | "PURCHASE" | "PAYMENT" | "RECEIPT" | "CONTRA" | "CREDIT_NOTE" | "DEBIT_NOTE" | "JOURNAL";
 
@@ -58,4 +59,10 @@ export function registerConfidence(
     return 0.95;
   }
   return 0.88;
+}
+
+
+/** State name for the first two digits of a GSTIN, or "" when it is not a GST state code. */
+export function stateFromGstin(gstin: string): string {
+  return INDIAN_GST_STATES[gstin.trim().toUpperCase().slice(0, 2)] ?? "";
 }

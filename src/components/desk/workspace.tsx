@@ -16,6 +16,7 @@ import { ProductsHub } from "@/components/desk/products-hub";
 import { RegistersScreen } from "@/components/desk/registers-screen";
 import { SettingsScreen } from "@/components/desk/settings-screen";
 import { StatementsScreen } from "@/components/desk/statements-screen";
+import { TallyModule } from "@/components/desk/tally-module";
 import { WhatsappSettings } from "@/components/desk/whatsapp-settings";
 import { appHref, type AppModule } from "@/lib/app-route";
 
@@ -72,6 +73,8 @@ function ModuleBody({ module: m, view }: { module: AppModule; view: string }) {
       return <ApprovalsView />;
     case "entryapprovals":
       return <EntryApprovalsScreen />;
+    case "tally":
+      return <TallyModule />;
     case "customers":
       return <CustomersView />;
     case "outbox":

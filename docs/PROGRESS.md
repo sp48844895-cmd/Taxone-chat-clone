@@ -111,3 +111,29 @@ Not done, and why
 
 For the owner
 - The AI model ids are fixed in code to `claude-haiku-4-5-20251001` and `claude-sonnet-4-6`. Newer models exist; `ANTHROPIC_MODEL` overrides the first choice. Changing the default should be done together with a live eval run.
+
+## Phase 4 · Tally bridge — done in code; not yet run against a real Tally
+
+Restored from git (commit before `6457a2a`), then adapted
+- The Windows-side connector (`connector/`): reads and writes Tally over its XML port, polls this desk with a token, makes outgoing calls only.
+- Server: job queue, claim and completion, pull of Tally's masters and vouchers into the mirror tables, undo of what a push created, connector tokens. Routes `/api/connector/*` and `/api/tally/*`.
+- Desk: "Tally sync" module with connector tokens, company linking, push and pull status.
+
+Changed from the old version
+- A pushed voucher now carries the exact debit and credit lines our ledger holds, and the connector writes those lines as they are (refusing a voucher that does not balance). Practiq and Tally therefore agree line for line.
+- All eight voucher types are supported; the old code handled five. Credit notes, debit notes and journals (including the reversal written by an undo) now reach Tally.
+- Ledgers missing in Tally are created under the same group our chart uses.
+- Entries saved for a company linked in AUTO mode are queued for Tally on the connector's next poll, with no button to press. Only entries made after linking are sent: linking never pushes old books into Tally. REVIEW mode companies are pushed only by hand.
+- "In Tally" is tracked by the Tally voucher id, not by status, since entries saved in Practiq are already marked saved.
+
+Verified
+- 317 unit tests (Tally mapping, books and summary tests are back in the suite), 9 connector tests, 22 database tests.
+- New end-to-end test: entries saved in Practiq are claimed by the real connector code, written to a mock Tally, and reported back; the ledgers land in the right Tally groups; a second and third poll post nothing twice; an entry made before linking is not sent; the same run pulls Tally's ledgers into the mirror; a REVIEW-mode company is not auto-pushed.
+- Connector routes return 401 without a valid token (checked on the local server).
+
+Not verified, and what it needs
+- Nothing here has talked to a real TallyPrime or Tally.ERP 9. The mock Tally answers the way the earlier tests recorded; real Tally can differ by version and configuration. The first real run should be against a copy of a company, in REVIEW mode.
+- Packaging as a Windows app was not done. The connector runs with Node 22 via `practiq-connector.cmd`. A single-file installer needs a Windows machine to build and test.
+
+Design note
+- Write intents (phase 2) decide whether an entry may be saved. Tally jobs carry a saved entry to Tally. The intent's "claimed" and "submitted" states stay unused: the job queue already tracks that and is tested.
