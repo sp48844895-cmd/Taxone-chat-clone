@@ -23,8 +23,8 @@ import { extractStockFollowUpWithAI } from "@/lib/ai/followup-nlu";
 import { matchExactControlCommand } from "@/lib/ai/router";
 import { isAffirmativeConfirm, isNegativeCancel } from "@/lib/desk/confirm";
 import { cleanItemName, itemsInText, matchItem, nameScore, normalizeName, unitOf, UNIT_LIST, type StockItemLite } from "@/lib/stock/match";
-import { applySpecEdit, cleanNameWords, readAddIntent, readFreeItem, readSpecEdit, readStockCommand, type ItemField, type ItemSpec, type SpecEdit } from "@/lib/stock/parse";
-import { isFillerItemName } from "@/lib/stock/parse";
+import { applySpecEdit, cleanNameWords, isFillerItemName, readAddIntent, readFreeItem, readSpecEdit, readStockCommand, type ItemField, type ItemSpec, type SpecEdit } from "@/lib/stock/parse";
+import { isFreshMultiStockAdd, readMultiStockAdds } from "@/lib/stock/multi-add";
 import {
   isLow,
   itemCard,
@@ -53,7 +53,11 @@ import {
 import {
   batchAllDone,
   canSaveBatchItem,
+  isBareSaveStockText,
+  looksLikeCopiedBatchCard,
   newBatchItem,
+  parseHsnChoiceButton,
+  parseStockBatchButton,
   refreshBatchItem,
   sanitizeStockCategory,
   stockBatchButtons,
@@ -64,6 +68,7 @@ import {
 import { BOT_SAVE_PROMPT } from "@/lib/whatsapp/bot-messages";
 import { botReply, botReplyWithButtons } from "@/server/bot-reply";
 import { ChatError } from "@/server/errors";
+import { threadOf } from "@/server/conversation";
 
 type Target = { id: string; workspaceId: string; phone: string; name: string };
 
@@ -306,12 +311,12 @@ function isMultiBatchAction(action: StockAction): action is StockMultiBatchActio
 }
 
 async function startStockIntake(client: Target, action: StockAction, raw: string): Promise<string> {
-  await prisma.intake.updateMany({ where: { clientId: client.id, status: { in: ["CONFIRM", "ASKING"] } }, data: { status: "CANCELLED" } });
+  await prisma.intake.updateMany({ where: { clientId: threadOf(client), status: { in: ["CONFIRM", "ASKING"] } }, data: { status: "CANCELLED" } });
   const parsed: StockIntake = { v: "stock", stock: true, action };
   const created = await prisma.intake.create({
     data: {
       workspaceId: client.workspaceId,
-      clientId: client.id,
+      clientId: threadOf(client),
       raw: raw.slice(0, 2000),
       parsed: JSON.parse(JSON.stringify(parsed)),
       status: isMultiBatchAction(action) ? "ASKING" : "CONFIRM",
@@ -402,6 +407,11 @@ export function maybeStockMessage(text: string): boolean {
 export async function handleStockText(client: Target, body: string, options: { now?: Date; fetchImpl?: FetchLike } = {}): Promise<boolean> {
   const now = options.now ?? new Date();
   const rows = await loadRows({ clientId: client.id });
+  const multi = readMultiStockAdds(body);
+  if (multi && multi.specs.length >= 2) {
+    await offerItemBatch(client, multi.category, multi.specs, rows, body);
+    return true;
+  }
   let command = readStockCommand(body, lite(rows), now);
   if (!command || (command.kind === "show" && maybeStockMessage(command.name))) {
     // The rules did not read it as stock, or read "stock ..." as a lookup of a command phrase: ask the model.
@@ -617,9 +627,19 @@ async function handleStockMultiBatch(
   eventId?: string,
 ): Promise<"handled" | "unclear" | "unrelated"> {
   if (!isMultiBatchAction(pending.action)) return "unrelated";
+  if (
+    isFreshMultiStockAdd(body) &&
+    !parseStockBatchButton(body) &&
+    !parseHsnChoiceButton(body) &&
+    !isBareSaveStockText(body) &&
+    !looksLikeCopiedBatchCard(body)
+  ) {
+    return "unrelated";
+  }
   const result = applyMultiBatchTurn(pending.action, { body, eventId });
   if (result.duplicate) return "handled";
   if (result.kind === "unrelated") return "unrelated";
+  if (result.kind === "unclear") return "unrelated";
   await persistMultiBatch(intake.id, result.action);
   for (const save of result.saves) {
     const current = result.action.items.find((row) => row.id === save.itemId);

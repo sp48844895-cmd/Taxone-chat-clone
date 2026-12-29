@@ -3,13 +3,13 @@ import { NextResponse } from "next/server";
 import { clientPatchSchema, fieldError } from "@/lib/validators";
 import { viewerFrom } from "@/server/access";
 import { deleteClient, updateClient } from "@/server/chat";
-import { handle, jsonError, requireAuth } from "@/server/http";
+import { handle, jsonError, requireStaff } from "@/server/http";
 
 type Context = { params: Promise<{ id: string }> };
 
 export async function PATCH(request: Request, context: Context) {
   return handle(async () => {
-    const auth = await requireAuth();
+    const auth = await requireStaff();
     if (!auth.ok) {
       return auth.response;
     }
@@ -25,7 +25,7 @@ export async function PATCH(request: Request, context: Context) {
 
 export async function DELETE(_request: Request, context: Context) {
   return handle(async () => {
-    const auth = await requireAuth();
+    const auth = await requireStaff();
     if (!auth.ok) {
       return auth.response;
     }

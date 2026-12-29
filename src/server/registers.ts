@@ -10,7 +10,7 @@ import {
   type Field,
   type RegisterRecord,
 } from "@/lib/excel/extract";
-import { gstSheetWorkbook, partyListCsv, purchaseRegisterCsv, salesRegisterWithMergedTitle } from "@/lib/excel/samples";
+import { downloadMedia } from "@/lib/whatsapp/media";
 import { postingKey, registerConfidence, shouldAutoPost } from "@/lib/books/helpers";
 import { clientScope, type Viewer } from "@/server/access";
 import { ChatError } from "@/server/errors";
@@ -47,11 +47,17 @@ export async function importUploadedRegister(
   await saveExtract(workspaceId, client.id, file.filename, "UPLOAD", file.bytes);
 }
 
+/**
+ * Imports a register a customer sent on WhatsApp, from the real file. When
+ * the file cannot be downloaded or read, a NEEDS_FILE placeholder is kept so
+ * the desk shows that a register arrived and asks for an upload.
+ */
 export async function recordWhatsappRegister(
   workspaceId: string,
   clientId: string,
   messageId: string,
   filename: string | null,
+  mediaId: string | null,
 ): Promise<void> {
   if (!filename || !looksLikeRegister(filename)) {
     return;
@@ -60,26 +66,30 @@ export async function recordWhatsappRegister(
   if (existing) {
     return;
   }
-  const sample = sampleForFilename(filename);
-  if (!sample) {
-    await prisma.registerImport.create({
-      data: {
-        workspaceId,
-        clientId,
-        messageId,
-        source: "WHATSAPP",
-        status: "NEEDS_FILE",
-        filename,
-        kind: "SALES",
-        mappings: [],
-        sources: [],
-        rawHeaders: [],
-        rawRows: [],
-      },
-    });
-    return;
+  const media = mediaId ? await downloadMedia(mediaId) : null;
+  if (media) {
+    try {
+      await saveExtract(workspaceId, clientId, filename, "WHATSAPP", media.bytes, messageId);
+      return;
+    } catch (error) {
+      if (!(error instanceof ChatError)) throw error;
+    }
   }
-  await saveExtract(workspaceId, clientId, filename, "WHATSAPP", sample, messageId);
+  await prisma.registerImport.create({
+    data: {
+      workspaceId,
+      clientId,
+      messageId,
+      source: "WHATSAPP",
+      status: "NEEDS_FILE",
+      filename,
+      kind: "SALES",
+      mappings: [],
+      sources: [],
+      rawHeaders: [],
+      rawRows: [],
+    },
+  });
 }
 
 export async function remapRegisterColumn(
@@ -275,7 +285,9 @@ async function saveExtract(
     },
     include: { rows: true },
   });
-  const client = await prisma.client.findUnique({ where: { id: clientId } });
+  // A register sent on WhatsApp is never posted by itself: nothing reaches
+  // the books from a chat without someone confirming it.
+  const client = source === "UPLOAD" ? await prisma.client.findUnique({ where: { id: clientId } }) : null;
   if (client) {
     const ready = created.rows.filter((row) => shouldAutoPost(client.tallyMode, row.confidence, client.tallyConfidence));
     if (ready.length > 0) {
@@ -369,23 +381,6 @@ function rowData(
       : postingKey([row.invoiceNo, row.invoiceDate, row.party, row.total || row.taxable]),
     status: "PENDING",
   };
-}
-
-function sampleForFilename(filename: string): Buffer | null {
-  const name = filename.toLowerCase();
-  if (name.includes("purchase")) {
-    return Buffer.from(purchaseRegisterCsv());
-  }
-  if (name.includes("party")) {
-    return Buffer.from(partyListCsv());
-  }
-  if (name.includes("gstr") || name.includes("gst")) {
-    return gstSheetWorkbook();
-  }
-  if (name.includes("sales") || name.includes("register")) {
-    return salesRegisterWithMergedTitle();
-  }
-  return null;
 }
 
 function serializeImport(record: {

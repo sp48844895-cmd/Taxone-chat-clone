@@ -1,5 +1,5 @@
 const BUTTON_PAYLOAD =
-  /^(confirm_draft|why_draft|cancel_draft|send_pdf|confirm_purchase|edit_purchase|confirm_stock|edit_qty|skip_stock|confirm_pay|change_pay|skip_pay|enter_gstin|skip_gstin|no_gst_bill):([A-Za-z0-9_-]{4,128})$/;
+  /^(confirm_draft|why_draft|cancel_draft|send_pdf|confirm_purchase|edit_purchase|confirm_stock|edit_qty|skip_stock|confirm_pay|change_pay|skip_pay|enter_gstin|skip_gstin|no_gst_bill|save_stock|edit_stock|cancel_stock):([A-Za-z0-9_-]{4,128})(?::[A-Za-z0-9_-]{4,32})?$/;
 
 const BUTTON_KIND_LABELS: Record<string, string> = {
   confirm_draft: "Confirm",
@@ -17,6 +17,9 @@ const BUTTON_KIND_LABELS: Record<string, string> = {
   enter_gstin: "Enter GSTIN",
   skip_gstin: "Skip GSTIN",
   no_gst_bill: "No GST Bill",
+  save_stock: "Save Stock",
+  edit_stock: "Edit",
+  cancel_stock: "Cancel",
 };
 
 const SIMPLE_ID_LABELS: Record<string, string> = {
@@ -48,7 +51,7 @@ export function isMachineButtonBody(body: string): boolean {
   if (!raw) return false;
   if (payloadKind(raw)) return true;
   if (/^(btn_|hsn_|opt_)/.test(raw)) return true;
-  if (/^(confirm_|cancel_|why_|send_pdf|edit_|skip_|change_|enter_|no_gst)/.test(raw) && raw.includes(":")) return true;
+  if (/^(confirm_|cancel_|why_|send_pdf|edit_|skip_|change_|enter_|no_gst|save_stock|edit_stock|cancel_stock)/.test(raw) && raw.includes(":")) return true;
   return false;
 }
 
@@ -75,6 +78,23 @@ function humanizeOneLine(line: string): string {
   return line;
 }
 
+const THREAD_BUTTON_ID =
+  /^(save_stock|edit_stock|cancel_stock|hsn_|btn_|opt_|confirm_|cancel_|why_|send_pdf|edit_|skip_|change_|enter_|no_gst)/;
+
+/** Button payloads stored under each option bullet in the desk thread. */
+export function extractThreadButtons(body: string): { title: string; id: string }[] {
+  const lines = body.split("\n").map((line) => line.trim());
+  const buttons: { title: string; id: string }[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const bullet = /^•\s+(.+)$/.exec(lines[i]!);
+    const next = lines[i + 1] ?? "";
+    if (bullet?.[1] && next && next !== bullet[1] && THREAD_BUTTON_ID.test(next)) {
+      buttons.push({ title: bullet[1], id: next });
+    }
+  }
+  return buttons;
+}
+
 /** User-facing label for inbox thread, client list preview, and notifications. */
 export function humanizeMessageBody(body: string): string {
   if (!body.includes("\n")) {
@@ -82,6 +102,7 @@ export function humanizeMessageBody(body: string): string {
   }
   return body
     .split("\n")
+    .filter((line) => !/^(save_stock|edit_stock|cancel_stock):[A-Za-z0-9_-]+:[A-Za-z0-9_-]+$/.test(line.trim()))
     .map((line) => humanizeOneLine(line))
     .join("\n");
 }

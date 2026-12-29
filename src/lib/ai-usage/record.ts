@@ -9,7 +9,12 @@ import { costOf, readUsage, usdInrRate, type TokenUsage } from "./pricing";
 
 export type AiKind = "message-parse" | "pdf-analyse" | "image-analyse" | "excel-analyse" | "other";
 
-export type AiUsageContext = { workspaceId: string | null; clientId: string | null };
+export type AiUsageContext = {
+  workspaceId: string | null;
+  clientId: string | null;
+  /** Set when this business may not use AI right now (out of credits). Every model call in the context is then refused before it is made. */
+  blocked?: boolean;
+};
 
 export type AiUsageRow = {
   workspaceId: string | null;
@@ -114,6 +119,12 @@ const NO_TOKENS: TokenUsage = { inputTokens: 0, outputTokens: 0, cacheReadTokens
  * Each try of a model (including a fallback to another model) is one recorded call.
  */
 export async function aiFetch(kind: AiKind, feature: string, fetchImpl: FetchLike, url: string, init: Parameters<FetchLike>[1]): Promise<Awaited<ReturnType<FetchLike>>> {
+  // Every model call in the app comes through here, so this is the one place
+  // that can guarantee none is made for a business that has run out. Callers
+  // already treat a failed response as "AI unavailable" and fall back.
+  if (store.getStore()?.blocked) {
+    return { ok: false, status: 402, json: async () => ({ error: "AI credits exhausted" }), text: async () => "AI credits exhausted" };
+  }
   const model = modelOf(init.body);
   const started = Date.now();
   let response: Awaited<ReturnType<FetchLike>>;

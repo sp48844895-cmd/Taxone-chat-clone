@@ -3,11 +3,12 @@ import { NextResponse } from "next/server";
 import { fieldError, staffSchema } from "@/lib/validators";
 import { hashPassword } from "@/server/auth";
 import { addStaff, listTeam } from "@/server/chat";
-import { handle, jsonError, requireAdmin, requireAuth } from "@/server/http";
+import { handle, jsonError, requireAdmin, requireStaff } from "@/server/http";
 
 export async function GET() {
   return handle(async () => {
-    const auth = await requireAuth();
+    // The member list holds staff emails: not for portal logins.
+    const auth = await requireStaff();
     if (!auth.ok) {
       return auth.response;
     }

@@ -95,6 +95,20 @@ function readMedia(value: unknown): InboundMedia | null {
   };
 }
 
+const MACHINE_BUTTON_ID =
+  /^(btn_|hsn_|opt_|save_stock|edit_stock|cancel_stock|confirm_|cancel_|why_|send_pdf|edit_|skip_|change_|enter_|no_gst)/;
+
+/** WhatsApp interactive id when it is a machine payload, never the visible title. */
+export function interactiveButtonPayload(id: string, title: string): string | undefined {
+  const buttonId = id.trim();
+  const label = title.trim();
+  if (!buttonId) return undefined;
+  if (label && buttonId === label) return undefined;
+  if (!MACHINE_BUTTON_ID.test(buttonId)) return undefined;
+  if (buttonId.includes(":") || /^(btn_|hsn_|opt_)/.test(buttonId)) return buttonId;
+  return undefined;
+}
+
 function captionOf(value: unknown): string {
   if (!isRecord(value) || typeof value.caption !== "string") {
     return "";
@@ -155,7 +169,9 @@ function parseContent(message: Record<string, unknown>): InboundContent | null {
     case "button": {
       const button = isRecord(message.button) ? message.button : null;
       const body = button && typeof button.text === "string" ? button.text.trim() : "";
-      return body ? { kind: "text", body } : null;
+      const payloadRaw = button && typeof button.payload === "string" ? button.payload.trim() : "";
+      const buttonPayload = interactiveButtonPayload(payloadRaw, body);
+      return body || buttonPayload ? { kind: "text", body: body || payloadRaw, buttonPayload } : null;
     }
     case "interactive": {
       const interactive = isRecord(message.interactive) ? message.interactive : null;
@@ -163,10 +179,7 @@ function parseContent(message: Record<string, unknown>): InboundContent | null {
       const id = reply && typeof reply.id === "string" ? reply.id.trim() : "";
       const title = reply && typeof reply.title === "string" ? reply.title.trim() : "";
       const display = title || id || "Interactive reply";
-      const buttonPayload =
-        title && id && id !== title && (/^(btn_|hsn_|opt_)/.test(id) || (/:/.test(id) && /^(confirm_|cancel_|why_|send_pdf|edit_|skip_|change_|enter_|no_gst)/.test(id)))
-          ? id
-          : undefined;
+      const buttonPayload = interactiveButtonPayload(id, title);
       return { kind: "text", body: display, buttonPayload };
     }
     case "location":

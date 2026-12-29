@@ -4,7 +4,7 @@ import { prisma } from "@/lib/db";
 import { normalizePhone } from "@/lib/phone";
 import { fieldError, loginSchema } from "@/lib/validators";
 import { openSession, toSessionView, verifyPassword } from "@/server/auth";
-import { handle, jsonError } from "@/server/http";
+import { handle, jsonError, tooMany } from "@/server/http";
 
 export async function POST(request: Request) {
   return handle(async () => {
@@ -13,6 +13,10 @@ export async function POST(request: Request) {
       return jsonError(fieldError(parsed.error), 400);
     }
     const identifier = parsed.data.email.trim();
+    // Ten tries in ten minutes per address and per account: enough for a
+    // person who forgot their password, not for guessing one.
+    const limited = tooMany(request, "login", 10, 10 * 60_000, identifier);
+    if (limited) return limited;
     let email = identifier.toLowerCase();
     if (!identifier.includes("@")) {
       // Customers can sign in with the WhatsApp number linked to their account.

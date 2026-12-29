@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the Practiq collections routine every Monday morning
+
+[Timer]
+# 04:30 UTC is 10:00 in India.
+OnCalendar=Mon *-*-* 04:30:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

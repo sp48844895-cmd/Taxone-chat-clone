@@ -28,13 +28,19 @@ rsync -a \
 
 cp -R "$ROOT/public" "$ROOT/package.json" "$ROOT/package-lock.json" "$ROOT/prisma" "$ROOT/next.config.ts" "$STAGE/"
 
+# Ship Easy Tally code only. data, Saved Invoices and Trash are this machine's
+# own books: packing them would overwrite the server's with a developer copy.
 rsync -a \
   --exclude node_modules \
   --exclude dist \
+  --exclude '/data' \
+  --exclude '/Saved Invoices' \
+  --exclude '/Trash' \
   "$ROOT/easy-tally/" "$STAGE/easy-tally/"
 
 mkdir -p "$STAGE/scripts/deploy"
-cp "$ROOT/scripts/deploy/aws-remote-deploy.sh" "$ROOT/scripts/deploy/taxone-easy-tally-api.service" "$ROOT/scripts/deploy/taxone.service" "$STAGE/scripts/deploy/"
+cp "$ROOT/scripts/deploy/aws-remote-deploy.sh" "$ROOT/scripts/deploy/taxone-easy-tally-api.service" "$ROOT/scripts/deploy/taxone.service" \
+  "$ROOT/scripts/deploy/taxone-collections.service" "$ROOT/scripts/deploy/taxone-collections.timer" "$STAGE/scripts/deploy/"
 mkdir -p "$STAGE/scripts"
 cp "$ROOT/scripts/start-with-easy-tally.sh" "$ROOT/scripts/sync-workspaces-to-json.mjs" "$STAGE/scripts/"
 
@@ -43,6 +49,10 @@ MANIFEST="$OUT_DIR/last-release.env"
 {
   echo "TAG=$TAG"
   echo "REL=$REL"
-  echo "SHA=$(sha256sum "$REL" | cut -c1-16)"
+  if command -v sha256sum >/dev/null 2>&1; then
+    echo "SHA=$(sha256sum "$REL" | cut -c1-16)"
+  else
+    echo "SHA=$(shasum -a 256 "$REL" | cut -c1-16)"
+  fi
   echo "BUILD_ID=$(cat "$ROOT/.next/BUILD_ID")"
 } | tee "$MANIFEST"

@@ -4,7 +4,7 @@ import { z } from "zod";
 import { stockItemSchema } from "@/lib/stock/schema";
 import { fieldError } from "@/lib/validators";
 import { viewerFrom } from "@/server/access";
-import { handle, jsonError, requireAuth } from "@/server/http";
+import { handle, jsonError, requireAuth, requireStaff } from "@/server/http";
 import { createItem, exportStock, listStock } from "@/server/stock";
 
 const createSchema = stockItemSchema.extend({ clientId: z.string().min(1) });
@@ -40,7 +40,7 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   return handle(async () => {
-    const auth = await requireAuth();
+    const auth = await requireStaff();
     if (!auth.ok) return auth.response;
     const parsed = createSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) return jsonError(fieldError(parsed.error), 400);

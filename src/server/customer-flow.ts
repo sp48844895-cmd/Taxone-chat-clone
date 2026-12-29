@@ -8,8 +8,11 @@ import "@/server/ai-usage-store";
 import { prisma } from "@/lib/db";
 import { postingKey } from "@/lib/books/helpers";
 import { isUniqueViolation } from "@/server/errors";
-import { allocateBillsFifo, buildDoubleEntry, explainVoucherInPlainHindi, formatDoubleEntryLines, validateVoucherInvariants, type DoubleEntryResult } from "@/lib/accounting/engine";
-import { isCasualConversationMessage, matchExactControlCommand, routeMessageWithTools } from "@/lib/ai/router";
+import type { Prisma, WriteIntent } from "@prisma/client";
+
+import { allocateBillsFifo, buildDoubleEntry, explainVoucherInPlainHindi, formatDoubleEntryLines, toPaise, validateVoucherInvariants, type DoubleEntryResult } from "@/lib/accounting/engine";
+import { matchExpenseHead } from "@/lib/accounting/hinglish";
+import { isCasualConversationMessage, matchExactControlCommand } from "@/lib/ai/router";
 import { exactControl, liveAiConfigured, parseButtonAction, understandLiveTurn } from "@/lib/ai/live-turn";
 import { wordQuestion } from "@/lib/ai/ask-wording";
 import { retrieveRagContext } from "@/lib/ai/rag";
@@ -27,6 +30,7 @@ import { unitOf } from "@/lib/stock/match";
 import { runFixedBusinessMetric, type FixedMetricName } from "@/server/metrics";
 import { captureServerError } from "@/server/monitoring";
 import { checkRbacPermission, listWhatsAppRoles, parseRoleCommand, resolveWhatsAppRole, upsertWhatsAppRole, type WhatsAppRoleValue } from "@/server/rbac";
+import { issueVoucherNumber } from "@/server/ledger/post";
 import { checkWorkspaceWriteGuard, createReversalVoucher, DRAFT_TTL_MS, learnPartyDefault, loadPartyDefault, logMisparse } from "@/server/phase3-trust";
 import { validatePartyGstin } from "@/lib/accounting/states";
 import {
@@ -57,6 +61,7 @@ import {
   type AskField,
   type EntryDraft,
   type Extraction,
+  ruleExtract,
 } from "@/lib/desk/nlu";
 import { understandMessage } from "@/lib/desk/nlu-ai";
 import { applyPartyMatchToDraft, parsePartyButton, partyChoiceButtons } from "@/lib/desk/party-draft";
@@ -64,7 +69,16 @@ import { matchParty, partyUpdates, pickParty, wantsOverwrite, type PartyRecord }
 import { formatPhone, normalizePhone } from "@/lib/phone";
 import { isAffirmativeConfirm, isNegativeCancel } from "@/lib/desk/confirm";
 import { BOT_GREETING, BOT_UNSURE } from "@/lib/whatsapp/bot-messages";
-import { botReply, botReplyWithButtons } from "@/server/bot-reply";
+import { botReply, botReplyWithButtons, outsideCollection } from "@/server/bot-reply";
+import { decideIntent, dryRunGuards, holdForApproval, listIntents, needsApproval, notifyApprovers, tellRequester } from "@/server/intents";
+import { parseApprovalCommand, type ApprovalCommand } from "@/lib/intents/guards";
+import { can } from "@/lib/permissions";
+import { aiGate } from "@/server/credits";
+import { ChatError } from "@/server/errors";
+import { parseInviteCommand } from "@/lib/intents/team-commands";
+import { parseCollectionCommand, type CollectionCommand } from "@/lib/collections/ageing";
+import { cancelBatch, prepareBatch, sendBatch } from "@/server/collections";
+import { createLinkCode } from "@/server/team-link";
 import { cancelOpenIntake, continueOpenIntake, postIntake, sendSelfServiceReport } from "@/server/desk-flow";
 import { answerBooksQuestion, handlePdfRequest, isPdfRequest, sendVoucherInvoice } from "@/server/books-question";
 import { handleBatchText, isBatchIntake } from "@/server/media-flow";
@@ -88,10 +102,18 @@ import {
   isStockAddMessage,
   readPendingEdit,
 } from "@/lib/desk/items";
+import { ensureMemberThread, loadConversationClient, threadOf } from "@/server/conversation";
 
 type CustomerClient = NonNullable<Awaited<ReturnType<typeof loadClient>>>;
 
 const INTAKE_MS = DRAFT_TTL_MS;
+
+/**
+ * Below the AI turn, messages are read by rules alone. With the AI on, the
+ * AI turn has already handled everything except plain commands; with it off,
+ * rules are all there is. Either way no second model is asked.
+ */
+const RULES_ONLY = { apiKey: "", mode: "mock", model: "", timeoutMs: 0 };
 const ENTRY_INTENTS = new Set(["sale", "purchase", "payment", "receipt", "contra", "credit_note", "debit_note", "journal", "clarify_reply"]);
 
 /** Personal income/expense tracker (not formal receipt/payment vouchers). Off by default for business WhatsApp. */
@@ -108,8 +130,9 @@ function unsureText(body: string): string {
   return BOT_UNSURE;
 }
 
+/** The books client with the sender's phone and thread laid over it (see conversation.ts). */
 async function loadClient(workspaceId: string, clientId: string) {
-  return prisma.client.findFirst({ where: { id: clientId, workspaceId } });
+  return loadConversationClient(workspaceId, clientId);
 }
 
 async function openIntake(clientId: string) {
@@ -121,7 +144,7 @@ async function openIntake(clientId: string) {
 
 async function recentHistory(client: CustomerClient) {
   const rows = await prisma.message.findMany({
-    where: { clientId: client.id, type: "TEXT" },
+    where: { clientId: threadOf(client), type: "TEXT" },
     orderBy: { createdAt: "desc" },
     take: 7,
     select: { direction: true, body: true },
@@ -150,7 +173,7 @@ export async function handleCustomerText(
   clientId: string,
   body: string,
   waMessageId?: string,
-  options: { isVoiceTranscript?: boolean } = {},
+  options: { isVoiceTranscript?: boolean; skipLive?: boolean } = {},
 ): Promise<void> {
   if (!aiUsageContext()) return withAiUsageContext({ workspaceId, clientId }, () => handleCustomerText(workspaceId, clientId, body, waMessageId, options));
   const client = await loadClient(workspaceId, clientId);
@@ -158,7 +181,16 @@ export async function handleCustomerText(
     return;
   }
   const userRole: WhatsAppRoleValue = await resolveWhatsAppRole(client.workspaceId, client.phone);
-  const earlyIntake = await openIntake(client.id);
+  let earlyIntake = await openIntake(threadOf(client));
+  if (earlyIntake && readPartyAdd(earlyIntake.parsed)) {
+    if (await handlePartyAddReply(client, earlyIntake, body)) return;
+    // Not an answer to the party card: the card is dropped, carry on.
+    earlyIntake = null;
+  }
+  if (/^party_add_(yes|no):/.test(body.trim())) {
+    await botReply(client, "Ye party pehle hi save ya cancel ho chuki hai.", false);
+    return;
+  }
   if (earlyIntake && isStockMultiBatchIntake(earlyIntake.parsed)) {
     const outcome = await handleStockIntake(client, earlyIntake, body, undefined, waMessageId);
     if (outcome !== "unrelated") return;
@@ -171,9 +203,45 @@ export async function handleCustomerText(
   if (multiStockMsg && multiStockMsg.specs.length >= 2) {
     if (await handleStockText(client, body)) return;
   }
-  if (liveAiConfigured() && !parseRoleCommand(body)) {
-    const userRoleLive = await resolveWhatsAppRole(client.workspaceId, client.phone);
-    if (await handleLiveAiTurn(client, body, waMessageId, userRoleLive, Boolean(options.isVoiceTranscript))) return;
+  // Out of credits (and enforcement is on): the rules take over for free.
+  const gate = liveAiConfigured() && !options.skipLive ? await aiGate(client.workspaceId) : null;
+  if (gate?.notice) await botReply(client, gate.notice, false);
+  if (gate && !gate.allowed) {
+    const usage = aiUsageContext();
+    if (usage) usage.blocked = true;
+  }
+  if (gate?.allowed && !parseRoleCommand(body) && !parseInviteCommand(body) && !parseCollectionCommand(body) && !parseApprovalCommand(body) && !(!earlyIntake && ruleOwnsMessage(body))) {
+    const handled = await handleLiveAiTurn(client, body, waMessageId, userRole, Boolean(options.isVoiceTranscript));
+    if (handled === true) return;
+    // The AI recognised a command the rules carry out (undo, add party,
+    // reminder): run it through them in its plain form.
+    if (handled && handled.reroute !== body) {
+      return handleCustomerText(workspaceId, clientId, handled.reroute, waMessageId, { ...options, skipLive: true });
+    }
+  }
+  const approvalCmd = parseApprovalCommand(body);
+  if (approvalCmd) {
+    await handleApprovalCommand(client, approvalCmd, userRole);
+    return;
+  }
+  const collectionCmd = parseCollectionCommand(body);
+  if (collectionCmd) {
+    await handleCollectionCommand(client, collectionCmd, userRole);
+    return;
+  }
+  const inviteCmd = parseInviteCommand(body);
+  if (inviteCmd) {
+    if (!can({ via: "whatsapp", role: userRole }, "team.manage")) {
+      await botReply(client, "🔒 Team me kisi ko jodna sirf Owner kar sakte hain.", false);
+      return;
+    }
+    const code = await createLinkCode(client.workspaceId, inviteCmd.role, client.phone);
+    await botReply(
+      client,
+      "👥 " + (inviteCmd.role === "STAFF" ? "Staff" : "Accountant") + " ke liye code: *" + code + "*\n\nUnhe bolein ki apne WhatsApp se isi number par ye bhejein:\n*join " + code + "*\n\nCode 24 ghante chalega aur ek hi baar use hoga.",
+      false,
+    );
+    return;
   }
   const roleCmd = parseRoleCommand(body);
   if (roleCmd) {
@@ -189,10 +257,11 @@ export async function handleCustomerText(
       return;
     }
     const saved = await upsertWhatsAppRole(client.workspaceId, roleCmd.phone, roleCmd.role);
+    if (roleCmd.role !== "OWNER") await ensureMemberThread(client.workspaceId, saved.phone);
     await botReply(client, "✅ Role update ho gaya: *" + saved.phone + "* → *" + saved.role + "*", false);
     return;
   }
-  let intake = earlyIntake ?? (await openIntake(client.id));
+  let intake = earlyIntake ?? (await openIntake(threadOf(client)));
 
   const cancelConfirm = intake ? readCancelConfirm(intake.parsed) : null;
   if (intake && cancelConfirm) {
@@ -411,35 +480,6 @@ export async function handleCustomerText(
     }
   }
   if (!draft) {
-    const routerSettings = aiSettingsFromEnv();
-    if (aiEnabled(routerSettings) && routerSettings.apiKey) {
-      const [partyRowsAi, itemRowsAi, recentVouchersAi] = await Promise.all([
-        prisma.party.findMany({ where: { clientId: client.id }, select: { name: true }, orderBy: { createdAt: "desc" }, take: 30 }),
-        prisma.stockItem.findMany({ where: { clientId: client.id }, select: { name: true, unit: true, salePrice: true, openingStock: true }, orderBy: { createdAt: "desc" }, take: 30 }),
-        prisma.voucherDraft.findMany({ where: { clientId: client.id, status: { not: "CANCELLED" } }, orderBy: { createdAt: "desc" }, take: 3, select: { kind: true, partyLedger: true, amount: true, voucherDate: true } }),
-      ]);
-      const liveContext = [
-        "Business: " + (client.name || "Customer") + (client.businessState ? " (" + client.businessState + ")" : ""),
-        "User Role: " + userRole,
-        "Today: " + new Date().toISOString().slice(0, 10),
-        partyRowsAi.length ? "Known parties: " + partyRowsAi.map((p) => p.name).join(", ") : "",
-        itemRowsAi.length ? "Known stock items: " + itemRowsAi.map((i) => i.name + " (" + i.unit + ")").join(", ") : "",
-        recentVouchersAi.length ? "Last 3 entries: " + recentVouchersAi.map((v) => v.kind + " " + v.partyLedger + " Rs " + v.amount + " on " + v.voucherDate).join(" | ") : "",
-      ].filter(Boolean).join("\n");
-      const routed = await routeMessageWithTools({
-        message: body,
-        liveContext,
-        apiKey: routerSettings.apiKey,
-        isVoiceTranscript: options.isVoiceTranscript,
-        hasActiveDraft: false,
-      });
-      if (routed.ok) {
-        const handled = await dispatchAiRouterTool(client, routed.tool, body, userRole, new Date());
-        if (handled) return;
-      } else {
-        captureServerError(new Error(routed.error), { workspaceId: client.workspaceId, wamid: waMessageId, stage: "ai_router_fallback", model: routed.model, tier: routed.tier });
-      }
-    }
     if (isCasualConversationMessage(body)) {
       await botReply(client, unsureText(body), false);
       return;
@@ -465,7 +505,7 @@ export async function handleCustomerText(
     knownItemDetails: wsCtx.stockItems,
     knownUnits: wsCtx.units,
     ragSnippets: wsCtx.ragSnippets,
-  });
+  }, { settings: RULES_ONLY });
   const knownItems = itemRows.map((i) => i.name);
   if (understood.error) {
     console.warn("[nlu] fell back to rules:", understood.error);
@@ -501,11 +541,11 @@ export async function handleCustomerText(
       await botReply(client, "Cancel karne ke liye koi active voucher nahi mila.", false);
       return;
     }
-    await prisma.intake.updateMany({ where: { clientId: client.id, status: { in: ["CONFIRM", "ASKING"] } }, data: { status: "CANCELLED" } });
+    await prisma.intake.updateMany({ where: { clientId: threadOf(client), status: { in: ["CONFIRM", "ASKING"] } }, data: { status: "CANCELLED" } });
     await prisma.intake.create({
       data: {
         workspaceId: client.workspaceId,
-        clientId: client.id,
+        clientId: threadOf(client),
         raw: body,
         parsed: {
           cancelLastEntry: true,
@@ -545,7 +585,7 @@ export async function handleCustomerText(
     return;
   }
   if (intent === "add_client") {
-    await saveParty(
+    await proposeParty(
       client,
       {
         name: extraction.party ?? "",
@@ -554,6 +594,7 @@ export async function handleCustomerText(
         email: extraction.email ?? "",
       },
       wantsOverwrite(body),
+      body,
     );
     return;
   }
@@ -563,7 +604,7 @@ export async function handleCustomerText(
     }
   }
   if (intent === "report") {
-    await sendReport(client, body, extraction);
+    await sendReport(client, body, extraction, userRole);
     return;
   }
   if (draft && intake) {
@@ -618,7 +659,7 @@ export async function handleCustomerText(
   ) {
     const next = applyExtraction(emptyEntryDraft(body.slice(0, 500)), extraction, now, knownItems);
     const created = await prisma.intake.create({
-      data: { workspaceId: client.workspaceId, clientId: client.id, raw: body, parsed: next, status: "ASKING", expiresAt: new Date(Date.now() + INTAKE_MS) },
+      data: { workspaceId: client.workspaceId, clientId: threadOf(client), raw: body, parsed: next, status: "ASKING", expiresAt: new Date(Date.now() + INTAKE_MS) },
     });
     await ask(client, created.id, next);
     return;
@@ -744,7 +785,7 @@ function knownDraftFacts(draft: EntryDraft): string {
 async function naturalQuestionText(client: CustomerClient, draft: EntryDraft, question: { field: AskField; text: string }, preface: string): Promise<string> {
   if (!liveAiConfigured() || STRUCTURED_ASK_FIELDS.has(question.field)) return question.text;
   const recent = await prisma.message.findMany({
-    where: { clientId: client.id },
+    where: { clientId: threadOf(client) },
     select: { direction: true, body: true },
     orderBy: { createdAt: "desc" },
     take: 6,
@@ -798,7 +839,7 @@ async function ask(client: CustomerClient, intakeId: string, draft: EntryDraft, 
   const parties = await listParties(client);
   const matched = applyPartyMatchToDraft(enrichedDraft, parties);
   draft = matched.draft;
-  let question = matched.needsChoice
+  const question = matched.needsChoice
     ? { field: "partyChoice" as AskField, text: partyChoiceText(draft) }
     : nextQuestion(draft);
   const next: EntryDraft = { ...draft, asking: question?.field ?? "" };
@@ -948,9 +989,9 @@ export async function startDraftEntry(workspaceId: string, clientId: string, dra
   if (!client) {
     return;
   }
-  await prisma.intake.updateMany({ where: { clientId: client.id, status: "ASKING" }, data: { status: "CANCELLED" } });
+  await prisma.intake.updateMany({ where: { clientId: threadOf(client), status: "ASKING" }, data: { status: "CANCELLED" } });
   const created = await prisma.intake.create({
-    data: { workspaceId: client.workspaceId, clientId: client.id, raw: draft.raw.slice(0, 500), parsed: draft, status: "ASKING", expiresAt: new Date(Date.now() + INTAKE_MS) },
+    data: { workspaceId: client.workspaceId, clientId: threadOf(client), raw: draft.raw.slice(0, 500), parsed: draft, status: "ASKING", expiresAt: new Date(Date.now() + INTAKE_MS) },
   });
   await ask(client, created.id, draft, preface);
 }
@@ -1078,7 +1119,176 @@ async function blockingInvariantError(client: CustomerClient, result: DoubleEntr
 
 const ALREADY_SAVED_TEXT = "Ye entry pehle hi save ho chuki hai, dobara nahi hui.";
 
-async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryDraft, waMessageId?: string, userRole: WhatsAppRoleValue = "OWNER") {
+const GUARD_KIND: Record<string, string> = {
+  sale: "SALES",
+  purchase: "PURCHASE",
+  payment: "PAYMENT",
+  receipt: "RECEIPT",
+  contra: "CONTRA",
+  credit_note: "CREDIT_NOTE",
+  debit_note: "DEBIT_NOTE",
+  journal: "JOURNAL",
+};
+
+/**
+ * Runs the money guards on a confirmed draft. When they hold it for someone
+ * else, the draft is parked as a write intent, the approvers are told, and
+ * the sender is told it is waiting. Returns true when the entry was held.
+ */
+async function holdIfGuarded(client: CustomerClient, intakeId: string, draft: EntryDraft, userRole: WhatsAppRoleValue, waMessageId?: string): Promise<boolean> {
+  const actor = { via: "whatsapp" as const, role: userRole };
+  const total = totals(draft).total;
+  const kind = draft.kind === "payment" && matchExpenseHead(draft.party) ? "EXPENSE" : GUARD_KIND[draft.kind] ?? draft.kind.toUpperCase();
+  const entry = { kind, party: draft.party, amountPaise: toPaise(total), date: draft.date, invoiceNo: draft.invoiceNo || undefined };
+  const { hits } = await dryRunGuards(client.id, entry);
+  if (!needsApproval(actor, hits)) return false;
+  const summary = [
+    (GUARD_KIND[draft.kind] ?? draft.kind).replace("_", " ") + " · " + (draft.party || "—"),
+    "Amount: ₹" + total.toLocaleString("en-IN", { maximumFractionDigits: 2 }) + (draft.gstRate ? " (GST " + draft.gstRate + "%)" : ""),
+    "Date: " + draft.date + (draft.invoiceNo ? " · No: " + draft.invoiceNo : "") + (draft.mode ? " · " + draft.mode : ""),
+  ].join("\n");
+  const { intent, created } = await holdForApproval({
+    workspaceId: client.workspaceId,
+    clientId: client.id,
+    idempotencyKey: "intake:" + intakeId,
+    action: GUARD_KIND[draft.kind] ?? draft.kind.toUpperCase(),
+    summary,
+    entry,
+    payload: { draft, intakeId, waMessageId: waMessageId ?? null } as unknown as Prisma.InputJsonValue,
+    hits,
+    intakeId,
+    waMessageId,
+    requestedBy: { phone: client.phone, name: client.senderName, role: userRole },
+  });
+  await prisma.intake.updateMany({ where: { id: intakeId, status: { in: ["CONFIRM", "ASKING"] } }, data: { status: "REVIEW" } });
+  if (!created) {
+    await botReply(client, "⏳ Ye entry pehle hi approval ke liye bheji ja chuki hai (#" + intent.seq + ", " + intent.status.toLowerCase() + ").", false);
+    return true;
+  }
+  const told = await notifyApprovers(intent);
+  await botReply(
+    client,
+    [
+      "⏳ Entry abhi save nahi hui — approval ke liye bheji gayi hai (#" + intent.seq + ").",
+      ...hits.map((hit) => "• " + hit.message),
+      told > 0 ? "Owner/Accountant ko WhatsApp par bhej diya hai. Approve hote hi save ho jayegi aur aapko message aayega." : "Ye desk ke Approvals me dikhegi. Approve hote hi save ho jayegi.",
+    ].join("\n"),
+  );
+  return true;
+}
+
+/** Writes an approved entry to the books, with the approver's authority. */
+export async function applyEntryIntent(intent: WriteIntent): Promise<{ voucherId: string | null }> {
+  const payload = intent.payload as unknown as { draft: EntryDraft; intakeId: string; waMessageId?: string | null };
+  const client = await loadClient(intent.workspaceId, intent.clientId);
+  if (!client || !payload?.draft || !payload.intakeId) throw new Error("The saved entry could not be read.");
+  const startedAt = new Date();
+  await prisma.intake.updateMany({ where: { id: payload.intakeId, status: "REVIEW" }, data: { status: "CONFIRM", expiresAt: new Date(Date.now() + INTAKE_MS) } });
+  // The save replies in the requester's chat, so it must not be folded into
+  // the approver's reply when the approval came in on WhatsApp.
+  await outsideCollection(() =>
+    withAiUsageContext({ workspaceId: intent.workspaceId, clientId: intent.clientId }, () =>
+      saveEntry(client, payload.intakeId, payload.draft, payload.waMessageId ?? undefined, "OWNER", { intentId: intent.id }),
+    ),
+  );
+  const intake = await prisma.intake.findUnique({ where: { id: payload.intakeId }, select: { status: true } });
+  if (intake?.status !== "POSTED") {
+    await prisma.intake.updateMany({ where: { id: payload.intakeId, status: { in: ["CONFIRM", "ASKING"] } }, data: { status: "REVIEW" } });
+    throw new Error("The entry was not saved. The reason was sent in the requester's chat.");
+  }
+  const voucher = await prisma.voucherDraft.findFirst({ where: { clientId: client.id, createdAt: { gte: startedAt } }, orderBy: { createdAt: "asc" }, select: { id: true } });
+  return { voucherId: voucher?.id ?? null };
+}
+
+/**
+ * Payment reminders from WhatsApp. "reminders" lists who would be reminded
+ * and stores the list; nothing goes out until "send reminders <number>".
+ */
+async function handleCollectionCommand(client: CustomerClient, command: CollectionCommand, userRole: WhatsAppRoleValue): Promise<void> {
+  if (!can({ via: "whatsapp", role: userRole }, "entry.approve")) {
+    await botReply(client, "🔒 Payment reminders sirf Owner ya Accountant bhej sakte hain.", false);
+    return;
+  }
+  const money = (paise: number | bigint) => "₹" + (Number(paise) / 100).toLocaleString("en-IN", { maximumFractionDigits: 2 });
+  try {
+    if (command.action === "prepare") {
+      const batch = await prepareBatch(client.workspaceId, client.id, client.senderName);
+      const skipped = batch.skipped.slice(0, 6).map((row) => "• " + row.party + " — " + row.reason);
+      if (batch.reminders.length === 0) {
+        await botReply(client, ["Abhi kisi ko reminder bhejne layak nahi hai.", ...(skipped.length ? ["", "Kyun nahi:", ...skipped] : []), "", "Reminder sirf un parties ko jaata hai jinhone WhatsApp reminder ke liye haan kaha ho (desk par Collections me on karein)."].join("\n"), false);
+        return;
+      }
+      await botReply(
+        client,
+        [
+          "📨 Payment reminders #" + batch.seq + " — " + batch.reminders.length + " parties, total " + money(batch.totalPaise),
+          ...batch.reminders.slice(0, 15).map((row) => "• " + row.partyName + " — " + money(row.amountPaise) + " (" + row.daysOverdue + " din)"),
+          ...(batch.reminders.length > 15 ? ["… aur " + (batch.reminders.length - 15)] : []),
+          ...(skipped.length ? ["", "Inhe nahi jayega:", ...skipped] : []),
+          "",
+          "Abhi kuch nahi bheja. Bhejne ke liye: *send reminders " + batch.seq + "*",
+          "Chhodne ke liye: *cancel reminders " + batch.seq + "*",
+        ].join("\n"),
+        false,
+      );
+      return;
+    }
+    if (command.action === "cancel") {
+      const done = await cancelBatch(client.workspaceId, { seq: command.seq }, client.senderName, [client.id]);
+      await botReply(client, done ? "Theek hai, reminders #" + command.seq + " cancel. Kuch nahi bheja." : "#" + command.seq + " pehle hi bheja ya cancel ho chuka hai.", false);
+      return;
+    }
+    const result = await sendBatch(client.workspaceId, { seq: command.seq }, client.senderName, [client.id]);
+    await botReply(client, "✅ Reminders #" + result.seq + ": " + result.sent + " bheje" + (result.skipped ? ", " + result.skipped + " chhode (ab due nahi / mana kiya)" : "") + (result.failed ? ", " + result.failed + " fail hue" : "") + ".", false);
+  } catch (error) {
+    await botReply(client, error instanceof ChatError ? error.message : "Reminders abhi nahi ho paye. Thodi der baad dobara try karein.", false);
+    if (!(error instanceof ChatError)) throw error;
+  }
+}
+
+/** Handles "approve 42", "reject 42 reason", the approval buttons and "pending approvals". */
+async function handleApprovalCommand(client: CustomerClient, command: ApprovalCommand, userRole: WhatsAppRoleValue): Promise<void> {
+  const actor = { via: "whatsapp" as const, role: userRole };
+  if (!can(actor, "entry.approve")) {
+    await botReply(client, "🔒 Approve ya reject sirf Owner ya Accountant kar sakte hain.", false);
+    return;
+  }
+  if (command.action === "list") {
+    const pending = await listIntents(client.workspaceId, { status: "pending", take: 10 });
+    if (!pending.length) {
+      await botReply(client, "✅ Koi approval pending nahi hai.", false);
+      return;
+    }
+    await botReply(
+      client,
+      ["Pending approvals (" + pending.length + "):", ...pending.map((row) => "#" + row.seq + " · " + row.action + " · " + (row.party || "—") + " · ₹" + Number(row.amount).toLocaleString("en-IN") + " · " + row.requestedBy + (row.status === "FAILED" ? " (failed)" : "")), "", "Reply: approve <number>  ya  reject <number> <reason>"].join("\n"),
+      false,
+    );
+    return;
+  }
+  const result = await decideIntent({
+    workspaceId: client.workspaceId,
+    seq: command.seq,
+    decision: command.action,
+    note: command.note,
+    by: { actor, phone: client.phone, name: client.senderName },
+    apply: applyEntryIntent,
+  });
+  if (!result.ok) {
+    await botReply(client, (result.reason === "apply_failed" ? "⚠️ " : "") + result.message, false);
+    return;
+  }
+  const intent = result.intent;
+  if (intent.status === "REJECTED") {
+    await botReply(client, "❌ #" + intent.seq + " reject kar diya. Entry save nahi hui.", false);
+    await tellRequester(intent, "❌ Aapki entry #" + intent.seq + " (" + intent.action + " · " + (intent.party || "—") + ") reject hui" + (intent.decisionNote ? ": " + intent.decisionNote : ".") + " Kuch save nahi hua.");
+    return;
+  }
+  await botReply(client, "✅ #" + intent.seq + " approve ho gaya aur books me save ho gaya.", false);
+  await tellRequester(intent, "✅ Aapki entry #" + intent.seq + " " + (client.senderName || "Owner") + " ne approve kar di.");
+}
+
+async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryDraft, waMessageId?: string, userRole: WhatsAppRoleValue = "OWNER", approved?: { intentId: string }) {
   if (draft.partyChoices.length || draft.asking === "partyChoice") {
     await ask(client, intakeId, draft);
     return;
@@ -1087,10 +1297,9 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
     await ask(client, intakeId, draft);
     return;
   }
-  const confirmTotals = totals(draft);
-  const confirmPerm = checkRbacPermission(userRole, "confirm_entry", { amountInr: confirmTotals.total });
-  if (!confirmPerm.allowed) {
-    await botReply(client, confirmPerm.reason || "🔒 High-value entry confirm karne ke liye Owner ya Accountant approval chahiye.", false);
+  // An entry that trips a money guard waits for an approver instead of being
+  // refused. Once approved it comes back through here with `approved` set.
+  if (!approved && (await holdIfGuarded(client, intakeId, draft, userRole, waMessageId))) {
     return;
   }
   const guard = await checkWorkspaceWriteGuard(client.workspaceId, draft.date);
@@ -1109,8 +1318,7 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
       await botReply(client, invalid, false);
       return;
     }
-    const count = await prisma.voucherDraft.count({ where: { clientId: client.id, kind: "CONTRA" } });
-    const number = "CNT-" + String(count + 1).padStart(4, "0");
+    const number = await issueVoucherNumber(client.id, "CONTRA", "CNT-");
     const voucher = await postVoucherAtomically({
       data: {
         workspaceId: client.workspaceId,
@@ -1182,8 +1390,7 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
       await botReply(client, invalid, false);
       return;
     }
-    const count = await prisma.voucherDraft.count({ where: { clientId: client.id, kind } });
-    const number = (kind === "CREDIT_NOTE" ? "CN-" : "DN-") + String(count + 1).padStart(4, "0");
+    const number = await issueVoucherNumber(client.id, kind, kind === "CREDIT_NOTE" ? "CN-" : "DN-");
     const voucher = await postVoucherAtomically({
       data: {
         workspaceId: client.workspaceId,
@@ -1254,8 +1461,7 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
       await botReply(client, invalid, false);
       return;
     }
-    const count = await prisma.voucherDraft.count({ where: { clientId: client.id, kind: "JOURNAL" } });
-    const number = "JRN-" + String(count + 1).padStart(4, "0");
+    const number = await issueVoucherNumber(client.id, "JOURNAL", "JRN-");
     const voucher = await postVoucherAtomically({
       data: {
         workspaceId: client.workspaceId,
@@ -1321,7 +1527,6 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
     return;
   }
   const kind = draft.kind === "purchase" ? "PURCHASE" : "SALES";
-  const count = await prisma.voucherDraft.count({ where: { clientId: client.id, kind } });
   const legacy: IntakeDraft = {
     ...emptyDraft(),
     party,
@@ -1330,7 +1535,7 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
     date: draft.date,
     amount: t.total.toFixed(2),
     gstRate: String(draft.gstRate ?? 0),
-    invoiceNo: draft.invoiceNo || (kind === "PURCHASE" ? "PUR-" : "SAL-") + String(count + 1).padStart(4, "0"),
+    invoiceNo: draft.invoiceNo || (await issueVoucherNumber(client.id, kind, kind === "PURCHASE" ? "PUR-" : "SAL-")),
     kind,
     payment: mode,
   };
@@ -1379,17 +1584,52 @@ async function saveEntry(client: CustomerClient, intakeId: string, draft: EntryD
 }
 
 const NEW_REPORTS = new Set<AccountingReportKind>([
-  "daybook", "cash_balance", "bank_balance", "party_ledger", "receivables", "payables", "stock", "profit_loss", "balance_sheet", "gst_summary",
+  "daybook", "cash_balance", "bank_balance", "party_ledger", "receivables", "payables", "stock", "profit_loss", "balance_sheet", "trial_balance", "gst_summary",
 ]);
 
-async function sendReport(client: CustomerClient, body: string, extraction: Extraction) {
+const FINANCIAL_REPORTS = new Set(["profit_loss", "balance_sheet", "trial_balance"]);
+
+/** The refusal text when this role may not see this report, or null when it may. */
+function reportDenied(userRole: WhatsAppRoleValue, kind: string): string | null {
+  if (FINANCIAL_REPORTS.has(kind)) {
+    const perm = checkRbacPermission(userRole, "view_pnl_cashflow");
+    return perm.allowed ? null : perm.reason || "🔒 Ye report sirf Owner ya Accountant dekh sakte hain.";
+  }
+  if (kind === "gst_summary") {
+    const perm = checkRbacPermission(userRole, "view_reports_gst");
+    return perm.allowed ? null : perm.reason || "🔒 GST report sirf Owner ya Accountant dekh sakte hain.";
+  }
+  return null;
+}
+
+/** Intents the rule-based path handles end to end and the AI turn does not. */
+const RULE_OWNED_INTENTS = new Set(["cancel_last_entry", "add_client", "send_reminder"]);
+const RULE_OWNED_REPORTS = new Set(["profit_loss", "balance_sheet", "trial_balance", "gst_summary"]);
+
+/**
+ * True when a message is a plain command the rules already handle fully
+ * (undo, add a party, send a reminder, the financial reports). Those go
+ * straight to the rules in every mode, so they work the same with or
+ * without the AI and cost nothing to understand.
+ */
+function ruleOwnsMessage(body: string): boolean {
+  const extraction = ruleExtract(body, { draft: null, history: [], now: new Date() });
+  return RULE_OWNED_INTENTS.has(extraction.intent) || (extraction.intent === "report" && RULE_OWNED_REPORTS.has(extraction.report_kind ?? ""));
+}
+
+async function sendReport(client: CustomerClient, body: string, extraction: Extraction, userRole: WhatsAppRoleValue = "OWNER") {
   if (extraction.report_kind && NEW_REPORTS.has(extraction.report_kind as AccountingReportKind)) {
+    const denied = reportDenied(userRole, extraction.report_kind);
+    if (denied) {
+      await botReply(client, denied, false);
+      return;
+    }
     const out = await generateAccountingReport({
       clientId: client.id,
       kind: extraction.report_kind as AccountingReportKind,
       text: body,
       party: extraction.party,
-      role: "owner",
+      role: userRole === "STAFF" ? "staff" : userRole === "ACCOUNTANT" ? "accountant" : "owner",
     });
     await botReply(client, out, false);
     return;
@@ -1404,6 +1644,93 @@ async function sendReport(client: CustomerClient, body: string, extraction: Extr
 }
 
 /** "client add ...": adds a party, or fills in details on the matching existing one. */
+type PartyAddDraft = { partyAdd: true; details: PartyDetails; overwrite: boolean };
+
+function readPartyAdd(value: unknown): PartyAddDraft | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const draft = value as Partial<PartyAddDraft>;
+  return draft.partyAdd === true && draft.details && typeof draft.details.name === "string" ? (draft as PartyAddDraft) : null;
+}
+
+/**
+ * Shows the party that is about to be added and waits for a yes. Like every
+ * other entry, a party is never written to the books on the first message.
+ */
+async function proposeParty(client: CustomerClient, details: PartyDetails, overwrite: boolean, raw: string) {
+  if (!details.name || details.name.length < 2) {
+    await botReply(client, "Client/party ka naam bhi likhiye, jaise: client add Ramesh Traders 9876543210 GSTIN 22AAAAA0000A1Z5", false);
+    return;
+  }
+  if (details.gstin) {
+    const check = validatePartyGstin(details.gstin);
+    if (!check.ok) {
+      await botReply(client, "GSTIN galat hai: " + check.error, false);
+      return;
+    }
+    details.gstin = check.gstin;
+  } else {
+    // A GSTIN was typed but could not be read as one: say so, rather than
+    // saving the party without it and leaving the user thinking it is on file.
+    const typed = raw.match(/\bgst(?:in)?(?:\s*(?:no|number))?\b[\s:#-]*([A-Za-z0-9]{4,20})\b/i)?.[1];
+    if (typed && !/^unregistered$/i.test(typed)) {
+      await botReply(client, "GSTIN galat lag raha hai (" + typed.toUpperCase() + "). GSTIN 15 character ka hota hai, jaise 22AAAAA0000A1Z5. Sahi GSTIN ke saath dobara bhejiye, ya bina GSTIN ke.", false);
+      return;
+    }
+  }
+  await prisma.intake.updateMany({ where: { clientId: threadOf(client), status: { in: ["CONFIRM", "ASKING"] } }, data: { status: "CANCELLED" } });
+  const intake = await prisma.intake.create({
+    data: {
+      workspaceId: client.workspaceId,
+      clientId: threadOf(client),
+      raw: raw.slice(0, 500),
+      parsed: { partyAdd: true, details, overwrite } as unknown as Prisma.InputJsonValue,
+      status: "CONFIRM",
+      expiresAt: new Date(Date.now() + INTAKE_MS),
+    },
+  });
+  const card = [
+    "👤 *Party — check karein*",
+    "",
+    "Naam: " + details.name,
+    details.gstin ? "GSTIN: " + details.gstin : "",
+    details.phone ? "Phone: " + formatPhone(details.phone) : "",
+    details.email ? "Email: " + details.email : "",
+    "",
+    "*✅ Save karne ke liye haan likhiye.*",
+    "*❌ Chhodna ho to cancel likhiye.*",
+  ].filter((line, index, all) => line !== "" || (index > 0 && all[index - 1] !== "")).join("\n");
+  await botReplyWithButtons(client, card, [
+    { id: "party_add_yes:" + intake.id, title: "Haan, Save karein" },
+    { id: "party_add_no:" + intake.id, title: "Cancel" },
+  ], { important: false });
+}
+
+/**
+ * Answers to an open "add party" card. Returns true when the message was
+ * that answer. Any other message drops the card and is handled normally.
+ */
+async function handlePartyAddReply(client: CustomerClient, intake: { id: string; parsed: unknown }, body: string): Promise<boolean> {
+  const pending = readPartyAdd(intake.parsed);
+  if (!pending) return false;
+  const button = /^party_add_(yes|no):/.exec(body.trim())?.[1];
+  const control = button ?? exactControl(body) ?? (isAffirmativeConfirm(body) ? "yes" : isNegativeCancel(body) ? "no" : null);
+  if (control === "yes") {
+    const claimed = await prisma.intake.updateMany({ where: { id: intake.id, status: "CONFIRM" }, data: { status: "POSTED" } });
+    if (claimed.count === 0) {
+      await botReply(client, "Ye party pehle hi save ya cancel ho chuki hai.", false);
+      return true;
+    }
+    await saveParty(client, pending.details, pending.overwrite);
+    return true;
+  }
+  await prisma.intake.updateMany({ where: { id: intake.id, status: "CONFIRM" }, data: { status: "CANCELLED" } });
+  if (control === "no") {
+    await botReply(client, "Theek hai, party save nahi ki.", false);
+    return true;
+  }
+  return false;
+}
+
 async function saveParty(client: CustomerClient, details: PartyDetails, overwrite = false) {
   if (!details.name || details.name.length < 2) {
     await botReply(client, "Client/party ka naam bhi likhiye, jaise: client add Ramesh Traders 9876543210 GSTIN 22AAAAA0000A1Z5", false);
@@ -1486,8 +1813,7 @@ async function saveLedger(
   );
   const { pendingBills, netBalance } = await getPartyPendingBills(client.id, party, entry.kind === "RECEIPT" ? "SALES" : "PURCHASE");
   const fifo = pendingBills.length ? allocateBillsFifo(numAmount, pendingBills, extra.reference) : null;
-  const count = await prisma.voucherDraft.count({ where: { clientId: client.id, kind: entry.kind } });
-  const number = (entry.kind === "PAYMENT" ? "PMT-" : "RCT-") + String(count + 1).padStart(4, "0");
+  const number = await issueVoucherNumber(client.id, entry.kind, entry.kind === "PAYMENT" ? "PMT-" : "RCT-");
   let resolvedItems = extra.items?.length ? extra.items : undefined;
   if (!resolvedItems && fifo?.allocations[0]?.voucherNumber) {
     const linkedBill = await prisma.voucherDraft.findFirst({
@@ -1672,8 +1998,8 @@ async function writeStockDraft(client: CustomerClient, intakeId: string | null, 
     await prisma.intake.update({ where: { id: intakeId }, data: { parsed, status, missingField, expiresAt: new Date(Date.now() + INTAKE_MS) } });
     return intakeId;
   }
-  await prisma.intake.updateMany({ where: { clientId: client.id, status: "ASKING" }, data: { status: "CANCELLED" } });
-  const created = await prisma.intake.create({ data: { workspaceId: client.workspaceId, clientId: client.id, raw: raw.slice(0, 500), parsed, status, missingField, expiresAt: new Date(Date.now() + INTAKE_MS) } });
+  await prisma.intake.updateMany({ where: { clientId: threadOf(client), status: "ASKING" }, data: { status: "CANCELLED" } });
+  const created = await prisma.intake.create({ data: { workspaceId: client.workspaceId, clientId: threadOf(client), raw: raw.slice(0, 500), parsed, status, missingField, expiresAt: new Date(Date.now() + INTAKE_MS) } });
   return created.id;
 }
 
@@ -1778,7 +2104,7 @@ async function explainDraft(client: CustomerClient, draft: EntryDraft) {
   await botReply(client, "Ye entry save hone par party ka ledger aur Cash/Bank balance update hoga. Save karne ke liye 'haan' likhein, ya 'nahi'.", false);
 }
 
-async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageId: string | undefined, role: WhatsAppRoleValue, isVoice: boolean): Promise<boolean> {
+async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageId: string | undefined, role: WhatsAppRoleValue, isVoice: boolean): Promise<boolean | { reroute: string }> {
   // 1. Per-message interactive button actions (bound to specific draftId or voucherId)
   const btn = parseButtonAction(body);
   if (btn) {
@@ -1787,7 +2113,7 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
       return true;
     }
     const targetIntake = await prisma.intake.findFirst({
-      where: { id: btn.id, clientId: client.id, status: { in: ["CONFIRM", "ASKING"] } },
+      where: { id: btn.id, clientId: threadOf(client), status: { in: ["CONFIRM", "ASKING"] } },
     });
     if (!targetIntake) {
       await botReply(client, "Ye entry pehle hi save ya cancel ho chuki hai.", false);
@@ -1849,7 +2175,7 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
     await handlePdfRequest(client, body);
     return true;
   }
-  const intake = await openIntake(client.id);
+  const intake = await openIntake(threadOf(client));
   const cancelConfirm = intake ? readCancelConfirm(intake.parsed) : null;
   const stock = intake && isStockIntake(intake.parsed) ? (intake.parsed as StockDraftView) : null;
   const voucher = intake && !stock && !cancelConfirm ? readEntryDraft(intake.parsed) : null;
@@ -1982,6 +2308,12 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
     return true;
   }
 
+  // Commands the rules carry out. Only when no draft is waiting on this
+  // message, so "cancel" for an open draft is never mistaken for undo.
+  if (!intake && turn.intent === "undo") return { reroute: "undo last entry" };
+  if (!intake && turn.intent === "party_add" && turn.party) return { reroute: "party add " + turn.party };
+  if (!intake && turn.intent === "reminder") return { reroute: "payment reminder " + (turn.party ?? "") };
+
   if (turn.action === "cancel") {
     if (intake) await prisma.intake.update({ where: { id: intake.id }, data: { status: "CANCELLED" } });
     await botReply(client, reply || (intake ? "Theek hai, cancel kar diya. Kuch save nahi hua." : "Theek hai. 🙂"), false);
@@ -2043,8 +2375,8 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
       fresh.purchasePurpose = resolvePurchasePurpose({ kind: "purchase", itemName: turn.itemName, fromModel: turn.purchasePurpose, text: body, knownItems: rows.flatMap((i) => [i.name, ...i.aliases]) }) ?? "resale";
     }
     fresh.date = new Date().toISOString().slice(0, 10);
-    await prisma.intake.updateMany({ where: { clientId: client.id, status: "ASKING" }, data: { status: "CANCELLED" } });
-    const created = await prisma.intake.create({ data: { workspaceId: client.workspaceId, clientId: client.id, raw: body.slice(0, 500), parsed: JSON.parse(JSON.stringify(fresh)), status: "ASKING", expiresAt: new Date(Date.now() + INTAKE_MS) } });
+    await prisma.intake.updateMany({ where: { clientId: threadOf(client), status: "ASKING" }, data: { status: "CANCELLED" } });
+    const created = await prisma.intake.create({ data: { workspaceId: client.workspaceId, clientId: threadOf(client), raw: body.slice(0, 500), parsed: JSON.parse(JSON.stringify(fresh)), status: "ASKING", expiresAt: new Date(Date.now() + INTAKE_MS) } });
     await ask(client, created.id, fresh);
     return true;
   }
@@ -2157,9 +2489,14 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
       );
       return true;
     }
-    const allowed = new Set(["cash_balance", "bank_balance", "receivables", "payables", "outstanding", "daybook", "sales", "purchases", "daily_summary", "party_ledger"]);
+    const allowed = new Set(["cash_balance", "bank_balance", "receivables", "payables", "outstanding", "daybook", "sales", "purchases", "daily_summary", "party_ledger", "profit_loss", "balance_sheet", "trial_balance", "gst_summary"]);
+    const denied = reportDenied(role, kind);
+    if (denied) {
+      await botReply(client, denied, false);
+      return true;
+    }
     if (allowed.has(kind) && kind !== "party_ledger") {
-      const summary = await generateAccountingReport({ clientId: client.id, kind: kind as AccountingReportKind, text: "", now: new Date() });
+      const summary = await generateAccountingReport({ clientId: client.id, kind: kind as AccountingReportKind, text: body, now: new Date() });
       await botReply(client, summary, false);
       return true;
     }
@@ -2385,8 +2722,8 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
     let id: string;
     if (voucher && !switching && intake) id = intake.id;
     else {
-      await prisma.intake.updateMany({ where: { clientId: client.id, status: "ASKING" }, data: { status: "CANCELLED" } });
-      const created = await prisma.intake.create({ data: { workspaceId: client.workspaceId, clientId: client.id, raw: body.slice(0, 500), parsed: JSON.parse(JSON.stringify(toAsk)), status: "ASKING", expiresAt: new Date(Date.now() + INTAKE_MS) } });
+      await prisma.intake.updateMany({ where: { clientId: threadOf(client), status: "ASKING" }, data: { status: "CANCELLED" } });
+      const created = await prisma.intake.create({ data: { workspaceId: client.workspaceId, clientId: threadOf(client), raw: body.slice(0, 500), parsed: JSON.parse(JSON.stringify(toAsk)), status: "ASKING", expiresAt: new Date(Date.now() + INTAKE_MS) } });
       id = created.id;
     }
     await ask(client, id, toAsk, reply && turn.action === "clarify" ? reply : "");
@@ -2398,142 +2735,3 @@ async function handleLiveAiTurn(client: CustomerClient, body: string, waMessageI
 }
 
 
-async function dispatchAiRouterTool(
-  client: CustomerClient,
-  tool: { name: string; input: Record<string, unknown> },
-  rawBody: string,
-  userRole: WhatsAppRoleValue,
-  now: Date,
-): Promise<boolean> {
-  const input = tool.input;
-  const today = now.toISOString().slice(0, 10);
-  switch (tool.name) {
-    case "chat_reply": {
-      const reply = String(input.reply ?? "").trim();
-      if (!reply) return false;
-      await botReply(client, reply, false);
-      return true;
-    }
-    case "ask_user": {
-      const missing = String(input.missing_field ?? "other");
-      const question = String(input.question ?? "").trim();
-      const rawOptions = Array.isArray(input.options) ? input.options.map((o) => String(o).trim()).filter(Boolean).slice(0, 3) : [];
-      if (missing === "item_name") {
-        await prisma.intake.updateMany({ where: { clientId: client.id, status: { in: ["CONFIRM", "ASKING"] } }, data: { status: "CANCELLED" } });
-        await prisma.intake.create({
-          data: {
-            workspaceId: client.workspaceId,
-            clientId: client.id,
-            raw: rawBody.slice(0, 500),
-            parsed: { stock: true, action: { op: "add_item", spec: { name: "", unit: "", salePrice: null, purchasePrice: null, opening: null, lowStock: null, hsn: "", gstRate: null, sku: "", category: "", aliases: [] } } },
-            status: "ASKING",
-            expiresAt: new Date(Date.now() + INTAKE_MS),
-          },
-        });
-        await botReply(client, question || "📦 *Naya Item Add Karein*\n\nItem ka naam batao — saath mein rate aur stock bhi likh sakte ho.\n_Example: Cement 250 rs 100 bag_", false);
-        return true;
-      }
-      if (!question) return false;
-      if (rawOptions.length) {
-        await botReplyWithButtons(client, question, rawOptions.map((label, idx) => ({ id: "opt_" + idx, title: label.slice(0, 20) })), { important: false });
-      } else {
-        await botReply(client, question, false);
-      }
-      return true;
-    }
-    case "find_party": {
-      const q = String(input.query ?? "").trim();
-      const rows = await prisma.party.findMany({ where: { clientId: client.id, ...(q ? { name: { contains: q, mode: "insensitive" } } : {}) }, take: 10, orderBy: { name: "asc" } });
-      if (!rows.length) { await botReply(client, q ? "🔍 *" + q + "* naam ki koi party nahi mili." : "Abhi koi party saved nahi hai.", false); return true; }
-      const lines = rows.map((p) => "• *" + p.name + "*" + (p.phone ? " · " + p.phone : "") + (p.gstin ? " · GSTIN " + p.gstin : ""));
-      await botReply(client, "👥 *Parties*\n" + lines.join("\n"), false);
-      return true;
-    }
-    case "find_item": {
-      const q = String(input.query ?? "").trim();
-      const rows = await prisma.stockItem.findMany({ where: { clientId: client.id, ...(q ? { name: { contains: q, mode: "insensitive" } } : {}) }, take: 10, orderBy: { name: "asc" } });
-      if (!rows.length) { await botReply(client, q ? "📦 *" + q + "* stock mein nahi mila. Add karne ke liye likhein: _item add " + q + " 250 rs 100 pcs_" : "📦 Abhi koi stock item add nahi hai.", false); return true; }
-      const lines = rows.map((i) => "• *" + i.name + "* — " + Number(i.openingStock ?? 0) + " " + i.unit + (i.salePrice ? " · ₹" + Number(i.salePrice) : ""));
-      await botReply(client, "📦 *Stock Items*\n" + lines.join("\n"), false);
-      return true;
-    }
-    case "get_party_balance": {
-      const party = String(input.party_query ?? "").trim();
-      if (party && (await answerBooksQuestion(client, party + " ka hisab"))) return true;
-      const summary = await generateAccountingReport({ clientId: client.id, kind: "party_ledger", text: party || rawBody, now, party });
-      await botReply(client, summary, false);
-      return true;
-    }
-    case "get_outstanding": {
-      const perm = checkRbacPermission(userRole, "view_reports_gst");
-      if (!perm.allowed) { await botReply(client, perm.reason || "🔒 Outstanding reports sirf Owner ya Accountant dekh sakte hain.", false); return true; }
-      const side = String(input.side ?? "both");
-      const kind: AccountingReportKind = side === "payables" ? "payables" : "receivables";
-      const summary = await generateAccountingReport({ clientId: client.id, kind, text: rawBody, now });
-      await botReply(client, summary, false);
-      return true;
-    }
-    case "get_recent_entries": {
-      const limit = Math.min(10, Math.max(1, Number(input.limit ?? 5) || 5));
-      const rows = await prisma.voucherDraft.findMany({ where: { clientId: client.id, status: { not: "CANCELLED" } }, orderBy: { createdAt: "desc" }, take: limit, select: { voucherNumber: true, kind: true, partyLedger: true, amount: true, voucherDate: true } });
-      if (!rows.length) { await botReply(client, "Abhi tak koi entry save nahi hui hai.", false); return true; }
-      const lines = rows.map((r) => "• *" + r.voucherNumber + "* (" + r.kind + ") — " + r.partyLedger + " · ₹" + Number(r.amount).toLocaleString("en-IN") + " · " + r.voucherDate);
-      await botReply(client, "🧾 *Recent Entries*\n" + lines.join("\n"), false);
-      return true;
-    }
-    case "run_business_metric": {
-      const metric = String(input.metric ?? "") as FixedMetricName;
-      if (metric === "cash_flow_forecast" || metric === "item_margin_summary") {
-        const perm = checkRbacPermission(userRole, "view_pnl_cashflow");
-        if (!perm.allowed) { await botReply(client, perm.reason || "🔒 Full P&L/Cash-Flow sirf Owner ya Accountant dekh sakte hain.", false); return true; }
-      }
-      const out = await runFixedBusinessMetric({ workspaceId: client.workspaceId, clientId: client.id, metric, periodDays: typeof input.period_days === "number" ? input.period_days : 30, partyQuery: typeof input.party_query === "string" ? input.party_query : null });
-      await botReply(client, out.summaryText, false);
-      return true;
-    }
-    case "draft_stock_add": {
-      const itemName = String(input.item_name ?? "").trim();
-      if (!itemName || isFillerItemName(itemName)) {
-        return dispatchAiRouterTool(client, { name: "ask_user", input: { missing_field: "item_name", question: "" } }, rawBody, userRole, now);
-      }
-      await startItemFromAi(client, { name: itemName, unit: typeof input.unit === "string" ? input.unit : null, salePrice: typeof input.rate === "number" ? input.rate : null, opening: typeof input.qty === "number" ? input.qty : null }, rawBody);
-      return true;
-    }
-    case "draft_expense":
-    case "draft_income": {
-      const amount = Number(input.amount ?? 0);
-      const title = String(input.title ?? "").trim();
-      if (!amount || amount <= 0) { await botReply(client, "Kitne rupaye ka " + (tool.name === "draft_expense" ? "kharcha" : "income") + " hai?", false); return true; }
-      await startMoneyFromUnderstanding(client, rawBody, { intent: tool.name === "draft_expense" ? "expense" : "income", amount, party: title || null, date: typeof input.date === "string" && input.date ? input.date : today }, now);
-      return true;
-    }
-    case "draft_receipt":
-    case "draft_payment":
-    case "draft_sales":
-    case "draft_purchase": {
-      const kindMap: Record<string, EntryDraft["kind"]> = { draft_receipt: "receipt", draft_payment: "payment", draft_sales: "sale", draft_purchase: "purchase" };
-      const next = emptyEntryDraft(rawBody.slice(0, 500));
-      next.kind = kindMap[tool.name] ?? "";
-      next.party = String(input.party_query ?? "").trim();
-      const amt = Number(input.amount ?? 0);
-      next.amount = Number.isFinite(amt) && amt > 0 ? amt : null;
-      next.date = typeof input.date === "string" && input.date ? input.date : today;
-      if (input.mode === "cash") next.mode = "Cash";
-      else if (input.mode === "bank") next.mode = "Bank";
-      else if (input.mode === "credit") next.mode = "Credit";
-      if (typeof input.bank_name === "string" && input.bank_name) next.bankName = input.bank_name;
-      if (typeof input.reference === "string" && input.reference) next.reference = input.reference;
-      if (typeof input.gst_rate === "number") next.gstRate = input.gst_rate;
-      if (typeof input.inclusive === "boolean") next.gstIncluded = input.inclusive;
-      if (Array.isArray(input.items)) {
-        next.items = input.items.filter((it): it is Record<string, unknown> => Boolean(it && typeof it === "object")).map((it) => ({ name: String(it.name ?? "").trim(), qty: typeof it.qty === "number" ? it.qty : null, unit: typeof it.unit === "string" ? it.unit : "", rate: typeof it.rate === "number" ? it.rate : null, amount: null, gstRate: null })).filter((it) => it.name);
-      }
-      await prisma.intake.updateMany({ where: { clientId: client.id, status: { in: ["CONFIRM", "ASKING"] } }, data: { status: "CANCELLED" } });
-      const created = await prisma.intake.create({ data: { workspaceId: client.workspaceId, clientId: client.id, raw: rawBody.slice(0, 500), parsed: next, status: "ASKING", expiresAt: new Date(Date.now() + INTAKE_MS) } });
-      await ask(client, created.id, next);
-      return true;
-    }
-    default:
-      return false;
-  }
-}

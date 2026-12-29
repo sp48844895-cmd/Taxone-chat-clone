@@ -1,12 +1,12 @@
 import { NextResponse } from "next/server";
 
 import { viewerFrom } from "@/server/access";
-import { handle, jsonError, requireAuth } from "@/server/http";
+import { handle, jsonError, requireStaff } from "@/server/http";
 import { importUploadedRegister, listRegisters } from "@/server/registers";
 
 export async function POST(request: Request) {
   return handle(async () => {
-    const auth = await requireAuth();
+    const auth = await requireStaff();
     if (!auth.ok) {
       return auth.response;
     }

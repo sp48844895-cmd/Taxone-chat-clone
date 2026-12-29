@@ -3,13 +3,13 @@ import { NextResponse } from "next/server";
 import { stockMoveSchema } from "@/lib/stock/schema";
 import { fieldError } from "@/lib/validators";
 import { viewerFrom } from "@/server/access";
-import { handle, jsonError, requireAuth } from "@/server/http";
+import { handle, jsonError, requireStaff } from "@/server/http";
 import { deleteMovement, moveStock } from "@/server/stock";
 
 /** Manual stock in / out / adjustment for one item. */
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   return handle(async () => {
-    const auth = await requireAuth();
+    const auth = await requireStaff();
     if (!auth.ok) return auth.response;
     const { id } = await context.params;
     const parsed = stockMoveSchema.safeParse(await request.json().catch(() => null));
@@ -21,7 +21,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
 /** Removes a manual movement: ?moveId=. */
 export async function DELETE(request: Request, context: { params: Promise<{ id: string }> }) {
   return handle(async () => {
-    const auth = await requireAuth();
+    const auth = await requireStaff();
     if (!auth.ok) return auth.response;
     const { id } = await context.params;
     const moveId = new URL(request.url).searchParams.get("moveId") ?? "";

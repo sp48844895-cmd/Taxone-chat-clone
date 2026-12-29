@@ -5,8 +5,10 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { indiaDate } from "@/lib/desk/nlu";
 import { readPeriod } from "@/lib/desk/period";
-import { allocateBillsFifo, round2 } from "@/lib/accounting/engine";
-import { isFixedAssetLedger } from "@/lib/accounting/transaction-flow";
+import { LIVE_VOUCHER } from "@/lib/accounting/balances";
+import { allocateBillsFifo, fromPaise, round2 } from "@/lib/accounting/engine";
+import { nameKey } from "@/lib/ledger/chart";
+import { findAccount, ledgerBalanceSheet, ledgerCashAndBank, ledgerPartyBalances, ledgerProfitAndLoss, ledgerTrialBalance } from "@/server/ledger/reports";
 import { alignedBlock, clip } from "@/lib/desk/table";
 
 export type AccountingReportKind =
@@ -19,6 +21,7 @@ export type AccountingReportKind =
   | "stock"
   | "profit_loss"
   | "balance_sheet"
+  | "trial_balance"
   | "gst_summary"
   | "daily_summary";
 
@@ -122,10 +125,8 @@ export async function checkLowStockAlerts(clientId: string, itemIds?: string[]):
   for (const item of items) {
     let qty = Number(item.openingStock);
     for (const m of item.moves) {
-      const q = Number(m.qty);
-      if (m.type === "IN" || m.type === "PURCHASE") qty += q;
-      else if (m.type === "OUT" || m.type === "SALE") qty -= q;
-      else if (m.type === "ADJUST") qty += q;
+      // Movements are stored signed: a sale or stock-out is already negative.
+      qty += Number(m.qty);
     }
     const low = Number(item.lowStock);
     if (qty <= low) {
@@ -137,65 +138,8 @@ export async function checkLowStockAlerts(clientId: string, itemIds?: string[]):
 
 /** Computes Cash and Bank closing balances directly from Taxone Books (vouchers + money entries). */
 export async function computeCashAndBankBalances(clientId: string): Promise<{ cash: number; bank: number }> {
-  const [vouchers, money] = await Promise.all([
-    prisma.voucherDraft.findMany({
-      where: { clientId, status: { not: "CANCELLED" } },
-      select: { kind: true, amount: true, accountLedger: true, partyLedger: true, ledgerEntries: true },
-    }),
-    prisma.moneyEntry.findMany({
-      where: { clientId },
-      select: { type: true, amount: true, mode: true },
-    }),
-  ]);
-
-  let cash = 0;
-  let bank = 0;
-
-  for (const v of vouchers) {
-    const amt = Number(v.amount || 0);
-    if (!Number.isFinite(amt) || amt <= 0) continue;
-
-    // Prefer exact double-entry lines when recorded
-    if (Array.isArray(v.ledgerEntries) && v.ledgerEntries.length > 0) {
-      for (const rawLine of v.ledgerEntries as Array<{ ledger?: string; side?: string; amount?: number }>) {
-        const ledger = String(rawLine.ledger ?? "").toLowerCase();
-        const val = Number(rawLine.amount ?? 0);
-        const sign = rawLine.side === "DR" ? 1 : -1;
-        if (/cash/.test(ledger)) cash += sign * val;
-        else if (/bank|hdfc|sbi|icici|axis|kotak|upi/.test(ledger)) bank += sign * val;
-      }
-      continue;
-    }
-
-    const acct = (v.accountLedger || "").toLowerCase();
-    const isBank = /bank|upi|neft|rtgs|cheque/.test(acct);
-    const isCash = /cash/.test(acct);
-    if (v.kind === "RECEIPT") {
-      if (isBank) bank += amt;
-      else cash += amt;
-    } else if (v.kind === "PAYMENT") {
-      if (isBank) bank -= amt;
-      else cash -= amt;
-    } else if (v.kind === "CONTRA") {
-      const to = (v.partyLedger || "").toLowerCase();
-      if (/cash/.test(to) && isBank) {
-        cash += amt;
-        bank -= amt;
-      } else if (/bank/.test(to) && isCash) {
-        bank += amt;
-        cash -= amt;
-      }
-    }
-  }
-
-  for (const m of money) {
-    const amt = Number(m.amount || 0);
-    const sign = m.type === "INCOME" ? 1 : -1;
-    if (/bank|upi/i.test(m.mode || "")) bank += sign * amt;
-    else cash += sign * amt;
-  }
-
-  return { cash: round2(cash), bank: round2(bank) };
+  const { cashPaise, bankPaise } = await ledgerCashAndBank(clientId);
+  return { cash: fromPaise(cashPaise), bank: fromPaise(bankPaise) };
 }
 
 /** Computes pending bills for a party (for FIFO adjustment on Receipt/Payment). */
@@ -207,7 +151,7 @@ export async function getPartyPendingBills(
   const vouchers = await prisma.voucherDraft.findMany({
     where: {
       clientId,
-      status: { not: "CANCELLED" },
+      ...LIVE_VOUCHER,
       partyLedger: { equals: partyName, mode: "insensitive" },
     },
     orderBy: { voucherDate: "asc" },
@@ -270,7 +214,7 @@ export async function generateAccountingReport(input: {
     const period = resolvePeriod(input.text, now, true);
     const [vouchers, money] = await Promise.all([
       prisma.voucherDraft.findMany({
-        where: { clientId: input.clientId, status: { not: "CANCELLED" }, voucherDate: { gte: period.from, lte: period.to } },
+        where: { clientId: input.clientId, ...LIVE_VOUCHER, voucherDate: { gte: period.from, lte: period.to } },
         orderBy: { createdAt: "desc" },
         take: 15,
       }),
@@ -346,7 +290,7 @@ export async function generateAccountingReport(input: {
     const vouchers = await prisma.voucherDraft.findMany({
       where: {
         clientId: input.clientId,
-        status: { not: "CANCELLED" },
+        ...LIVE_VOUCHER,
         partyLedger: { contains: partyQuery, mode: "insensitive" },
       },
       orderBy: { voucherDate: "desc" },
@@ -363,7 +307,11 @@ export async function generateAccountingReport(input: {
       if (v.kind === "SALES" || v.kind === "PAYMENT" || v.kind === "DEBIT_NOTE") debit += a;
       else if (v.kind === "PURCHASE" || v.kind === "RECEIPT" || v.kind === "CREDIT_NOTE") credit += a;
     }
-    const net = round2(debit - credit);
+    // The ledger account is the balance of record; the voucher sum is only a
+    // fallback for a party that has no posted lines yet.
+    const partyAccount = await findAccount(input.clientId, canonicalName, true);
+    const partyRow = partyAccount ? (await ledgerPartyBalances(input.clientId)).find((row) => row.accountId === partyAccount.id) : null;
+    const net = partyAccount ? fromPaise(partyRow?.paise ?? 0) : round2(debit - credit);
     const statusText = net > 0.005 ? "Lena (Receivable): " + inr(net) : net < -0.005 ? "Dena (Payable): " + inr(Math.abs(net)) : "Hisab barabar (Rs 0)";
     const { pendingBills } = await getPartyPendingBills(input.clientId, canonicalName, net >= 0 ? "SALES" : "PURCHASE");
     const lines = [
@@ -384,30 +332,30 @@ export async function generateAccountingReport(input: {
   if (input.kind === "receivables" || input.kind === "payables") {
     const wantReceivables = input.kind === "receivables";
     const vouchers = await prisma.voucherDraft.findMany({
-      where: { clientId: input.clientId, status: { not: "CANCELLED" } },
+      where: { clientId: input.clientId, ...LIVE_VOUCHER },
       select: { kind: true, partyLedger: true, amount: true, voucherDate: true, dueDate: true },
     });
 
-    const byParty = new Map<string, { net: number; oldestDate: string; dueDate: string }>();
+    const dates = new Map<string, { oldestDate: string; dueDate: string }>();
     for (const v of vouchers) {
       if (!v.partyLedger || v.kind === "CONTRA" || v.kind === "JOURNAL") continue;
-      const key = v.partyLedger.trim();
-      const cur = byParty.get(key) ?? { net: 0, oldestDate: v.voucherDate, dueDate: v.dueDate || "" };
-      const a = Number(v.amount || 0);
-      if (v.kind === "SALES" || v.kind === "PAYMENT" || v.kind === "DEBIT_NOTE") cur.net += a;
-      else if (v.kind === "PURCHASE" || v.kind === "RECEIPT" || v.kind === "CREDIT_NOTE") cur.net -= a;
+      const key = nameKey(v.partyLedger);
+      const cur = dates.get(key) ?? { oldestDate: v.voucherDate, dueDate: v.dueDate || "" };
       if (v.voucherDate < cur.oldestDate) cur.oldestDate = v.voucherDate;
       if (v.dueDate && (!cur.dueDate || v.dueDate < cur.dueDate)) cur.dueDate = v.dueDate;
-      byParty.set(key, cur);
+      dates.set(key, cur);
     }
 
-    const rows = Array.from(byParty.entries())
-      .map(([party, info]) => ({
-        party,
-        amount: wantReceivables ? round2(info.net) : round2(-info.net),
-        ageDays: daysBetween(info.oldestDate, today),
-        dueDate: info.dueDate,
-      }))
+    const rows = (await ledgerPartyBalances(input.clientId))
+      .map((row) => {
+        const info = dates.get(nameKey(row.party));
+        return {
+          party: row.party,
+          amount: fromPaise(wantReceivables ? row.paise : -row.paise),
+          ageDays: info ? daysBetween(info.oldestDate, today) : 0,
+          dueDate: info?.dueDate ?? "",
+        };
+      })
       .filter((r) => r.amount > 0.005)
       .sort((a, b) => b.amount - a.amount);
 
@@ -455,10 +403,8 @@ export async function generateAccountingReport(input: {
     const rows = items.map((item) => {
       let qty = Number(item.openingStock);
       for (const m of item.moves) {
-        const q = Number(m.qty);
-        if (m.type === "IN" || m.type === "PURCHASE") qty += q;
-        else if (m.type === "OUT" || m.type === "SALE") qty -= q;
-        else if (m.type === "ADJUST") qty += q;
+        // Movements are stored signed: a sale or stock-out is already negative.
+        qty += Number(m.qty);
       }
       const rate = Number(item.purchasePrice) || Number(item.salePrice) || 0;
       const val = round2(Math.max(0, qty) * rate);
@@ -483,125 +429,58 @@ export async function generateAccountingReport(input: {
 
   if (input.kind === "profit_loss") {
     const period = resolvePeriod(input.text, now, false);
-    const [vouchers, money] = await Promise.all([
-      prisma.voucherDraft.findMany({
-        where: { clientId: input.clientId, status: { not: "CANCELLED" }, voucherDate: { gte: period.from, lte: period.to } },
-      }),
-      prisma.moneyEntry.findMany({
-        where: { clientId: input.clientId, entryDate: { gte: period.from, lte: period.to } },
-      }),
-    ]);
-
-    let sales = 0;
-    let salesReturn = 0;
-    let purchases = 0;
-    let purchaseReturn = 0;
-    let fixedAssets = 0;
-    for (const v of vouchers) {
-      const base = Number(v.taxable || v.amount || 0);
-      if (v.kind === "SALES") sales += base;
-      else if (v.kind === "CREDIT_NOTE") salesReturn += base;
-      else if (v.kind === "PURCHASE" && isFixedAssetLedger(v.accountLedger)) fixedAssets += base;
-      else if (v.kind === "PURCHASE") purchases += base;
-      else if (v.kind === "DEBIT_NOTE") purchaseReturn += base;
-    }
-    let otherIncome = 0;
-    let expenses = 0;
-    for (const m of money) {
-      const a = Number(m.amount || 0);
-      if (m.type === "INCOME") otherIncome += a;
-      else expenses += a;
-    }
-
-    const netSales = round2(sales - salesReturn);
-    const netPurchases = round2(purchases - purchaseReturn);
-    const grossProfit = round2(netSales - netPurchases);
-    const netProfit = round2(grossProfit + otherIncome - expenses);
-
+    const pl = await ledgerProfitAndLoss(input.clientId, { from: period.from, to: period.to });
+    const group = (list: typeof pl.income, name: string) => list.find((section) => section.group === name)?.paise ?? 0;
+    const otherIncome = pl.totalIncomePaise - pl.salesPaise - group(pl.income, "Direct Incomes");
+    const otherExpenses = pl.totalExpensePaise - pl.purchasesPaise - group(pl.expenses, "Direct Expenses");
+    const p = (paise: number) => inr(fromPaise(paise));
     return [
       "Profit & Loss Summary (" + period.label + ")",
-      "Net Sales (taxable): " + inr(netSales),
-      "Net Purchases (taxable): " + inr(netPurchases),
-      ...(fixedAssets > 0 ? ["Fixed Assets bought (business use, not stock, not in profit): " + inr(fixedAssets)] : []),
-      "Gross Profit: " + inr(grossProfit),
-      "Other Income: " + inr(otherIncome),
-      "Expenses: " + inr(expenses),
-      "Net " + (netProfit >= 0 ? "Profit" : "Loss") + ": " + inr(Math.abs(netProfit)),
+      "Net Sales (taxable): " + p(pl.salesPaise),
+      "Net Purchases (taxable): " + p(pl.purchasesPaise),
+      ...(pl.openingStockPaise || pl.closingStockPaise ? ["Opening Stock: " + p(pl.openingStockPaise) + " | Closing Stock: " + p(pl.closingStockPaise)] : []),
+      "Gross Profit: " + p(pl.grossProfitPaise),
+      "Other Income: " + p(otherIncome),
+      "Expenses: " + p(otherExpenses),
+      "Net " + (pl.netProfitPaise >= 0 ? "Profit" : "Loss") + ": " + p(Math.abs(pl.netProfitPaise)),
+      "",
+      trustFooter(now),
+    ].join("\n");
+  }
+
+  if (input.kind === "trial_balance") {
+    const tb = await ledgerTrialBalance(input.clientId);
+    const p = (paise: number) => (paise ? inr(fromPaise(paise)) : "");
+    if (!tb.rows.length) return "Trial Balance: abhi koi entry nahi hai.\n\n" + trustFooter(now);
+    return [
+      "Trial Balance (as on " + today + ")",
+      alignedBlock(
+        [["Ledger", "Dr", "Cr"], ...tb.rows.slice(0, 40).map((row) => [clip(row.account, 16), p(row.debitPaise), p(row.creditPaise)])],
+        ["left", "right", "right"],
+      ),
+      ...(tb.rows.length > 40 ? ["… " + (tb.rows.length - 40) + " aur ledgers (poori list desk par)"] : []),
+      "Total Dr: " + inr(fromPaise(tb.totalDebitPaise)) + " | Total Cr: " + inr(fromPaise(tb.totalCreditPaise)),
+      tb.differencePaise === 0 ? "✅ Books tally hain (Dr = Cr)." : "⚠️ Difference in opening balances: " + inr(fromPaise(Math.abs(tb.differencePaise))),
       "",
       trustFooter(now),
     ].join("\n");
   }
 
   if (input.kind === "balance_sheet") {
-    const [{ cash, bank }, vouchers, items] = await Promise.all([
-      computeCashAndBankBalances(input.clientId),
-      prisma.voucherDraft.findMany({ where: { clientId: input.clientId, status: { not: "CANCELLED" } } }),
-      prisma.stockItem.findMany({ where: { clientId: input.clientId }, include: { moves: { select: { type: true, qty: true } } } }),
-    ]);
-
-    const partyNet = new Map<string, number>();
-    let outputGst = 0;
-    let inputGst = 0;
-    for (const v of vouchers) {
-      const amt = Number(v.amount || 0);
-      const gstAmt = Number(v.cgst || 0) + Number(v.sgst || 0) + Number(v.igst || 0);
-      if (v.kind === "SALES") outputGst += gstAmt;
-      else if (v.kind === "CREDIT_NOTE") outputGst -= gstAmt;
-      else if (v.kind === "PURCHASE") inputGst += gstAmt;
-      else if (v.kind === "DEBIT_NOTE") inputGst -= gstAmt;
-
-      if (v.partyLedger && v.kind !== "CONTRA" && v.kind !== "JOURNAL") {
-        const cur = partyNet.get(v.partyLedger) ?? 0;
-        if (v.kind === "SALES" || v.kind === "PAYMENT" || v.kind === "DEBIT_NOTE") partyNet.set(v.partyLedger, cur + amt);
-        else if (v.kind === "PURCHASE" || v.kind === "RECEIPT" || v.kind === "CREDIT_NOTE") partyNet.set(v.partyLedger, cur - amt);
-      }
-    }
-
-    let receivables = 0;
-    let payables = 0;
-    for (const net of partyNet.values()) {
-      if (net > 0.005) receivables += net;
-      else if (net < -0.005) payables += -net;
-    }
-
-    let fixedAssetValue = 0;
-    for (const v of vouchers) {
-      if (v.kind === "PURCHASE" && isFixedAssetLedger(v.accountLedger)) fixedAssetValue += Number(v.taxable || v.amount || 0);
-      if (v.kind === "DEBIT_NOTE" && isFixedAssetLedger(v.accountLedger)) fixedAssetValue -= Number(v.taxable || v.amount || 0);
-    }
-    fixedAssetValue = round2(Math.max(0, fixedAssetValue));
-
-    let stockValue = 0;
-    for (const item of items) {
-      let qty = Number(item.openingStock);
-      for (const m of item.moves) {
-        const q = Number(m.qty);
-        if (m.type === "IN" || m.type === "PURCHASE") qty += q;
-        else if (m.type === "OUT" || m.type === "SALE") qty -= q;
-        else if (m.type === "ADJUST") qty += q;
-      }
-      const rate = Number(item.purchasePrice) || Number(item.salePrice) || 0;
-      stockValue += Math.max(0, qty) * rate;
-    }
-
-    const netGstPayable = Math.max(0, round2(outputGst - inputGst));
-    const totalAssets = round2(cash + bank + receivables + stockValue + fixedAssetValue);
-    const totalLiabilities = round2(payables + netGstPayable);
-    const capital = round2(totalAssets - totalLiabilities);
-
+    const bs = await ledgerBalanceSheet(input.clientId);
+    const p = (paise: number) => inr(fromPaise(paise));
+    const list = (sections: typeof bs.assets) => sections.map((section) => "• " + section.group + ": " + p(section.paise));
     return [
       "Balance Sheet Summary (as on " + today + ")",
       "Assets:",
-      "• Cash: " + inr(cash) + " | Bank: " + inr(bank),
-      "• Receivables (Debtors): " + inr(receivables),
-      "• Closing Stock: " + inr(stockValue),
-      ...(fixedAssetValue > 0 ? ["• Fixed Assets (business use): " + inr(fixedAssetValue)] : []),
-      "Total Assets: " + inr(totalAssets),
+      ...(bs.assets.length ? list(bs.assets) : ["• (koi asset entry nahi)"]),
+      "Total Assets: " + p(bs.totalAssetsPaise),
       "",
       "Liabilities & Capital:",
-      "• Payables (Creditors): " + inr(payables),
-      "• Net GST Payable: " + inr(netGstPayable),
-      "• Net Capital / Reserves: " + inr(capital),
+      ...(bs.liabilities.length ? list(bs.liabilities) : ["• (koi liability entry nahi)"]),
+      "Total Liabilities & Capital: " + p(bs.totalLiabilitiesPaise),
+      // Never hidden: if the two sides differ, the books need attention.
+      ...(bs.differencePaise === 0 ? [] : ["⚠️ Difference (opening balances tally nahi): " + p(Math.abs(bs.differencePaise))]),
       "",
       trustFooter(now),
     ].join("\n");
@@ -612,7 +491,7 @@ export async function generateAccountingReport(input: {
     const vouchers = await prisma.voucherDraft.findMany({
       where: {
         clientId: input.clientId,
-        status: { not: "CANCELLED" },
+        ...LIVE_VOUCHER,
         kind: { in: ["SALES", "PURCHASE", "CREDIT_NOTE", "DEBIT_NOTE"] },
         voucherDate: { gte: period.from, lte: period.to },
       },
@@ -654,10 +533,10 @@ export async function generateAccountingReport(input: {
 
   // daily_summary
   const [dayVouchers, dayMoney, { cash, bank }, allVouchers] = await Promise.all([
-    prisma.voucherDraft.findMany({ where: { clientId: input.clientId, status: { not: "CANCELLED" }, voucherDate: today } }),
+    prisma.voucherDraft.findMany({ where: { clientId: input.clientId, ...LIVE_VOUCHER, voucherDate: today } }),
     prisma.moneyEntry.findMany({ where: { clientId: input.clientId, entryDate: today } }),
     computeCashAndBankBalances(input.clientId),
-    prisma.voucherDraft.findMany({ where: { clientId: input.clientId, status: { not: "CANCELLED" } }, select: { kind: true, partyLedger: true, amount: true, voucherDate: true } }),
+    prisma.voucherDraft.findMany({ where: { clientId: input.clientId, ...LIVE_VOUCHER }, select: { kind: true, partyLedger: true, amount: true, voucherDate: true } }),
   ]);
   let sales = 0;
   let receipts = 0;
@@ -708,7 +587,7 @@ export async function buildPaymentReminderText(clientId: string, businessName: s
   const vouchers = await prisma.voucherDraft.findMany({
     where: {
       clientId,
-      status: { not: "CANCELLED" },
+      ...LIVE_VOUCHER,
       ...(partyQuery ? { partyLedger: { contains: partyQuery.trim(), mode: "insensitive" } } : {}),
     },
     select: { kind: true, partyLedger: true, amount: true, voucherDate: true, voucherNumber: true },

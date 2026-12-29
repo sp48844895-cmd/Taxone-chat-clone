@@ -127,6 +127,10 @@ model Workspace {
   partyDefaults             PartyDefault[]
   misparseLogs              MisparseLog[]
   whatsappMembers           WhatsAppMember[]
+  writeIntents              WriteIntent[]
+  linkCodes                 LinkCode[]
+  creditAccount             CreditAccount?
+  creditEntries             CreditEntry[]
 }
 
 model User {
@@ -142,15 +146,16 @@ model User {
 }
 
 model Membership {
-  id          String    @id @default(cuid())
-  role        Role
-  userId      String
-  workspaceId String
-  clientId    String?
-  createdAt   DateTime  @default(now())
-  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  client      Client?   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  id           String        @id @default(cuid())
+  role         Role
+  userId       String
+  workspaceId  String
+  clientId     String?
+  createdAt    DateTime      @default(now())
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace    Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  client       Client?       @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  writeIntents WriteIntent[]
 
   @@unique([userId, workspaceId])
   @@index([workspaceId])
@@ -205,6 +210,20 @@ model Client {
   stockItems       StockItem[]
   stockMoves       StockMovement[]
   partyDefaults    PartyDefault[]
+  accountGroups    AccountGroup[]
+  accounts         Account[]
+  entryLines       EntryLine[]
+  financialYears   FinancialYear[]
+  voucherSeries    VoucherSeries[]
+  billAllocations  BillAllocation[]
+  writeIntents     WriteIntent[]
+  approvalPolicy   ApprovalPolicy?
+  /// Set on a team member's thread: the company Client whose books this number writes to.
+  booksClientId    String?
+  books            Client?            @relation("ThreadBooks", fields: [booksClientId], references: [id], onDelete: SetNull)
+  memberThreads    Client[]           @relation("ThreadBooks")
+  collectionPolicy CollectionPolicy?
+  reminderBatches  ReminderBatch[]
 
   @@unique([workspaceId, phone])
   @@index([workspaceId, lastMessageAt])
@@ -334,6 +353,8 @@ enum SuggestionSource {
 
 enum StatementTxnStatus {
   PENDING
+  /// Already in the books: paired with an existing voucher instead of being posted again.
+  MATCHED
   QUEUED
   PUSHED
   FAILED
@@ -639,7 +660,7 @@ model TallyLink {
 }
 
 model VoucherDraft {
-  id             String          @id @default(cuid())
+  id             String           @id @default(cuid())
   workspaceId    String
   clientId       String
   kind           VoucherKind
@@ -648,32 +669,39 @@ model VoucherDraft {
   partyLedger    String
   accountLedger  String
   amount         String
-  narration      String          @default("")
+  narration      String           @default("")
   dedupeKey      String?
-  source         VoucherSource   @default(MANUAL)
-  gstin          String          @default("")
-  taxable        String          @default("")
-  cgst           String          @default("")
-  sgst           String          @default("")
-  igst           String          @default("")
-  dueDate        String          @default("")
-  shipTo         String          @default("")
-  status         VoucherStatus   @default(DRAFT)
+  source         VoucherSource    @default(MANUAL)
+  gstin          String           @default("")
+  taxable        String           @default("")
+  cgst           String           @default("")
+  sgst           String           @default("")
+  igst           String           @default("")
+  dueDate        String           @default("")
+  shipTo         String           @default("")
+  status         VoucherStatus    @default(DRAFT)
   tallyVoucherId String?
   error          String?
   /// Receipt / payment taken at bill time: the sale or purchase voucher it was taken against.
   billId         String?
   /// When this voucher is a reversal of an earlier committed voucher.
   reversesId     String?
-  reference      String          @default("")
+  reference      String           @default("")
   waMessageId    String?
   ledgerEntries  Json?
   lines          VoucherLine[]
   stockMoves     StockMovement[]
-  createdAt      DateTime        @default(now())
-  updatedAt      DateTime        @updatedAt
-  workspace      Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  client         Client          @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+  workspace      Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  client         Client           @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  entryLines     EntryLine[]
+  settledBy      BillAllocation[] @relation("BillSettled")
+  settles        BillAllocation[] @relation("BillSettlement")
+  /// Equal to updatedAt when the entry lines match this voucher; otherwise they are rebuilt before the next report.
+  ledgerSyncedAt DateTime?
+  /// Why this voucher could not be posted to the ledger, when it could not.
+  ledgerIssue    String           @default("")
 
   @@unique([workspaceId, dedupeKey])
   @@index([clientId, createdAt])
@@ -762,20 +790,25 @@ model HeldMessage {
 }
 
 model Party {
-  id                String    @id @default(cuid())
+  id                String     @id @default(cuid())
   workspaceId       String
   clientId          String
   name              String
-  gstin             String    @default("")
-  phone             String    @default("")
-  email             String    @default("")
-  state             String    @default("")
-  possibleDuplicate Boolean   @default(false)
+  gstin             String     @default("")
+  phone             String     @default("")
+  email             String     @default("")
+  state             String     @default("")
+  possibleDuplicate Boolean    @default(false)
   duplicateOfId     String?
-  createdAt         DateTime  @default(now())
-  updatedAt         DateTime  @updatedAt
-  workspace         Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  client            Client    @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  createdAt         DateTime   @default(now())
+  updatedAt         DateTime   @updatedAt
+  workspace         Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  client            Client     @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  /// The party has agreed to get payment reminders on WhatsApp. Off until the owner says so.
+  remindersAllowed  Boolean    @default(false)
+  /// Set when the party replied STOP. Reminders are never sent after this.
+  reminderOptOutAt  DateTime?
+  reminders         Reminder[]
 
   @@index([clientId, name])
   @@index([workspaceId, gstin])
@@ -868,30 +901,33 @@ enum MoneyType {
 
 /// One income or expense line in a customer's cash book (outside sales / purchase invoices).
 model MoneyEntry {
-  id           String           @id @default(cuid())
-  workspaceId  String
-  clientId     String
-  type         MoneyType
-  amount       Decimal          @db.Decimal(14, 2)
-  category     String
-  entryDate    String
-  mode         String           @default("Cash")
+  id             String           @id @default(cuid())
+  workspaceId    String
+  clientId       String
+  type           MoneyType
+  amount         Decimal          @db.Decimal(14, 2)
+  category       String
+  entryDate      String
+  mode           String           @default("Cash")
   /// UPI transaction / UTR no., or cheque no. / NEFT / RTGS / IMPS ref.
-  reference    String           @default("")
+  reference      String           @default("")
   /// Bank name, for Bank payments.
-  bankName     String           @default("")
+  bankName       String           @default("")
   /// Cheque / NEFT / RTGS / IMPS / Transfer / Card, for Bank payments.
-  bankType     String           @default("")
-  party        String           @default("")
-  notes        String           @default("")
-  source       VoucherSource    @default(MANUAL)
-  attachmentId String?          @unique
-  createdById  String?
-  createdAt    DateTime         @default(now())
-  updatedAt    DateTime         @updatedAt
-  workspace    Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  client       Client           @relation(fields: [clientId], references: [id], onDelete: Cascade)
-  attachment   MoneyAttachment? @relation(fields: [attachmentId], references: [id], onDelete: SetNull)
+  bankType       String           @default("")
+  party          String           @default("")
+  notes          String           @default("")
+  source         VoucherSource    @default(MANUAL)
+  attachmentId   String?          @unique
+  createdById    String?
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+  workspace      Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  client         Client           @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  attachment     MoneyAttachment? @relation(fields: [attachmentId], references: [id], onDelete: SetNull)
+  entryLines     EntryLine[]
+  ledgerSyncedAt DateTime?
+  ledgerIssue    String           @default("")
 
   @@index([clientId, entryDate])
   @@index([workspaceId, entryDate])
@@ -1127,4 +1163,354 @@ model WhatsAppMember {
 
   @@unique([workspaceId, phone])
   @@index([workspaceId])
+}
+
+// ─── Ledger (phase 1) ────────────────────────────────────────────────────────
+// The books of one Client. VoucherDraft stays the voucher header; EntryLine
+// holds its debit and credit lines in integer paise. Every balance and report
+// is a sum over EntryLine, so nothing is ever plugged to make a report agree.
+
+enum AccountNature {
+  ASSET
+  LIABILITY
+  INCOME
+  EXPENSE
+}
+
+enum EntrySide {
+  DR
+  CR
+}
+
+model AccountGroup {
+  id        String         @id @default(cuid())
+  clientId  String
+  name      String
+  /// Lower-cased name, for lookups that ignore case.
+  nameKey   String
+  parentId  String?
+  nature    AccountNature
+  /// True for the standard chart every set of books starts with.
+  isSystem  Boolean        @default(false)
+  createdAt DateTime       @default(now())
+  client    Client         @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  parent    AccountGroup?  @relation("GroupTree", fields: [parentId], references: [id], onDelete: Restrict)
+  children  AccountGroup[] @relation("GroupTree")
+  accounts  Account[]
+
+  @@unique([clientId, nameKey])
+}
+
+/// A ledger account. Named Account because TallyLedger and LedgerMemory already exist.
+model Account {
+  id           String       @id @default(cuid())
+  clientId     String
+  groupId      String
+  name         String
+  nameKey      String
+  /// Set when this account is a party's (debtor or creditor) ledger.
+  partyId      String?
+  /// Positive is a debit opening balance, negative a credit one.
+  openingPaise BigInt       @default(0)
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+  client       Client       @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  group        AccountGroup @relation(fields: [groupId], references: [id], onDelete: Restrict)
+  lines        EntryLine[]
+
+  @@unique([clientId, nameKey])
+  @@index([groupId])
+}
+
+model EntryLine {
+  id           String        @id @default(cuid())
+  workspaceId  String
+  clientId     String
+  /// Exactly one of voucherId and moneyEntryId is set.
+  voucherId    String?
+  moneyEntryId String?
+  accountId    String
+  side         EntrySide
+  amountPaise  BigInt
+  /// YYYY-MM-DD, the voucher date.
+  entryDate    String
+  lineNo       Int           @default(0)
+  createdAt    DateTime      @default(now())
+  client       Client        @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  voucher      VoucherDraft? @relation(fields: [voucherId], references: [id], onDelete: Cascade)
+  moneyEntry   MoneyEntry?   @relation(fields: [moneyEntryId], references: [id], onDelete: Cascade)
+  account      Account       @relation(fields: [accountId], references: [id], onDelete: Restrict)
+
+  @@index([clientId, accountId, entryDate])
+  @@index([clientId, entryDate])
+  @@index([voucherId])
+  @@index([moneyEntryId])
+}
+
+model FinancialYear {
+  id        String    @id @default(cuid())
+  clientId  String
+  /// For example 2026-27.
+  label     String
+  startDate String
+  endDate   String
+  lockedAt  DateTime?
+  createdAt DateTime  @default(now())
+  client    Client    @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@unique([clientId, label])
+}
+
+/// Hands out voucher numbers one at a time, so two entries saved together never share one.
+model VoucherSeries {
+  id         String      @id @default(cuid())
+  clientId   String
+  kind       VoucherKind
+  fyLabel    String
+  prefix     String
+  nextNumber Int         @default(1)
+  updatedAt  DateTime    @updatedAt
+  client     Client      @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@unique([clientId, kind, fyLabel])
+}
+
+/// Which bill a receipt, payment or note settles, and for how much.
+model BillAllocation {
+  id           String       @id @default(cuid())
+  clientId     String
+  billId       String
+  settlementId String
+  amountPaise  BigInt
+  createdAt    DateTime     @default(now())
+  client       Client       @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  bill         VoucherDraft @relation("BillSettled", fields: [billId], references: [id], onDelete: Cascade)
+  settlement   VoucherDraft @relation("BillSettlement", fields: [settlementId], references: [id], onDelete: Cascade)
+
+  @@unique([billId, settlementId])
+  @@index([clientId])
+  @@index([settlementId])
+}
+
+// ─── Write intents and approvals (phase 2) ───────────────────────────────────
+// A write intent is an entry someone asked for that has not reached the books
+// yet. Entries that trip a money guard wait here for an approver; the same
+// record will carry entries on their way to Tally once the bridge is back.
+
+enum IntentStatus {
+  /// Waiting for an approver.
+  PENDING
+  /// Approved; about to be written.
+  APPROVED
+  /// Picked up by the bridge (Tally-linked books only).
+  CLAIMED
+  /// Sent to Tally, awaiting its answer (Tally-linked books only).
+  SUBMITTED
+  /// In the books.
+  APPLIED
+  REJECTED
+  FAILED
+  EXPIRED
+}
+
+enum IntentTarget {
+  BOOKS
+  TALLY
+}
+
+model WriteIntent {
+  id                String        @id @default(cuid())
+  /// Short number people can type: "approve 42".
+  seq               Int           @unique @default(autoincrement())
+  workspaceId       String
+  clientId          String
+  status            IntentStatus  @default(PENDING)
+  target            IntentTarget  @default(BOOKS)
+  /// The same request never creates two intents.
+  idempotencyKey    String
+  /// Voucher type in plain words, for lists.
+  action            String
+  summary           String
+  party             String        @default("")
+  amountPaise       BigInt        @default(0)
+  voucherDate       String        @default("")
+  /// What to write once approved.
+  payload           Json
+  /// The guards that held this entry, with the reason each gave.
+  guards            Json
+  intakeId          String?
+  waMessageId       String?
+  requestedByPhone  String        @default("")
+  requestedByUserId String?
+  requestedByName   String        @default("")
+  requestedByRole   String        @default("")
+  decidedByPhone    String        @default("")
+  decidedByUserId   String?
+  decidedByName     String        @default("")
+  decidedAt         DateTime?
+  decisionNote      String        @default("")
+  voucherId         String?
+  error             String        @default("")
+  expiresAt         DateTime?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+  workspace         Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  client            Client        @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  events            IntentEvent[]
+  membership        Membership?   @relation(fields: [membershipId], references: [id])
+  membershipId      String?
+
+  @@unique([workspaceId, idempotencyKey])
+  @@index([workspaceId, status, createdAt])
+  @@index([clientId, status])
+}
+
+/// The audit trail of one intent: who asked, who decided, what happened.
+model IntentEvent {
+  id        String      @id @default(cuid())
+  intentId  String
+  event     String
+  actor     String      @default("")
+  detail    String      @default("")
+  createdAt DateTime    @default(now())
+  intent    WriteIntent @relation(fields: [intentId], references: [id], onDelete: Cascade)
+
+  @@index([intentId, createdAt])
+}
+
+/// Per-company limits for the money guards.
+model ApprovalPolicy {
+  clientId            String   @id
+  /// An entry by staff at or above this amount needs approval.
+  staffLimitPaise     BigInt   @default(5000000)
+  duplicateGuard      Boolean  @default(true)
+  duplicateWindowDays Int      @default(3)
+  expensePartyGuard   Boolean  @default(true)
+  updatedAt           DateTime @updatedAt
+  client              Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+}
+
+/// A one-time code the owner gives a team member so their WhatsApp number can join the company's books.
+model LinkCode {
+  id          String       @id @default(cuid())
+  workspaceId String
+  code        String       @unique
+  role        WhatsAppRole
+  createdBy   String       @default("")
+  expiresAt   DateTime
+  usedAt      DateTime?
+  usedByPhone String       @default("")
+  createdAt   DateTime     @default(now())
+  workspace   Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+}
+
+// ─── Collections (phase 7) ───────────────────────────────────────────────────
+// Payment reminders to a company's customers. A reminder goes to someone
+// outside the business, so nothing is sent without an approver's say-so, the
+// party must have agreed to reminders, and a STOP reply ends them for good.
+
+enum ReminderBatchStatus {
+  PENDING
+  SENT
+  CANCELLED
+}
+
+enum ReminderStatus {
+  DRAFT
+  SENT
+  FAILED
+  SKIPPED
+}
+
+model CollectionPolicy {
+  clientId         String   @id
+  /// Remind only when the oldest unpaid bill is at least this old.
+  minDaysOverdue   Int      @default(7)
+  minAmountPaise   BigInt   @default(10000)
+  /// Do not remind the same party again within this many days.
+  cooldownDays     Int      @default(7)
+  templateName     String   @default("payment_reminder")
+  templateLanguage String   @default("en")
+  updatedAt        DateTime @updatedAt
+  client           Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+}
+
+/// One prepared run of reminders, waiting for approval or already sent.
+model ReminderBatch {
+  id          String              @id @default(cuid())
+  seq         Int                 @unique @default(autoincrement())
+  workspaceId String
+  clientId    String
+  status      ReminderBatchStatus @default(PENDING)
+  createdBy   String              @default("")
+  decidedBy   String              @default("")
+  createdAt   DateTime            @default(now())
+  decidedAt   DateTime?
+  client      Client              @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  reminders   Reminder[]
+
+  @@index([clientId, status])
+}
+
+model Reminder {
+  id             String         @id @default(cuid())
+  batchId        String
+  clientId       String
+  partyId        String
+  partyName      String
+  phone          String
+  amountPaise    BigInt
+  oldestBillDate String
+  daysOverdue    Int
+  /// The unpaid bills named in the reminder.
+  bills          Json
+  status         ReminderStatus @default(DRAFT)
+  skipReason     String         @default("")
+  waMessageId    String?
+  error          String         @default("")
+  sentAt         DateTime?
+  createdAt      DateTime       @default(now())
+  batch          ReminderBatch  @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  party          Party          @relation(fields: [partyId], references: [id], onDelete: Cascade)
+
+  @@index([batchId])
+  @@index([partyId, sentAt])
+  @@index([phone])
+}
+
+// ─── Usage credits (phase 8) ─────────────────────────────────────────────────
+// AI work is metered into credits per business. Credits are granted by the
+// platform admin. Running out only stops AI features when `enforce` is on;
+// it never stops entries, reports or anything else that does not need the AI.
+
+enum CreditKind {
+  GRANT
+  USAGE
+  ADJUST
+}
+
+model CreditAccount {
+  workspaceId   String    @id
+  balance       Int       @default(0)
+  /// When false (the default) usage is recorded but nothing is ever blocked.
+  enforce       Boolean   @default(false)
+  lowNotifiedAt DateTime?
+  updatedAt     DateTime  @updatedAt
+  workspace     Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+}
+
+model CreditEntry {
+  id          String     @id @default(cuid())
+  workspaceId String
+  kind        CreditKind
+  /// Positive adds credits, negative uses them.
+  credits     Int
+  note        String     @default("")
+  createdBy   String     @default("")
+  createdAt   DateTime   @default(now())
+  workspace   Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, createdAt])
 }

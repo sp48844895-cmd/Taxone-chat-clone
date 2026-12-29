@@ -18,6 +18,7 @@ import { clientScope, type Viewer } from "@/server/access";
 import { botReply } from "@/server/bot-reply";
 import { ChatError } from "@/server/errors";
 import { isAffirmativeConfirm, isNegativeCancel } from "@/lib/desk/confirm";
+import { threadOf } from "@/server/conversation";
 
 type Target = { id: string; workspaceId: string; phone: string; name: string };
 
@@ -62,18 +63,18 @@ export async function startMoneyDraft(
   draft: MoneyDraft,
   options: { preface?: string; guessed?: boolean; typeUnsure?: boolean; attachmentId?: string; raw?: string } = {},
 ): Promise<void> {
-  const open = await prisma.intake.findMany({ where: { clientId: client.id, status: { in: ["CONFIRM", "ASKING"] } }, select: { id: true, parsed: true } });
+  const open = await prisma.intake.findMany({ where: { clientId: threadOf(client), status: { in: ["CONFIRM", "ASKING"] } }, select: { id: true, parsed: true } });
   for (const item of open) {
     if (isMoneyIntake(item.parsed) && item.parsed.attachmentId && item.parsed.attachmentId !== options.attachmentId) {
       await prisma.moneyAttachment.deleteMany({ where: { id: item.parsed.attachmentId, entry: null } });
     }
   }
-  await prisma.intake.updateMany({ where: { clientId: client.id, status: { in: ["CONFIRM", "ASKING"] } }, data: { status: "CANCELLED" } });
+  await prisma.intake.updateMany({ where: { clientId: threadOf(client), status: { in: ["CONFIRM", "ASKING"] } }, data: { status: "CANCELLED" } });
   const parsed: MoneyIntake = { v: "money", money: true, draft, guessed: Boolean(options.guessed), typeUnsure: Boolean(options.typeUnsure), attachmentId: options.attachmentId ?? "" };
   await prisma.intake.create({
     data: {
       workspaceId: client.workspaceId,
-      clientId: client.id,
+      clientId: threadOf(client),
       raw: (options.raw ?? draft.notes).slice(0, 500),
       parsed: JSON.parse(JSON.stringify(parsed)),
       status: "CONFIRM",

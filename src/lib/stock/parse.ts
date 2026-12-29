@@ -116,11 +116,12 @@ export function readItemSpec(text: string): ItemSpec | null {
       break;
     }
   }
-  // A left-over "per bag" after the rate was taken.
-  const leftover = takeRateUnit(rest);
-  if (leftover.unit) {
+  // Left-over "per pc" / "per bag" after cost and sale numbers were taken.
+  let leftover = takeRateUnit(rest);
+  while (leftover.unit) {
     rateUnit = rateUnit || leftover.unit;
     rest = leftover.rest;
+    leftover = takeRateUnit(rest);
   }
   const words = rest.trim().split(/\s+/).filter(Boolean);
   const nameWords: string[] = [];
@@ -155,7 +156,7 @@ export function readItemSpec(text: string): ItemSpec | null {
     if (spec.salePrice === null) spec.salePrice = value;
     else if (spec.opening === null) spec.opening = value;
   }
-  spec.name = cleanItemName(nameWords.join(" "));
+  spec.name = cleanStockProductName(nameWords.join(" "));
   if (spec.name.length < 2) return null;
   settlePack(spec, { pack: packTaken.found, openUnit, rateUnit, lowUnit });
   return spec;
@@ -231,20 +232,44 @@ const emptyItemSpec = (): ItemSpec => ({
   aliases: [],
 });
 
+/** Rate / qty phrases that must never stay in a parsed product name. */
+export function cleanStockProductName(value: string): string {
+  let name = value.replace(/[₹]/g, " ");
+  name = name.replace(/\b(?:per|each|@)\s*(?:pc|pcs|piece|pieces|unit|units)\.?\b/gi, " ");
+  name = name.replace(/\b(?:cost|purchase|sale|selling|sell|mrp)\b/gi, " ");
+  name = name.replace(/\b(?:per|each)\b/gi, " ");
+  name = name.replace(/[@,;:]+/g, " ");
+  name = name.replace(/\.+$/g, "");
+  name = cleanItemName(name).replace(/\.+$/g, "").trim();
+  return name;
+}
+
+/** "Office Chair 100 pc, cost 1500 per pc" → "Office Chair". */
+export function stockLineNameHint(line: string): string {
+  const unmarked = stripStockListMarker(line.trim().replace(/\s+/g, " "));
+  const m = unmarked.match(/^([\p{L}][\p{L}\p{N}&.'-]*(?:\s+[\p{L}][\p{L}\p{N}&.'-]*){0,5}?)\s+\d/u);
+  return m?.[1] ? cleanStockProductName(m[1]) : "";
+}
+
 function specFromProductLine(line: string, category: string): ItemSpec | null {
   const normalized = line.trim().replace(/\s+/g, " ");
   if (!normalized || !/^\d/.test(normalized)) return null;
-  const natural = readNaturalItem(line);
+  const unmarked = stripStockListMarker(normalized);
+  const natural = readNaturalItem(unmarked);
   let spec: ItemSpec | null = null;
   if (natural?.name && (natural.salePrice != null || natural.opening != null)) {
     spec = applySpecEdit(emptyItemSpec(), natural);
-    spec.name = cleanItemName(spec.name.replace(/[.]+$/g, "").trim());
+    spec.name = cleanStockProductName(spec.name);
   }
-  const parsed = readItemSpec(normalized);
+  const parsed = readItemSpec(unmarked);
   if (parsed?.name && parsed.name.length >= 2) {
-    if (!spec || (parsed.salePrice != null && spec.salePrice == null)) spec = { ...emptyItemSpec(), ...parsed, name: cleanItemName(parsed.name) };
+    if (!spec || (parsed.salePrice != null && spec.salePrice == null)) spec = { ...emptyItemSpec(), ...parsed, name: cleanStockProductName(parsed.name) };
     else if (spec && parsed.salePrice != null) spec.salePrice = parsed.salePrice;
     if (spec && parsed.opening != null && spec.opening == null) spec.opening = parsed.opening;
+  }
+  if (spec) {
+    const hinted = stockLineNameHint(unmarked);
+    spec.name = hinted && hinted.length >= 2 && !isFillerItemName(hinted) ? hinted : cleanStockProductName(spec.name);
   }
   if (!spec?.name || spec.name.length < 2 || isFillerItemName(spec.name)) return null;
   if (category && !spec.category) spec.category = category;
@@ -272,9 +297,22 @@ export function readMultiLineAddItems(text: string): { category: string; specs: 
   return { category, specs };
 }
 
+/** "1. Office Chair 100 pc" → "Office Chair 100 pc" so numbered WhatsApp lists parse as names. */
+export function stripStockListMarker(line: string): string {
+  return line.replace(/^\d{1,3}[\.)]\s+/, "").trim();
+}
+
+type MultiStockReader = (text: string) => { category: string; specs: ItemSpec[] } | null;
+
+let multiStockReader: MultiStockReader | null = null;
+
+/** Wired from multi-add.ts so parse.ts never `require()`s a sibling ESM module. */
+export function setMultiStockReader(reader: MultiStockReader): void {
+  multiStockReader = reader;
+}
+
 export function readStockCommand(text: string, items: StockItemLite[], now: Date): StockCommand | null {
-  const { readMultiStockAdds } = require("./multi-add") as typeof import("./multi-add");
-  const multi = readMultiStockAdds(text);
+  const multi = multiStockReader?.(text);
   if (multi && multi.specs.length >= 2) {
     return { kind: "add_item_batch", category: multi.category, specs: multi.specs };
   }

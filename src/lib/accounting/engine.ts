@@ -643,3 +643,100 @@ export function formatDoubleEntryLines(entries: DoubleEntryLine[]): string {
     .map((e) => e.side + " " + e.ledger + ": Rs " + e.amount.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }))
     .join(" | ");
 }
+
+
+export type InvoiceLineInput = {
+  /** Taxable value of the line in rupees (or the tax-inclusive value when `inclusive` is set). */
+  amount: number;
+  gstRate: number;
+};
+
+export type InvoiceEntryInput = {
+  kind: "SALES" | "PURCHASE" | "CREDIT_NOTE" | "DEBIT_NOTE";
+  party: string;
+  lines: InvoiceLineInput[];
+  intraState: boolean;
+  inclusive?: boolean;
+  mode?: "cash" | "bank" | "credit";
+  bankName?: string;
+  /** Round the invoice total to the nearest rupee, posting the difference to Round Off. */
+  roundToRupee?: boolean;
+  /** Ledger debited for a purchase when it is not stock for resale (a fixed asset). */
+  assetLedger?: string;
+};
+
+export type InvoiceRateSummary = { gstRate: number; taxablePaise: number; cgstPaise: number; sgstPaise: number; igstPaise: number };
+
+export type InvoiceEntryResult = DoubleEntryResult & {
+  rates: InvoiceRateSummary[];
+  taxablePaise: number;
+  taxPaise: number;
+  roundOffPaise: number;
+  totalPaise: number;
+};
+
+/**
+ * Builds the entry for an invoice whose lines carry different GST rates.
+ *
+ * Tax is worked out per rate on the total taxable value at that rate (the
+ * way a return reports it), not per line, so rounding does not drift with
+ * the number of lines. The optional round-off brings the invoice total to a
+ * whole rupee and is posted to its own ledger so the entry still balances
+ * to the paisa.
+ */
+export function buildInvoiceEntry(input: InvoiceEntryInput): InvoiceEntryResult {
+  const byRate = new Map<number, number>();
+  for (const item of input.lines) {
+    const rate = Math.max(0, Number(item.gstRate) || 0);
+    const raw = Math.max(0, toPaise(item.amount));
+    const taxable = input.inclusive && rate > 0 ? Math.round((raw * 100) / (100 + rate)) : raw;
+    byRate.set(rate, (byRate.get(rate) ?? 0) + taxable);
+  }
+  const rates: InvoiceRateSummary[] = [];
+  let taxablePaise = 0;
+  let cgstPaise = 0;
+  let sgstPaise = 0;
+  let igstPaise = 0;
+  for (const [gstRate, taxable] of [...byRate.entries()].sort((a, b) => a[0] - b[0])) {
+    const tax = Math.round((taxable * gstRate) / 100);
+    const cgst = input.intraState ? Math.floor(tax / 2) : 0;
+    const sgst = input.intraState ? tax - cgst : 0;
+    const igst = input.intraState ? 0 : tax;
+    rates.push({ gstRate, taxablePaise: taxable, cgstPaise: cgst, sgstPaise: sgst, igstPaise: igst });
+    taxablePaise += taxable;
+    cgstPaise += cgst;
+    sgstPaise += sgst;
+    igstPaise += igst;
+  }
+  const taxPaise = cgstPaise + sgstPaise + igstPaise;
+  const exact = taxablePaise + taxPaise;
+  const totalPaise = input.roundToRupee ? Math.round(exact / 100) * 100 : exact;
+  const roundOffPaise = totalPaise - exact;
+
+  const outward = input.kind === "SALES" || input.kind === "CREDIT_NOTE";
+  // The side the party (or cash/bank) sits on: debit for a sale and a debit note.
+  const partySide: LedgerSide = input.kind === "SALES" || input.kind === "DEBIT_NOTE" ? "DR" : "CR";
+  const otherSide: LedgerSide = partySide === "DR" ? "CR" : "DR";
+  const mode = input.kind === "SALES" || input.kind === "PURCHASE" ? input.mode ?? "credit" : "credit";
+  const partyLedger = mode === "cash" ? "Cash" : mode === "bank" ? input.bankName?.trim() || "Bank Account" : input.party.trim();
+  const partyGroup = mode === "cash" ? "Cash-in-Hand" : mode === "bank" ? "Bank Accounts" : outward ? "Sundry Debtors" : "Sundry Creditors";
+  const valueLedger =
+    input.kind === "SALES" ? "Sales Accounts" : input.kind === "CREDIT_NOTE" ? "Sales Return" : input.kind === "DEBIT_NOTE" ? "Purchase Return" : input.assetLedger?.trim() || "Purchase Accounts";
+  const valueGroup = outward ? "Sales Accounts" : input.kind === "PURCHASE" && input.assetLedger?.trim() ? "Fixed Assets" : "Purchase Accounts";
+  const taxPrefix = outward ? "Output" : "Input";
+
+  const entries: DoubleEntryLine[] = [];
+  const push = (ledger: string, side: LedgerSide, paise: number, group: string) => {
+    if (paise > 0) entries.push(line(ledger, side, paise, group));
+  };
+  push(partyLedger, partySide, totalPaise, partyGroup);
+  push(valueLedger, otherSide, taxablePaise, valueGroup);
+  push(taxPrefix + " CGST", otherSide, cgstPaise, "Duties & Taxes");
+  push(taxPrefix + " SGST", otherSide, sgstPaise, "Duties & Taxes");
+  push(taxPrefix + " IGST", otherSide, igstPaise, "Duties & Taxes");
+  if (roundOffPaise > 0) push("Round Off", otherSide, roundOffPaise, "Indirect Expenses");
+  if (roundOffPaise < 0) push("Round Off", partySide, -roundOffPaise, "Indirect Expenses");
+
+  const { totalDebit, totalCredit, totalDebitPaise, totalCreditPaise } = assertBalanced(entries);
+  return { kind: input.kind, entries, totalDebit, totalCredit, totalDebitPaise, totalCreditPaise, rates, taxablePaise, taxPaise, roundOffPaise, totalPaise };
+}

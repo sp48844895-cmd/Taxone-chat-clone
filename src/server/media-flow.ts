@@ -24,6 +24,8 @@ import { botReply } from "@/server/bot-reply";
 import { postIntake } from "@/server/desk-flow";
 import { startDraftEntry } from "@/server/customer-flow";
 import { startMoneyFromDocument } from "@/server/money";
+import { issueVoucherNumber } from "@/server/ledger/post";
+import { loadConversationClient, threadOf } from "@/server/conversation";
 
 export type InboundFile = { kind: "image" | "document"; id: string; mime: string | null; filename: string | null; caption: string };
 
@@ -65,7 +67,7 @@ export async function handleCustomerMedia(
   options: { fetchImpl?: FetchLike; now?: Date } = {},
 ): Promise<void> {
   if (!aiUsageContext()) return withAiUsageContext({ workspaceId, clientId }, () => handleCustomerMedia(workspaceId, clientId, file, options));
-  const client = await prisma.client.findFirst({ where: { id: clientId, workspaceId } });
+  const client = await loadConversationClient(workspaceId, clientId);
   if (!client) return;
   const now = options.now ?? new Date();
   const type = fileType(file);
@@ -170,12 +172,12 @@ async function offerEntries(client: Target, entries: DocEntry[], skipped: { row:
     await botReply(client, CANT_READ, false);
     return;
   }
-  await prisma.intake.updateMany({ where: { clientId: client.id, status: { in: ["CONFIRM", "ASKING"] } }, data: { status: "CANCELLED" } });
+  await prisma.intake.updateMany({ where: { clientId: threadOf(client), status: { in: ["CONFIRM", "ASKING"] } }, data: { status: "CANCELLED" } });
   const parsed: Batch = { v: 3, batch: true, entries: usable, source };
   await prisma.intake.create({
     data: {
       workspaceId: client.workspaceId,
-      clientId: client.id,
+      clientId: threadOf(client),
       raw: (file.filename || file.caption || source).slice(0, 200),
       parsed: JSON.parse(JSON.stringify(parsed)),
       status: "CONFIRM",
@@ -207,13 +209,6 @@ const KIND_WORD = { sale: "Sale", purchase: "Purchase", expense: "Expense", paym
 
 async function saveBatch(client: Target, entries: DocEntry[]): Promise<string> {
   const parties = await prisma.party.findMany({ where: { clientId: client.id }, select: { id: true, name: true, gstin: true, phone: true, email: true } });
-  const counts = new Map<string, number>();
-  const countOf = async (kind: "SALES" | "PURCHASE" | "PAYMENT" | "RECEIPT") => {
-    if (!counts.has(kind)) counts.set(kind, await prisma.voucherDraft.count({ where: { clientId: client.id, kind } }));
-    const next = (counts.get(kind) ?? 0) + 1;
-    counts.set(kind, next);
-    return next;
-  };
   const done = new Map<string, { count: number; total: number }>();
   let duplicates = 0;
   let failed = 0;
@@ -232,14 +227,14 @@ async function saveBatch(client: Target, entries: DocEntry[]): Promise<string> {
           const created = await prisma.party.create({ data: { workspaceId: client.workspaceId, clientId: client.id, name: party } });
           parties.push({ id: created.id, name: created.name, gstin: "", phone: "", email: "" });
         }
-        const number = (kind === "PAYMENT" ? "PMT-" : "RCT-") + String(await countOf(kind)).padStart(4, "0");
+        const number = entry.invoiceNo || (await issueVoucherNumber(client.id, kind, kind === "PAYMENT" ? "PMT-" : "RCT-"));
         await prisma.voucherDraft.create({
           data: {
             workspaceId: client.workspaceId,
             clientId: client.id,
             kind,
             voucherDate: draft.date,
-            voucherNumber: entry.invoiceNo || number,
+            voucherNumber: number,
             partyLedger: party,
             accountLedger: mode === "Credit" ? "Cash" : mode,
             amount: t.total.toFixed(2),
@@ -260,7 +255,7 @@ async function saveBatch(client: Target, entries: DocEntry[]): Promise<string> {
           date: draft.date,
           amount: t.total.toFixed(2),
           gstRate: String(draft.gstRate ?? 0),
-          invoiceNo: draft.invoiceNo || (kind === "PURCHASE" ? "PUR-" : "SAL-") + String(await countOf(kind)).padStart(4, "0"),
+          invoiceNo: draft.invoiceNo || (await issueVoucherNumber(client.id, kind, kind === "PURCHASE" ? "PUR-" : "SAL-")),
           kind,
           payment: mode,
         } as Parameters<typeof postIntake>[2];

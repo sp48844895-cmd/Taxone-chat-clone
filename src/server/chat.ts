@@ -32,8 +32,10 @@ import { captureServerError } from "@/server/monitoring";
 import { botReply, rememberLanguage } from "@/server/bot-reply";
 import { handleCustomerMedia, looksLikeStatement } from "@/server/media-flow";
 import { putMockMedia } from "@/lib/whatsapp/media";
+import { salesRegisterWithMergedTitle } from "@/lib/excel/samples";
 import { recordWhatsappRegister } from "@/server/registers";
 import { recordWhatsappStatement } from "@/server/statements";
+import { ensureMemberThread } from "@/server/conversation";
 
 const messageInclude = {
   author: {
@@ -586,10 +588,18 @@ export async function storeInbound(workspaceId: string, inbound: InboundMessage)
   if (!phone) {
     return;
   }
-  const client = await prisma.client.findUnique({
+  const profileName = inbound.profileName?.trim() || null;
+  let client = await prisma.client.findUnique({
     where: { workspaceId_phone: { workspaceId, phone } },
   });
-  const profileName = inbound.profileName?.trim() || null;
+  // A number the owner added to the team writes to the company's books: give
+  // it a thread pointing there (or point an empty existing thread there).
+  if (!client || !client.booksClientId) {
+    const member = await prisma.whatsAppMember.findUnique({ where: { workspaceId_phone: { workspaceId, phone } }, select: { name: true } });
+    if (member) {
+      client = (await ensureMemberThread(workspaceId, phone, member.name || profileName || "")) ?? client;
+    }
+  }
   if (!client) {
     await holdUnapproved(workspaceId, phone, inbound.waMessageId, inbound.content.body, profileName);
     return;
@@ -621,7 +631,7 @@ export async function storeInbound(workspaceId: string, inbound: InboundMessage)
         clientId: client.id,
         direction: MessageDirection.INBOUND,
         type: contentType(inbound.content.kind),
-        body: inboundTextBody,
+        body: inboundHandlerBody || inboundTextBody,
         waMessageId: inbound.waMessageId,
         mediaId: media?.id,
         mediaMime: media?.mime,
@@ -634,9 +644,22 @@ export async function storeInbound(workspaceId: string, inbound: InboundMessage)
     if (inbound.content.kind === "document" && !readAsEntry) {
       const filename = inbound.content.media.filename;
       if (filename && /\.(xlsx|xls|csv)$/i.test(filename) && !/statement|passbook/i.test(filename)) {
-        await recordWhatsappRegister(workspaceId, client.id, message.id, filename);
+        await recordWhatsappRegister(workspaceId, client.booksClientId ?? client.id, message.id, filename, media?.id ?? null);
       } else {
-        await recordWhatsappStatement(workspaceId, client.id, message.id, filename);
+        const imported = await recordWhatsappStatement(workspaceId, client.booksClientId ?? client.id, message.id, filename, media?.id ?? null);
+        if (imported) {
+          await botReply(
+            client,
+            [
+              "🏦 Bank statement padh liya" + (imported.bank !== "UNKNOWN" ? " (" + imported.bank + ")" : "") + ": " + imported.lines + " lines.",
+              imported.matched ? "✅ " + imported.matched + " pehle se books me hain (dobara nahi chadhengi)." : "",
+              imported.toReview ? "📝 " + imported.toReview + " lines review ke liye rakhi hain. Abhi kuch bhi books me save nahi hua." : "Sab lines pehle se books me hain.",
+              imported.scanned ? "⚠️ Ye scan se padha gaya hai" + (imported.balanceProblems ? " aur " + imported.balanceProblems + " lines ka balance match nahi hua" : "") + " — post karne se pehle har line check kar lein." : "",
+              imported.toReview ? "Desk par Statements me jaakar ledger check karke post karein." : "",
+            ].filter(Boolean).join("\n"),
+            false,
+          );
+        }
       }
     }
   } catch (error) {
@@ -669,7 +692,11 @@ export async function storeInbound(workspaceId: string, inbound: InboundMessage)
     try {
       const caption = [media.filename, "Image", "Document"].includes(inbound.content.body) ? "" : inbound.content.body;
       let handledByVision = false;
-      if (inbound.content.kind === "image") {
+      // Two readers exist for a bill photo. The document reader below is the
+      // one that has been reading every photo so far. The dedicated vision
+      // reader was failing on each call and is now fixed, but has never run
+      // on real photos, so it stays off until BILL_VISION_FIRST=1 is set.
+      if (inbound.content.kind === "image" && process.env.BILL_VISION_FIRST === "1") {
         const downloaded = await downloadMedia(media.id);
         if (downloaded) {
           const ocr = await extractBillFromImage(downloaded.bytes, downloaded.mime || media.mime || "image/jpeg", { caption });
@@ -723,12 +750,14 @@ export async function storeInbound(workspaceId: string, inbound: InboundMessage)
         await handleClientText(workspaceId, client.id, inboundHandlerBody);
       }
     } catch (error) {
-      console.error("Client text was stored but the desk reply failed");
-      if (error instanceof Error && error.message) {
-        await prisma.syncLog.create({
-          data: { workspaceId, clientId: client.id, status: "FAILED", message: "Desk reply failed" },
-        }).catch(() => undefined);
-      }
+      const reason = error instanceof Error ? error.message : String(error);
+      console.error("Client text was stored but the desk reply failed:", reason);
+      if (error instanceof Error && error.stack) console.error(error.stack);
+      captureServerError(error, { workspaceId, wamid: inbound.waMessageId, stage: "desk_reply" });
+      await prisma.syncLog.create({
+        data: { workspaceId, clientId: client.id, status: "FAILED", message: "Desk reply failed: " + reason.slice(0, 300) },
+      }).catch(() => undefined);
+      await botReply(client, "Maaf kijiye, message padhne mein dikkat aayi. Kripya dobara bhej dijiye.", false).catch(() => undefined);
     }
   }
 }
@@ -790,7 +819,11 @@ export async function simulateInbound(
     });
     return;
   }
+  // No file attached: the simulator sends its own demo workbook as a real
+  // file, so it goes through the same reader a customer's file would.
   const caption = body || "Sales register for October 2026";
+  const demoId = `media.mock.${randomUUID()}`;
+  putMockMedia(demoId, { bytes: salesRegisterWithMergedTitle(), mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
   await storeInbound(workspaceId, {
     waMessageId: `wamid.mock.in.${randomUUID()}`,
     from: client.phone,
@@ -800,7 +833,7 @@ export async function simulateInbound(
       kind: "document",
       body: caption,
       media: {
-        id: `media.mock.${randomUUID()}`,
+        id: demoId,
         mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         filename: "sales-register-oct-2026.xlsx",
         sha256: null,

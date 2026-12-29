@@ -1,0 +1,9 @@
+[Unit]
+Description=Practiq weekly collections routine (prepares reminder lists and asks the owner; never sends a reminder)
+After=taxone.service
+
+[Service]
+Type=oneshot
+# CRON_SECRET is read from the app's own environment file.
+EnvironmentFile=/var/www/taxone/.env
+ExecStart=/usr/bin/curl -sS --fail -X POST -H "Authorization: Bearer ${CRON_SECRET}" http://127.0.0.1:4317/api/cron/collections

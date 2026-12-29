@@ -35,7 +35,7 @@ test("reads HDFC, SBI, ICICI, Axis, and Kotak statement exports", () => {
   assert.equal(kotak.transactions[1]?.debit, "3200.00");
 });
 
-test("reads an Excel workbook and a text PDF, and mock-reads a scanned PDF", () => {
+test("reads an Excel workbook and a text PDF, and refuses a scanned PDF", () => {
   const rows = HDFC_CSV.trim().split(/\n/).map((line) => line.split(","));
   const book = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(rows), "Statement");
@@ -54,13 +54,8 @@ test("reads an Excel workbook and a text PDF, and mock-reads a scanned PDF", () 
   assert.equal(pdf.transactions.length, 3);
   assert.equal(pdf.scanned, false);
 
-  const scan = parseStatementFile({
-    filename: "hdfc-scanned.pdf",
-    bytes: scannedPdf(),
-  });
-  assert.equal(scan.scanned, true);
-  assert.equal(scan.bank, "HDFC");
-  assert.equal(scan.transactions[0]?.narration.includes("SWIGGY"), true);
+  // A scan has no text to read: it must be refused, never filled with sample rows.
+  assert.throws(() => parseStatementFile({ filename: "hdfc-scanned.pdf", bytes: scannedPdf() }), /scan with no readable text/);
 });
 
 test("mock AI suggests ledgers and then prefers a confirmed mapping", () => {

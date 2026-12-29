@@ -1,17 +1,21 @@
 import "server-only";
 
-import { createHash, randomBytes } from "crypto";
+import { randomBytes } from "crypto";
 
 import { prisma } from "@/lib/db";
-import { hashPassword } from "@/server/auth";
+import { canAcceptPortalInvite } from "@/lib/security/portal-policy";
+import { hashPassword, hashToken } from "@/server/auth";
 import { ChatError } from "@/server/errors";
 import { sendMail } from "@/server/mail";
 
 const HOURS = 48;
 
 function hash(token: string): string {
-  const secret = process.env.SESSION_SECRET?.trim() || "practiq";
-  return createHash("sha256").update(`${secret}:portal:${token}`).digest("hex");
+  // hashToken refuses to run without a real SESSION_SECRET, so a missing
+  // secret can never fall back to a guessable value.
+  // Same digest as before (sha256 of "<secret>:portal:<token>"), so links
+  // already sent keep working.
+  return hashToken(`portal:${token}`);
 }
 
 export async function sendPortalInvite(workspaceId: string, clientId: string) {
@@ -27,6 +31,23 @@ export async function sendPortalInvite(workspaceId: string, clientId: string) {
   await sendMail(workspaceId, client.email, "Set your Practiq password", `Set your password within 48 hours:\n${origin}/set-password?token=${token}`);
 }
 
+/** Finds the client record a "forgot password" request for this email should go to, if any. */
+export async function clientForPasswordReset(email: string): Promise<{ workspaceId: string; id: string } | null> {
+  const user = await prisma.user.findUnique({
+    where: { email },
+    include: { memberships: { select: { role: true, workspaceId: true, clientId: true } } },
+  });
+  if (user) {
+    const portal = user.memberships.find((membership) => membership.role === "CLIENT" && membership.clientId);
+    if (!portal?.clientId || user.memberships.length !== 1) {
+      return null;
+    }
+    return { workspaceId: portal.workspaceId, id: portal.clientId };
+  }
+  const client = await prisma.client.findFirst({ where: { email }, orderBy: { createdAt: "asc" }, select: { id: true, workspaceId: true } });
+  return client;
+}
+
 export async function acceptPortalToken(token: string, password: string) {
   const row = await prisma.portalToken.findUnique({ where: { tokenHash: hash(token) }, include: { client: true } });
   if (!row || row.usedAt || row.expiresAt.getTime() < Date.now()) {
@@ -35,7 +56,17 @@ export async function acceptPortalToken(token: string, password: string) {
   if (password.length < 8) {
     throw new ChatError("Use at least 8 characters.", 400);
   }
-  const existing = await prisma.user.findUnique({ where: { email: row.email } });
+  const existing = await prisma.user.findUnique({
+    where: { email: row.email },
+    include: { memberships: { select: { role: true, workspaceId: true, clientId: true } } },
+  });
+  // An invite may only set the password of a brand-new user, or of the portal
+  // login that already belongs to this same client. It must never reset the
+  // password of a firm user, or of a portal login at another firm, just
+  // because someone typed their email into a client record.
+  if (existing && !canAcceptPortalInvite(existing.memberships, { workspaceId: row.client.workspaceId, clientId: row.client.id })) {
+    throw new ChatError("This email already has a Practiq account. Sign in with that account's password, or ask your accountant to use a different email.", 409);
+  }
   const passwordHash = await hashPassword(password);
   const user = existing
     ? await prisma.user.update({ where: { id: existing.id }, data: { passwordHash } })

@@ -4,8 +4,8 @@ import { z } from "zod";
 import { prisma } from "@/lib/db";
 import { fieldError } from "@/lib/validators";
 import { hashPassword } from "@/server/auth";
-import { handle, jsonError, requireAuth } from "@/server/http";
-import { acceptPortalToken, sendPortalInvite } from "@/server/portal";
+import { handle, jsonError, requireAuth, tooMany } from "@/server/http";
+import { acceptPortalToken, clientForPasswordReset, sendPortalInvite } from "@/server/portal";
 
 const setSchema = z.object({ action: z.literal("set"), token: z.string().min(10), password: z.string().min(8).max(200) });
 const forgotSchema = z.object({ action: z.literal("forgot"), email: z.string().email() });
@@ -19,12 +19,17 @@ export async function POST(request: Request) {
     if (!parsed.success) {
       return jsonError(fieldError(parsed.error), 400);
     }
+    if (parsed.data.action === "set" || parsed.data.action === "forgot") {
+      // Token guessing and reset-mail flooding both come through here.
+      const limited = tooMany(request, "portal-" + parsed.data.action, 8, 15 * 60_000, parsed.data.action === "forgot" ? parsed.data.email : "");
+      if (limited) return limited;
+    }
     if (parsed.data.action === "set") {
       await acceptPortalToken(parsed.data.token, parsed.data.password);
       return NextResponse.json({ ok: true });
     }
     if (parsed.data.action === "forgot") {
-      const client = await prisma.client.findFirst({ where: { email: parsed.data.email.toLowerCase() } });
+      const client = await clientForPasswordReset(parsed.data.email.toLowerCase());
       if (client) {
         await sendPortalInvite(client.workspaceId, client.id);
       }

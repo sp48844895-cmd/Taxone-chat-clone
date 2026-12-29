@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/db";
+import { can, type Permission } from "@/lib/permissions";
 import { normalizePhone } from "@/lib/phone";
 
 export type WhatsAppRoleValue = "OWNER" | "ACCOUNTANT" | "STAFF";
@@ -32,78 +33,57 @@ export type RbacDecision = {
  *   CANNOT toggle kill switch or manage roles.
  * - OWNER: full access including kill switch, period lock, and role management.
  */
+const ACTION_PERMISSION: Record<RbacAction, Permission> = {
+  check_stock: "stock.read",
+  draft_entry: "entry.draft",
+  upload_media: "media.upload",
+  view_own_drafts: "entry.draft",
+  confirm_entry: "entry.post",
+  reverse_entry: "entry.reverse",
+  view_pnl_cashflow: "reports.financial",
+  view_reports_gst: "reports.financial",
+  toggle_kill_switch: "settings.kill_switch",
+  toggle_period_lock: "settings.period_lock",
+  manage_roles: "team.manage",
+};
+
+const DENIED_REASON: Record<RbacAction, string> = {
+  check_stock: "🔒 Is number ko stock dekhne ka access nahi hai.",
+  draft_entry: "🔒 Is number ko entry banane ka access nahi hai.",
+  upload_media: "🔒 Is number ko file bhejne ka access nahi hai.",
+  view_own_drafts: "🔒 Is number ko drafts dekhne ka access nahi hai.",
+  confirm_entry: "🔒 Is number ko entry confirm karne ka access nahi hai.",
+  reverse_entry: "🔒 Entry reverse/undo karne ka access sirf Owner ya Accountant ke paas hai.",
+  view_pnl_cashflow: "🔒 Full P&L aur Cash-Flow summary sirf Owner ya Accountant dekh sakte hain.",
+  view_reports_gst: "🔒 Full GST/ledger reports sirf Owner ya Accountant dekh sakte hain.",
+  toggle_kill_switch: "🔒 Sirf Owner hi bot writes pause/resume (kill switch) kar sakte hain.",
+  toggle_period_lock: "🔒 Kill switch aur Period Lock sirf Owner change kar sakte hain.",
+  manage_roles: "🔒 Sirf Owner hi WhatsApp team roles manage kar sakte hain.",
+};
+
+/**
+ * Answers "may this WhatsApp role do this?" from the shared permission list
+ * in src/lib/permissions.ts, the same list the web desk uses.
+ */
 export function checkRbacPermission(
   role: WhatsAppRoleValue,
   action: RbacAction,
   context: { amountInr?: number } = {},
 ): RbacDecision {
-  if (role === "OWNER") {
-    return { allowed: true };
+  const actor = { via: "whatsapp" as const, role };
+  if (!can(actor, ACTION_PERMISSION[action])) {
+    return { allowed: false, reason: DENIED_REASON[action] };
   }
-
-  if (role === "ACCOUNTANT") {
-    if (action === "toggle_kill_switch") {
-      return {
-        allowed: false,
-        reason: "🔒 Sirf Owner hi bot writes pause/resume (kill switch) kar sakte hain.",
-      };
-    }
-    if (action === "manage_roles") {
-      return {
-        allowed: false,
-        reason: "🔒 Sirf Owner hi WhatsApp team roles manage kar sakte hain.",
-      };
-    }
-    return { allowed: true };
+  if (action === "confirm_entry" && !can(actor, "entry.post.high_value") && Number(context.amountInr ?? 0) >= STAFF_HIGH_VALUE_THRESHOLD_INR) {
+    return {
+      allowed: false,
+      reason:
+        "🔒 Staff ₹" +
+        STAFF_HIGH_VALUE_THRESHOLD_INR.toLocaleString("en-IN") +
+        " ya usse badi entry confirm nahi kar sakte. Draft saved hai — Owner ya Accountant se confirm karwayein.",
+    };
   }
-
-  // STAFF
-  switch (action) {
-    case "check_stock":
-    case "draft_entry":
-    case "upload_media":
-    case "view_own_drafts":
-      return { allowed: true };
-    case "confirm_entry": {
-      const amt = Number(context.amountInr ?? 0);
-      if (amt >= STAFF_HIGH_VALUE_THRESHOLD_INR) {
-        return {
-          allowed: false,
-          reason:
-            "🔒 Staff ₹" +
-            STAFF_HIGH_VALUE_THRESHOLD_INR.toLocaleString("en-IN") +
-            " ya usse badi entry confirm nahi kar sakte. Draft saved hai — Owner ya Accountant se confirm karwayein.",
-        };
-      }
-      return { allowed: true };
-    }
-    case "reverse_entry":
-      return {
-        allowed: false,
-        reason: "🔒 Entry reverse/undo karne ka access sirf Owner ya Accountant ke paas hai.",
-      };
-    case "view_pnl_cashflow":
-      return {
-        allowed: false,
-        reason: "🔒 Full P&L aur Cash-Flow summary sirf Owner ya Accountant dekh sakte hain.",
-      };
-    case "view_reports_gst":
-      return {
-        allowed: false,
-        reason: "🔒 Full GST/ledger reports sirf Owner ya Accountant dekh sakte hain.",
-      };
-    case "toggle_kill_switch":
-    case "toggle_period_lock":
-      return {
-        allowed: false,
-        reason: "🔒 Kill switch aur Period Lock sirf Owner change kar sakte hain.",
-      };
-    case "manage_roles":
-      return {
-        allowed: false,
-        reason: "🔒 Team roles sirf Owner manage kar sakte hain.",
-      };
-  }
+  return { allowed: true };
 }
 
 export type RoleCommand =

@@ -3,7 +3,7 @@ import { z } from "zod";
 
 import { fieldError } from "@/lib/validators";
 import { viewerFrom } from "@/server/access";
-import { handle, jsonError, requireAuth } from "@/server/http";
+import { handle, jsonError, requireAuth, requireStaff } from "@/server/http";
 import { listStatements, pushBankTransactions, updateBankTransaction } from "@/server/statements";
 
 const updateSchema = z.object({
@@ -35,7 +35,7 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   return handle(async () => {
-    const auth = await requireAuth();
+    const auth = await requireStaff();
     if (!auth.ok) {
       return auth.response;
     }

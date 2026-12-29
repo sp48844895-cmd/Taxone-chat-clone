@@ -4,17 +4,16 @@ import { unstable_rethrow } from "next/navigation";
 import { NextResponse } from "next/server";
 
 import { parseWebhook } from "@/lib/whatsapp/parse";
+import { gateWebhook } from "@/lib/security/webhook-policy";
 import { verifyMetaSignature } from "@/lib/whatsapp/signature";
 import { normalizePhone } from "@/lib/phone";
-import { prisma } from "@/lib/db";
-import type { InboundMessage } from "@/lib/whatsapp/parse";
-import { applyStatus, resolveWhatsappWorkspace, storeInbound } from "@/server/chat";
-import { notifyDisabledCustomer } from "@/server/customers";
+import { applyStatus } from "@/server/chat";
+import { routeInbound } from "@/server/inbound-router";
 import { ChatError } from "@/server/errors";
 import { jsonError } from "@/server/http";
 import { captureServerError } from "@/server/monitoring";
 import { loadWhatsappRuntime } from "@/server/wa-runtime";
-import { claimWhatsAppMessageId } from "@/server/phase3-trust";
+import { claimWhatsAppMessageId, releaseWhatsAppMessageId } from "@/server/phase3-trust";
 import { enqueueWhatsAppInbound } from "@/server/whatsapp-queue";
 
 export async function verifyWhatsappWebhook(request: Request): Promise<Response> {
@@ -32,7 +31,16 @@ export async function verifyWhatsappWebhook(request: Request): Promise<Response>
 export async function receiveWhatsappWebhook(request: Request): Promise<Response> {
   const raw = await request.text();
   const runtime = await loadWhatsappRuntime();
-  if (runtime.appSecret) {
+  const gate = gateWebhook({
+    mode: runtime.mode,
+    hasAppSecret: Boolean(runtime.appSecret),
+    production: process.env.NODE_ENV === "production",
+  });
+  if (!gate.accept) {
+    console.error(gate.reason);
+    return new Response("Webhook not configured", { status: gate.status });
+  }
+  if (gate.verify) {
     const signature = request.headers.get("x-hub-signature-256");
     if (!verifyMetaSignature(raw, signature, runtime.appSecret)) {
       return new Response("Invalid signature", { status: 401 });
@@ -50,7 +58,13 @@ export async function receiveWhatsappWebhook(request: Request): Promise<Response
       const claimed = await claimWhatsAppMessageId(message.waMessageId);
       if (!claimed) continue;
       const waUserId = normalizePhone(message.from) ?? message.from;
-      await enqueueWhatsAppInbound(waUserId, message, routeInbound);
+      try {
+        await enqueueWhatsAppInbound(waUserId, message, routeInbound);
+      } catch (error) {
+        // Not queued and not handled: let WhatsApp's retry through.
+        await releaseWhatsAppMessageId(message.waMessageId);
+        throw error;
+      }
     }
     for (const status of parsed.statuses) {
       await applyStatus(null, status);
@@ -67,32 +81,4 @@ export async function receiveWhatsappWebhook(request: Request): Promise<Response
   }
 }
 
-export async function routeInbound(message: InboundMessage): Promise<void> {
-  const phone = normalizePhone(message.from);
-  if (!phone) {
-    return;
-  }
-  const customer = await prisma.workspace.findUnique({ where: { customerPhone: phone } });
-  if (customer) {
-    if (customer.disabledAt) {
-      await notifyDisabledCustomer(customer.id, phone);
-      return;
-    }
-    await storeInbound(customer.id, message);
-    return;
-  }
-  const member = await prisma.whatsAppMember.findFirst({
-    where: { phone },
-    include: { workspace: true },
-  });
-  if (member?.workspace) {
-    if (member.workspace.disabledAt) {
-      await notifyDisabledCustomer(member.workspace.id, phone);
-      return;
-    }
-    await storeInbound(member.workspace.id, message);
-    return;
-  }
-  const home = await resolveWhatsappWorkspace();
-  await storeInbound(home.id, message);
-}
+export { routeInbound };
