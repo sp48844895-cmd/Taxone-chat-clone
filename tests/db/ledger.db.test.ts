@@ -46,7 +46,7 @@ test("every voucher type keeps the books tied, and reports agree with each other
   const sale = await prisma.voucherDraft.create({
     data: { ...base, kind: "SALES", voucherNumber: "INV-1", partyLedger: "Asha Stores", accountLedger: "Sales Accounts", amount: "1180.00", taxable: "1000.00", cgst: "90.00", sgst: "90.00" },
   });
-  await prisma.stockMovement.create({ data: { workspaceId: workspace.id, clientId: client.id, itemId: item.id, type: "SALE", qty: 4, moveDate: "2026-11-05", voucherId: sale.id } });
+  await prisma.stockMovement.create({ data: { workspaceId: workspace.id, clientId: client.id, itemId: item.id, type: "SALE", qty: -4, moveDate: "2026-11-05", voucherId: sale.id } });
   await assertTies(client.id, "credit sale");
 
   // Credit purchase with lines saved by the engine.

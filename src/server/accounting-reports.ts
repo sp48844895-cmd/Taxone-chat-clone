@@ -125,10 +125,8 @@ export async function checkLowStockAlerts(clientId: string, itemIds?: string[]):
   for (const item of items) {
     let qty = Number(item.openingStock);
     for (const m of item.moves) {
-      const q = Number(m.qty);
-      if (m.type === "IN" || m.type === "PURCHASE") qty += q;
-      else if (m.type === "OUT" || m.type === "SALE") qty -= q;
-      else if (m.type === "ADJUST") qty += q;
+      // Movements are stored signed: a sale or stock-out is already negative.
+      qty += Number(m.qty);
     }
     const low = Number(item.lowStock);
     if (qty <= low) {
@@ -405,10 +403,8 @@ export async function generateAccountingReport(input: {
     const rows = items.map((item) => {
       let qty = Number(item.openingStock);
       for (const m of item.moves) {
-        const q = Number(m.qty);
-        if (m.type === "IN" || m.type === "PURCHASE") qty += q;
-        else if (m.type === "OUT" || m.type === "SALE") qty -= q;
-        else if (m.type === "ADJUST") qty += q;
+        // Movements are stored signed: a sale or stock-out is already negative.
+        qty += Number(m.qty);
       }
       const rate = Number(item.purchasePrice) || Number(item.salePrice) || 0;
       const val = round2(Math.max(0, qty) * rate);

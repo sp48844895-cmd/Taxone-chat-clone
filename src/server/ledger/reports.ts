@@ -65,8 +65,8 @@ export async function stockValues(clientId: string, period: Period = {}): Promis
     let atStart = Number(item.openingStock);
     let atEnd = Number(item.openingStock);
     for (const move of item.moves) {
-      const qty = Number(move.qty);
-      const change = move.type === "OUT" || move.type === "SALE" ? -qty : qty;
+      // Movements are stored signed: a sale or stock-out is already negative.
+      const change = Number(move.qty);
       if (period.from && move.moveDate < period.from) atStart += change;
       if (!period.to || move.moveDate <= period.to) atEnd += change;
     }
