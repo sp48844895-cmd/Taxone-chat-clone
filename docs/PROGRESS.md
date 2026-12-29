@@ -194,3 +194,26 @@ Verified
 For the owner
 - Create and get approved a WhatsApp template named `payment_reminder` with four variables: party name, your business name, amount, bill numbers. Until then reminders cannot be sent in live mode.
 - The weekly routine needs a timer that calls the cron endpoint with `CRON_SECRET`. It is not installed.
+
+## Phase 8 · Hardening and usage credits — done; payments and public API held for the owner
+
+Built
+- Rate limits: sign-in (10 tries in 10 minutes per address and per account), registration (5 an hour per address), portal password set and reset (8 in 15 minutes). The reply is 429 with a retry time.
+- Cross-site request check: a request that changes something and names another website as its origin is refused. Webhooks, the Tally connector and the cron endpoint are exempt because they authenticate with their own signature or secret. When the public host cannot be known (no `APP_URL`, no forwarded host) the check stands down rather than break every form.
+- Security headers on every response: no content sniffing, same-origin framing only, strict referrer policy, a permissions policy, and HSTS.
+- Usage credits: every AI call is metered into the business's credit balance (one credit = Rs 0.10 of AI cost by default, `CREDIT_VALUE_INR`). The platform admin grants credits and can switch enforcement on per business (`/api/credits`). Enforcement is off by default, so nothing changes until it is switched on.
+- With enforcement on and credits gone, no AI call is made for that business (refused at the one wrapper every model call passes through), the rule-based understanding takes over, and the user is told once a day. Entries and reports keep working.
+
+Verified
+- 332 unit tests, 28 database tests, 9 connector tests, lint with no errors, production build.
+- On the running test instance: cross-site POST 403, same-site POST 201, script with no Origin 201, webhook reaches its own gate, GET unaffected, all five headers present, sign-in returns 429 from the 11th try, credits API 401 without a session and 403 for a firm admin trying to grant.
+- Database test: usage lowers the balance, an overdrawn business is still served when not enforced, an enforced empty balance makes zero model calls while the entry is still saved by the rules, the notice goes out once, a top-up restores AI.
+
+Not built, and why
+- Online payments (Razorpay) and pricing plans. Credits are granted by hand. Taking money needs the owner's gateway account, prices and refund rules, and payment code should not ship untested against the real gateway.
+- Public REST API and agent tools: deferred, as agreed in the plan.
+- A separate queue worker process: still inside the web process.
+- Content security policy: needs an allow-list worked out against the live site (embedded billing app, inline styles).
+- Voice transcription and the knowledge-base lookup call their providers directly, so they are neither metered into credits nor stopped when credits run out.
+- `xlsx@0.18.5` has known published vulnerabilities (prototype pollution, and a regular-expression denial of service). The fixed versions are distributed from the vendor's own site, not from npm. Changing where a dependency is installed from is the owner's call.
+- Rate limits live in the web process's memory. They reset on restart and would need Redis if the app ever runs on more than one server.

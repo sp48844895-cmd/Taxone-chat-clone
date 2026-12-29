@@ -94,3 +94,24 @@ test("the bill photo reader reaches the model through the real fetch when none i
     globalThis.fetch = realFetch;
   }
 });
+
+test("rate limit allows a burst, refuses the rest, and recovers after the window", async () => {
+  const { rateLimit, clearRateLimit, sameOrigin, clientAddress } = await import("../src/lib/security/rate-limit");
+  const key = "test:" + Math.random();
+  const t0 = 1_000_000;
+  for (let i = 0; i < 3; i += 1) assert.deepEqual(rateLimit(key, 3, 60_000, t0 + i * 1000), { allowed: true });
+  assert.deepEqual(rateLimit(key, 3, 60_000, t0 + 5000), { allowed: false, retryAfterSeconds: 55 });
+  // The first hit ages out a minute after it was made.
+  assert.deepEqual(rateLimit(key, 3, 60_000, t0 + 60_000), { allowed: true });
+  assert.equal(rateLimit(key, 3, 60_000, t0 + 60_500).allowed, false);
+  clearRateLimit(key);
+  assert.equal(rateLimit(key, 3, 60_000, t0 + 60_600).allowed, true);
+
+  assert.equal(sameOrigin("https://app.example.in", "app.example.in"), true);
+  assert.equal(sameOrigin("https://evil.example", "app.example.in"), false);
+  assert.equal(sameOrigin("https://app.example.in.evil.example", "app.example.in"), false);
+  assert.equal(sameOrigin("null", "app.example.in"), false);
+  assert.equal(sameOrigin(null, "app.example.in"), true, "no Origin: a script or server call, not a browser on another site");
+  assert.equal(clientAddress(new Headers({ "x-forwarded-for": "203.0.113.7, 10.0.0.1" })), "203.0.113.7");
+  assert.equal(clientAddress(new Headers()), "unknown");
+});

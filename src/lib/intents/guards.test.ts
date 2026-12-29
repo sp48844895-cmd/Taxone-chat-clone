@@ -96,3 +96,16 @@ test("team invite and join commands are read exactly", async () => {
   assert.equal(parseJoinCommand("join 1234"), null);
   assert.equal(parseJoinCommand("please join 48213907 now"), null);
 });
+
+test("AI cost becomes credits: any cost uses at least one, no cost uses none", async () => {
+  const { creditsForCost, creditValueInr } = await import("../credits/meter");
+  assert.equal(creditsForCost(0), 0);
+  assert.equal(creditsForCost(-1), 0);
+  assert.equal(creditsForCost(0.001), 1);
+  assert.equal(creditsForCost(0.1), 1);
+  assert.equal(creditsForCost(0.11), 2);
+  assert.equal(creditsForCost(2.5), 25);
+  assert.equal(creditsForCost(1, 0.25), 4);
+  assert.equal(creditValueInr({ CREDIT_VALUE_INR: "0.5" }), 0.5);
+  assert.equal(creditValueInr({ CREDIT_VALUE_INR: "abc" }), 0.1);
+});

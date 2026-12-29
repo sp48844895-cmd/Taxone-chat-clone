@@ -129,6 +129,8 @@ model Workspace {
   whatsappMembers           WhatsAppMember[]
   writeIntents              WriteIntent[]
   linkCodes                 LinkCode[]
+  creditAccount             CreditAccount?
+  creditEntries             CreditEntry[]
 }
 
 model User {
@@ -1476,4 +1478,39 @@ model Reminder {
   @@index([batchId])
   @@index([partyId, sentAt])
   @@index([phone])
+}
+
+// ─── Usage credits (phase 8) ─────────────────────────────────────────────────
+// AI work is metered into credits per business. Credits are granted by the
+// platform admin. Running out only stops AI features when `enforce` is on;
+// it never stops entries, reports or anything else that does not need the AI.
+
+enum CreditKind {
+  GRANT
+  USAGE
+  ADJUST
+}
+
+model CreditAccount {
+  workspaceId   String    @id
+  balance       Int       @default(0)
+  /// When false (the default) usage is recorded but nothing is ever blocked.
+  enforce       Boolean   @default(false)
+  lowNotifiedAt DateTime?
+  updatedAt     DateTime  @updatedAt
+  workspace     Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+}
+
+model CreditEntry {
+  id          String     @id @default(cuid())
+  workspaceId String
+  kind        CreditKind
+  /// Positive adds credits, negative uses them.
+  credits     Int
+  note        String     @default("")
+  createdBy   String     @default("")
+  createdAt   DateTime   @default(now())
+  workspace   Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, createdAt])
 }

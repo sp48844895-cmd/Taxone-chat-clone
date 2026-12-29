@@ -73,6 +73,7 @@ import { botReply, botReplyWithButtons, outsideCollection } from "@/server/bot-r
 import { decideIntent, dryRunGuards, holdForApproval, listIntents, needsApproval, notifyApprovers, tellRequester } from "@/server/intents";
 import { parseApprovalCommand, type ApprovalCommand } from "@/lib/intents/guards";
 import { can } from "@/lib/permissions";
+import { aiGate } from "@/server/credits";
 import { ChatError } from "@/server/errors";
 import { parseInviteCommand } from "@/lib/intents/team-commands";
 import { parseCollectionCommand, type CollectionCommand } from "@/lib/collections/ageing";
@@ -202,7 +203,14 @@ export async function handleCustomerText(
   if (multiStockMsg && multiStockMsg.specs.length >= 2) {
     if (await handleStockText(client, body)) return;
   }
-  if (liveAiConfigured() && !options.skipLive && !parseRoleCommand(body) && !parseInviteCommand(body) && !parseCollectionCommand(body) && !parseApprovalCommand(body) && !(!earlyIntake && ruleOwnsMessage(body))) {
+  // Out of credits (and enforcement is on): the rules take over for free.
+  const gate = liveAiConfigured() && !options.skipLive ? await aiGate(client.workspaceId) : null;
+  if (gate?.notice) await botReply(client, gate.notice, false);
+  if (gate && !gate.allowed) {
+    const usage = aiUsageContext();
+    if (usage) usage.blocked = true;
+  }
+  if (gate?.allowed && !parseRoleCommand(body) && !parseInviteCommand(body) && !parseCollectionCommand(body) && !parseApprovalCommand(body) && !(!earlyIntake && ruleOwnsMessage(body))) {
     const handled = await handleLiveAiTurn(client, body, waMessageId, userRole, Boolean(options.isVoiceTranscript));
     if (handled === true) return;
     // The AI recognised a command the rules carry out (undo, add party,

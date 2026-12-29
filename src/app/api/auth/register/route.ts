@@ -5,7 +5,7 @@ import { fieldError, registerSchema } from "@/lib/validators";
 import { hashPassword, openSession, toSessionView } from "@/server/auth";
 import { isUniqueViolation } from "@/server/errors";
 import { slugifyFirm } from "@/server/chat";
-import { handle, jsonError } from "@/server/http";
+import { handle, jsonError, tooMany } from "@/server/http";
 
 export async function POST(request: Request) {
   return handle(async () => {
@@ -13,6 +13,8 @@ export async function POST(request: Request) {
     if (!parsed.success) {
       return jsonError(fieldError(parsed.error), 400);
     }
+    const limited = tooMany(request, "register", 5, 60 * 60_000);
+    if (limited) return limited;
     const email = parsed.data.email.toLowerCase();
     const slug = await slugifyFirm(parsed.data.firmName);
     try {

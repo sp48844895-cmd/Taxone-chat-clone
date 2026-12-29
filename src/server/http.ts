@@ -1,6 +1,7 @@
 import { unstable_rethrow } from "next/navigation";
 import { NextResponse } from "next/server";
 
+import { clientAddress, rateLimit } from "@/lib/security/rate-limit";
 import { getAuthContext, type AuthContext } from "@/server/auth";
 import { ChatError } from "@/server/errors";
 
@@ -78,4 +79,23 @@ export async function handle(action: () => Promise<NextResponse>): Promise<NextR
     console.error(error);
     return jsonError("Something went wrong.", 500);
   }
+}
+
+/**
+ * Refuses a caller who has made too many attempts. Returns the 429 response
+ * to send, or null to carry on. Keys are per address and, where given, per
+ * account, so one address cannot hammer many accounts and many addresses
+ * cannot hammer one.
+ */
+export function tooMany(request: Request, name: string, limit: number, windowMs: number, subject = ""): NextResponse | null {
+  const keys = [name + ":ip:" + clientAddress(request.headers), ...(subject ? [name + ":id:" + subject.toLowerCase()] : [])];
+  for (const key of keys) {
+    const result = rateLimit(key, limit, windowMs);
+    if (!result.allowed) {
+      const response = jsonError("Too many attempts. Try again in " + Math.ceil(result.retryAfterSeconds / 60) + " minute(s).", 429);
+      response.headers.set("retry-after", String(result.retryAfterSeconds));
+      return response;
+    }
+  }
+  return null;
 }
