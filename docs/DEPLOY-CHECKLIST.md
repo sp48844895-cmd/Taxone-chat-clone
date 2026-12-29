@@ -8,7 +8,7 @@ Nothing on this branch (`phase0-safety`) has been deployed. Work through this li
 2. **`SESSION_SECRET`.** Portal links no longer fall back to a built-in secret. It must be set (it already has to be for sign-in).
 3. **`APP_URL`.** Set it to the public address (for example `https://test.metalink.vision`). The cross-site check and the links in mail use it.
 4. **Database migrations.** `npx prisma migrate deploy` applies eight new migrations. All are additive: new tables, new columns, one new enum value. Take the usual database backup first (the deploy script does).
-5. **Ledger backfill.** After migrating, run `npm run ledger:backfill` once and read the output. It posts every existing voucher to the new ledger and lists, per client, any voucher whose figures do not add up. Those are not lost; they are listed for someone to correct.
+5. **Ledger backfill.** After migrating, call `POST /api/cron/ledger-health` with the `CRON_SECRET` (on a machine with the source, `npm run ledger:backfill` does the same) and read the output. It posts every existing voucher to the new ledger and lists, per client, any voucher whose figures do not add up. Those are not lost; they are listed for someone to correct.
 
 ## Behaviour your users will notice
 
@@ -25,10 +25,9 @@ Nothing on this branch (`phase0-safety`) has been deployed. Work through this li
 - **Tally:** install the connector on the Windows PC, link a company, and start in REVIEW mode on a copy of the company. AUTO mode sends every new entry to Tally.
 - **Reminders:** get a WhatsApp template named `payment_reminder` approved (four variables: party, business, amount, bills). Tick "Agreed to reminders" only for customers who agreed.
 - **Credits:** leave enforcement off until prices are decided.
-- **Scheduled jobs:** nightly backup (`scripts/deploy/taxone-backup.timer`, needs `BACKUP_S3_URI` in `/etc/taxone-backup.env`) and the weekly collections routine (a timer calling `POST /api/cron/collections` with `CRON_SECRET`). Neither is installed.
+- **Scheduled jobs:** the nightly backup already runs on the server (`taxone-pg-backup.timer`, with a copy to S3). The weekly collections routine is `scripts/deploy/taxone-collections.timer`; it needs `CRON_SECRET` in the app's `.env`.
 
 ## Still open
 
 - Run the live AI eval once: `EVAL_DATABASE_URL=<local test db> npm run eval:chunk -- --chunk C07 --mode live`. The AI prompt gained a few lines; the earlier baseline was 77 of 93 with no unconfirmed writes.
-- Find out which webhook address Meta is calling (`/api/webhooks/whatsapp` or `/webhooks/whatsapp`) and remove the other.
 - Decide on Easy Tally removal, Razorpay and pricing, and the `xlsx` package (see `docs/PROGRESS.md`).

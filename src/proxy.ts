@@ -32,7 +32,7 @@ const PROTECTED = [
 ];
 
 /** Callers that sign in with their own secret or signature, not a browser cookie. */
-const MACHINE_PATHS = ["/api/webhooks/", "/webhooks/", "/api/connector/", "/api/cron/"];
+const MACHINE_PATHS = ["/api/webhooks/", "/api/connector/", "/api/cron/"];
 
 /**
  * True only when the request names an Origin that is none of this site's own

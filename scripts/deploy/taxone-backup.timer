@@ -1,9 +1,0 @@
-[Unit]
-Description=Run the Practiq database backup every night
-
-[Timer]
-OnCalendar=*-*-* 20:30:00 UTC
-Persistent=true
-
-[Install]
-WantedBy=timers.target

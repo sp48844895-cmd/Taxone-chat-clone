@@ -217,3 +217,11 @@ Not built, and why
 - Voice transcription and the knowledge-base lookup call their providers directly, so they are neither metered into credits nor stopped when credits run out.
 - `xlsx@0.18.5` has known published vulnerabilities (prototype pollution, and a regular-expression denial of service). The fixed versions are distributed from the vendor's own site, not from npm. Changing where a dependency is installed from is the owner's call.
 - Rate limits live in the web process's memory. They reset on restart and would need Redis if the app ever runs on more than one server.
+
+## After the first deploy (2026-12-29)
+
+- Deployed to `test.metalink.vision` and pushed as branch `phase0-safety`.
+- Correction to phase 0: the server already had a nightly database backup with an off-server copy to S3 (`taxone-pg-backup.timer`), and it is succeeding. The backup script and timer added in phase 0 were redundant and have been removed.
+- Meta calls `/api/webhooks/whatsapp` only (2,100+ calls in the last week of proxy logs, none to the other path). The unused `/webhooks/whatsapp` route has been removed.
+- Added `POST /api/cron/ledger-health` (needs `CRON_SECRET`): posts every client's vouchers to the ledger and reports whether each set of books ties and which vouchers could not be posted. It is the backfill check for a server that only has the built app.
+- Added the weekly collections timer unit (`scripts/deploy/taxone-collections.timer`, Mondays 10:00 India time).

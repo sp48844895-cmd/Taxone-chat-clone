@@ -40,7 +40,7 @@ rsync -a \
 
 mkdir -p "$STAGE/scripts/deploy"
 cp "$ROOT/scripts/deploy/aws-remote-deploy.sh" "$ROOT/scripts/deploy/taxone-easy-tally-api.service" "$ROOT/scripts/deploy/taxone.service" \
-  "$ROOT/scripts/deploy/backup-db.sh" "$ROOT/scripts/deploy/taxone-backup.service" "$ROOT/scripts/deploy/taxone-backup.timer" "$STAGE/scripts/deploy/"
+  "$ROOT/scripts/deploy/taxone-collections.service" "$ROOT/scripts/deploy/taxone-collections.timer" "$STAGE/scripts/deploy/"
 mkdir -p "$STAGE/scripts"
 cp "$ROOT/scripts/start-with-easy-tally.sh" "$ROOT/scripts/sync-workspaces-to-json.mjs" "$STAGE/scripts/"
 
