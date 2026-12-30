@@ -225,3 +225,15 @@ Not built, and why
 - Meta calls `/api/webhooks/whatsapp` only (2,100+ calls in the last week of proxy logs, none to the other path). The unused `/webhooks/whatsapp` route has been removed.
 - Added `POST /api/cron/ledger-health` (needs `CRON_SECRET`): posts every client's vouchers to the ledger and reports whether each set of books ties and which vouchers could not be posted. It is the backfill check for a server that only has the built app.
 - Added the weekly collections timer unit (`scripts/deploy/taxone-collections.timer`, Mondays 10:00 India time).
+
+## AI request traces and vector search upkeep (2026-12-30)
+
+Built
+- AI request traces. Every model call is saved with what was sent (instructions, context, the user's message) and what came back, in a new `AiTrace` table (additive migration). It is captured in the one wrapper every model call passes through (`aiFetch`), so no reader is missed. Calls made for the same incoming message share a turn id.
+- The AI usage screen has a new "AI request traces" panel: recent calls, search by message or answer, filter by reader or failed only, and the full prompt and answer on opening a row. Admins see their own workspace; the platform admin sees all. API: `GET /api/ai-traces`.
+- A failed call now keeps the model's own error text (for example an unknown model name), which the logs only showed as "HTTP 404".
+- Never kept: API keys, and the contents of photos and PDFs sent to the model. Traces are deleted after 30 days (`AI_TRACE_DAYS`). `AI_TRACE=off` stops recording. Saving a trace never delays or fails the message.
+- Vector search was already running on the server (Qdrant and the Voyage key were set). Added what was missing around it: `npm run rag:seed`, `POST /api/cron/rag-seed` (needs `CRON_SECRET`; loads the built-in entries and runs a test search, for a server that only has the built app), and the settings in `.env.example`.
+
+Verified
+- 336 unit tests, typecheck, lint with no errors. Against the local database: a call is saved and listed with the user's name, another workspace cannot list or open it.

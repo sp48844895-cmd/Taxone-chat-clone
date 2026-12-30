@@ -3,6 +3,7 @@
 import { Coins, Download, FileImage, FileText, MessageSquare, Reply } from "lucide-react";
 import { useEffect, useState } from "react";
 
+import { AiTracePanel } from "./ai-trace-panel";
 import { api } from "./api";
 import { Page, Panel, StatCard } from "./ui-kit";
 
@@ -271,6 +272,7 @@ export function AiUsageScreen() {
         <GroupTable title="By reader" subtitle="Which part of the app made the call" rows={data.features} nameHeader="Reader" />
       </div>
       <UserTable rows={data.users} showWorkspace={data.scope === "all"} rangeLabel={data.rangeLabel} />
+      <AiTracePanel />
     </Page>
   );
 }

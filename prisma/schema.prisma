@@ -1057,6 +1057,36 @@ model AiUsage {
   @@index([kind, createdAt])
 }
 
+/// One AI model call as it was sent and answered, kept for a limited time so a wrong
+/// answer can be looked into. Never holds API keys or file contents.
+model AiTrace {
+  id            String   @id @default(cuid())
+  workspaceId   String?
+  clientId      String?
+  /// Shared by every model call made while handling one incoming message.
+  turnId        String?
+  kind          String
+  feature       String   @default("")
+  model         String   @default("")
+  request       Json
+  response      Json?
+  inputPreview  String   @default("")
+  outputPreview String   @default("")
+  stopReason    String?
+  ok            Boolean  @default(true)
+  status        Int?
+  error         String?
+  inputTokens   Int      @default(0)
+  outputTokens  Int      @default(0)
+  durationMs    Int      @default(0)
+  createdAt     DateTime @default(now())
+
+  @@index([workspaceId, createdAt])
+  @@index([clientId, createdAt])
+  @@index([turnId])
+  @@index([createdAt])
+}
+
 /// Immutable audit trail for every accounting entry created, cancelled, or edited.
 model AccountingAuditLog {
   id            String    @id @default(cuid())

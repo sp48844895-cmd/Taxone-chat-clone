@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { costOf, priceFor, readUsage, usdInrRate } from "./pricing";
-import { aiFetch, documentKind, setAiUsageSink, withAiUsageContext, type AiUsageRow } from "./record";
+import { aiFetch, aiTraceEnabled, documentKind, inputPreviewOf, scrubForTrace, setAiTraceSink, setAiUsageSink, withAiUsageContext, type AiTraceRow, type AiUsageRow } from "./record";
 import { readDocumentWithAi } from "@/lib/desk/doc-extract";
 import { understandMessage } from "@/lib/desk/nlu-ai";
 
@@ -99,4 +99,100 @@ test("the message reader and the document reader record their kind", async () =>
   assert.deepEqual(rows.map((row) => row.kind), ["message-parse", "pdf-analyse", "image-analyse", "excel-analyse"]);
   assert.equal(rows[1]!.inputTokens, 3000);
   setAiUsageSink(null);
+});
+
+test("a trace keeps what was sent and what came back, without keys or file data", async () => {
+  const traces: AiTraceRow[] = [];
+  setAiUsageSink(null);
+  setAiTraceSink(async (row) => { traces.push(row); });
+  const answer = { model: "claude-haiku-4-5", stop_reason: "tool_use", content: [{ type: "tool_use", name: "understand_turn", input: { intent: "receipt", amount: 5000 } }], usage: { input_tokens: 900, output_tokens: 40 } };
+  const fake = async () => ({ ok: true, status: 200, text: async () => "", json: async () => answer });
+  const body = JSON.stringify({
+    model: "claude-haiku-4-5",
+    system: "You are an accounting assistant.",
+    messages: [{ role: "user", content: [{ type: "image", source: { type: "base64", media_type: "image/jpeg", data: "QUJD".repeat(500) } }, { type: "text", text: "Recent conversation:\nBot: hi\n\n<user_message>\nRamesh se 5000 cash mila\n</user_message>" }] }],
+  });
+  await withAiUsageContext({ workspaceId: "w1", clientId: "c1" }, async () => {
+    const first = await aiFetch("message-parse", "live-turn", fake, "https://example.test", { method: "POST", headers: { "x-api-key": "secret-key" }, body });
+    await first.json();
+    const second = await aiFetch("message-parse", "ask-wording", fake, "https://example.test", { method: "POST", headers: { "x-api-key": "secret-key" }, body });
+    await second.json();
+  });
+  await tick();
+  setAiTraceSink(null);
+  assert.equal(traces.length, 2);
+  const trace = traces[0]!;
+  assert.equal(trace.workspaceId, "w1");
+  assert.equal(trace.clientId, "c1");
+  assert.equal(trace.feature, "live-turn");
+  assert.equal(trace.ok, true);
+  assert.equal(trace.status, 200);
+  assert.equal(trace.stopReason, "tool_use");
+  assert.equal(trace.inputTokens, 900);
+  assert.equal(trace.inputPreview, "Ramesh se 5000 cash mila");
+  assert.match(trace.outputPreview, /"intent":"receipt"/);
+  // Both calls of one incoming message share a turn id.
+  assert.ok(trace.turnId);
+  assert.equal(traces[1]!.turnId, trace.turnId);
+  const kept = JSON.stringify(trace);
+  assert.match(kept, /You are an accounting assistant/);
+  assert.doesNotMatch(kept, /secret-key/);
+  assert.doesNotMatch(kept, /QUJDQUJD/);
+  assert.match(kept, /file not kept, 2000 base64 characters/);
+});
+
+test("a failed call is traced with the model's error, and the caller still gets the error body", async () => {
+  const traces: AiTraceRow[] = [];
+  setAiTraceSink(async (row) => { traces.push(row); });
+  let reads = 0;
+  const errorText = JSON.stringify({ type: "error", error: { type: "not_found_error", message: "model: no-such-model" } });
+  const fake = async () => ({ ok: false, status: 404, text: async () => { reads += 1; if (reads > 1) throw new Error("body already read"); return errorText; }, json: async () => { throw new Error("body already read"); } });
+  const response = await aiFetch("message-parse", "live-turn", fake, "https://example.test", { method: "POST", headers: {}, body: JSON.stringify({ model: "no-such-model", messages: [{ role: "user", content: "hello" }] }) });
+  assert.equal(response.ok, false);
+  assert.equal(response.status, 404);
+  assert.equal(await response.text(), errorText);
+  assert.deepEqual(await response.json(), JSON.parse(errorText));
+  await tick();
+  setAiTraceSink(null);
+  assert.equal(traces.length, 1);
+  assert.equal(traces[0]!.ok, false);
+  assert.equal(traces[0]!.error, "HTTP 404");
+  assert.match(JSON.stringify(traces[0]!.response), /no-such-model/);
+  assert.equal(traces[0]!.inputPreview, "hello");
+});
+
+test("tracing can be switched off, and a broken trace sink never breaks the call", async () => {
+  assert.equal(aiTraceEnabled({}), true);
+  assert.equal(aiTraceEnabled({ AI_TRACE: "off" }), false);
+  assert.equal(aiTraceEnabled({ AI_TRACE: "false" }), false);
+  const fake = async () => ({ ok: true, status: 200, text: async () => "", json: async () => ({ model: "m", content: [{ type: "text", text: "ok" }], usage: {} }) });
+  const init = { method: "POST", headers: {}, body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) };
+
+  const traces: AiTraceRow[] = [];
+  setAiTraceSink(async (row) => { traces.push(row); });
+  const before = process.env.AI_TRACE;
+  process.env.AI_TRACE = "off";
+  try {
+    await (await aiFetch("other", "x", fake, "https://example.test", init)).json();
+  } finally {
+    if (before === undefined) delete process.env.AI_TRACE; else process.env.AI_TRACE = before;
+  }
+  await tick();
+  assert.equal(traces.length, 0);
+
+  setAiTraceSink(async () => { throw new Error("database is down"); });
+  const payload = (await (await aiFetch("other", "x", fake, "https://example.test", init)).json()) as { content: { text: string }[] };
+  assert.equal(payload.content[0]!.text, "ok");
+  await tick();
+  setAiTraceSink(null);
+});
+
+test("trace scrubbing cuts very long text and previews the end of an unmarked prompt", () => {
+  const scrubbed = scrubForTrace({ a: "x".repeat(25_000), list: [{ type: "base64", data: "abcd" }] }) as { a: string; list: { data: string }[] };
+  assert.equal(scrubbed.a.length < 21_000, true);
+  assert.match(scrubbed.a, /cut, 25000 characters/);
+  assert.equal(scrubbed.list[0]!.data, "[file not kept, 4 base64 characters]");
+  assert.equal(inputPreviewOf({ messages: [{ role: "user", content: "short" }] }), "short");
+  assert.equal(inputPreviewOf({ messages: [{ role: "user", content: "a".repeat(400) + "END" }] }).endsWith("END"), true);
+  assert.equal(inputPreviewOf({}), "");
 });
